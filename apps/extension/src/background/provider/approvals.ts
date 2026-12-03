@@ -1,0 +1,384 @@
+import { UnknownBroadcastError } from '@saffron/core'
+import {
+  ProviderError,
+  type ProviderErrorCode,
+  type ProviderFailure,
+  providerErrorCodes,
+} from '@saffron/provider'
+import { browser } from 'wxt/browser'
+import type { ApprovalOptions, ApprovalView, ApprovalWindowView } from '../../shared/approval-types'
+import { StaleReviewError } from '../services/stale-review'
+import { isTrustedPortal } from '../services/trusted-portals'
+import { failureOf, heardFailure, rejected } from './site-failures'
+import { askedAgain, isPaused, pausedSiteMessage, pauseSite, recordDismissal } from './site-pauses'
+
+// The wallet the window showed the request for (the seed for a miniscript request, else the
+// active wallet), and what else approving says.
+export type ApprovalChoice = { walletId: string } & Partial<ApprovalOptions>
+
+export type Approval<Result> = {
+  origin: string
+  // Who hears why the request was refused, or failed once approved: any site, for a request about
+  // the wallet it's connected to, or only a trusted portal, for one any page may make with no
+  // connection (connecting, and the miniscript and portal methods). Any other site hears only that
+  // the user rejected it, so it can't learn what the user holds from the windows the user closes.
+  // Every site hears of a broadcast that may have gone out (broadcastUnknownOf).
+  reasonsFor: 'any site' | 'trusted portals'
+  check?: () => Promise<void> // runs once the site holds its slot, and keeps it, before a window opens
+  view: () => Promise<ApprovalView>
+  perform: (choice: ApprovalChoice) => Promise<Result>
+}
+
+type Outcome = { result: unknown } | { failure: ProviderFailure }
+
+type Pending = {
+  approval: Approval<unknown>
+  windowId: number | null
+  performing: boolean
+  windowClosed: boolean
+  requesterLeft: boolean
+  hidesReads: boolean // its site hears no reasons, so nothing of how long its views read either
+  problem: string | null // what the window last showed as blocking the request
+  problemCode: ProviderErrorCode // what the site hears of that problem
+  mayHaveGoneOut: ProviderFailure | null // once an approval's broadcast may have gone out
+  loads: Promise<unknown> // the view's loads, one after another
+  loading: number
+  settle: (outcome: Outcome) => void
+}
+
+const pending = new Map<string, Pending>()
+const runningWork = new Map<string, number>() // by origin
+const hiddenReads = new Map<string, Promise<void>>() // by origin, the last of its hidden views
+const requestWaiting: ProviderFailure = {
+  code: providerErrorCodes.requestPending,
+  message: 'This site already has a request waiting in Saffron',
+}
+const endedMessage = 'This request has ended. Close this window.'
+const stillReading: ProviderFailure = {
+  code: providerErrorCodes.requestPending,
+  message: "Saffron is still reading for this site's last request. Ask again in a moment.",
+}
+
+// One request per site waits at a time, in a window of its own. Closing the window rejects it,
+// and the site going away closes the window.
+export async function requestApproval<Result>(
+  approval: Approval<Result>,
+  requesterGone: AbortSignal,
+): Promise<Result> {
+  if (await isPaused(approval.origin)) {
+    throw new ProviderError({ code: providerErrorCodes.userRejected, message: pausedSiteMessage })
+  }
+
+  const hidesReads = !(await hearsReasons(approval))
+
+  // Checked after the last wait, so a page that leaves from here on meets the listener below.
+  if (requesterGone.aborted) throw new ProviderError(rejected)
+
+  const slotTaken = slotHolder(approval.origin)
+
+  if (slotTaken) throw new ProviderError(slotTaken)
+
+  const requestId = crypto.randomUUID()
+  const outcome = new Promise<Outcome>((settle) => {
+    pending.set(requestId, {
+      approval,
+      windowId: null,
+      performing: false,
+      windowClosed: false,
+      requesterLeft: false,
+      hidesReads,
+      problem: null,
+      problemCode: providerErrorCodes.invalidParams,
+      mayHaveGoneOut: null,
+      loads: Promise.resolve(),
+      loading: 0,
+      settle,
+    })
+  })
+
+  requesterGone.addEventListener('abort', () => dropApproval(requestId), { once: true })
+
+  try {
+    // It keeps the slot even once the page has left, as a view's reads do.
+    if (approval.check) await holdingSlot(approval.origin, approval.check)
+  } catch (error) {
+    pending.delete(requestId)
+    throw error
+  }
+
+  if (pending.has(requestId)) {
+    const windowId = await openWindow(requestId, approval.origin)
+    const entry = pending.get(requestId)
+
+    if (entry) entry.windowId = windowId
+    else await closeWindow(windowId)
+  }
+
+  const settled = await outcome
+
+  if ('failure' in settled) throw new ProviderError(settled.failure)
+
+  return settled.result as Result
+}
+
+// What a site sent that Saffron refuses once the window can read the wallet, with nothing else to
+// show. The window shows it with the usual way to pause the site, and the site gets it, with its
+// code, when the window closes, if it may hear why (reasonsFor); any other failure of a view stays
+// in the window.
+export class RequestProblem extends Error {
+  readonly code: ProviderErrorCode
+
+  constructor(message: string, code: ProviderErrorCode = providerErrorCodes.invalidParams) {
+    super(message)
+    this.code = code
+  }
+}
+
+// A request's views load one after another, and after an approval running, so the latest, the one
+// the window shows after a lock dropped an older one, is also the last to set what approving acts
+// on. Its reads keep the slot even once the page leaves, so one that reloads can't stack them. A
+// request whose site hears no reasons reads what Saffron holds, and "still reading" would tell the
+// site how long that took, so its views wait for the site's earlier ones instead (afterHiddenReads).
+// Until the latest loads, the window shows no problem, so a reject meanwhile is the user's. Once an
+// approval's broadcast may have gone out, a view loaded again, as after a lock, shows only that: a
+// send's would build another transaction, and approving it would pay twice.
+export async function approvalView(requestId: string): Promise<ApprovalWindowView> {
+  const entry = requirePending(requestId)
+  let problemCode: ProviderErrorCode = providerErrorCodes.invalidParams
+  const load = entry.loads.then(() => {
+    if (pending.get(requestId) !== entry) throw new Error(endedMessage)
+
+    const { mayHaveGoneOut } = entry
+
+    if (mayHaveGoneOut) throw new RequestProblem(mayHaveGoneOut.message, mayHaveGoneOut.code)
+
+    if (!entry.hidesReads) return holdingSlot(entry.approval.origin, entry.approval.view)
+
+    return afterHiddenReads(entry.approval.origin, () => {
+      if (pending.get(requestId) !== entry) throw new Error(endedMessage)
+
+      return entry.approval.view()
+    })
+  })
+
+  entry.loads = load.catch(() => undefined)
+  entry.loading += 1
+  entry.problem = null
+  entry.problemCode = providerErrorCodes.invalidParams
+
+  const view: ApprovalView = await load
+    .catch((error: unknown) => {
+      if (!(error instanceof RequestProblem)) throw error
+
+      problemCode = error.code
+
+      return { kind: 'refused' as const, origin: entry.approval.origin, problem: error.message }
+    })
+    .finally(() => {
+      entry.loading -= 1
+    })
+
+  if (entry.loading === 0) {
+    entry.problem = view.problem
+    entry.problemCode = problemCode
+  }
+
+  return { ...view, askedAgain: await askedAgain(entry.approval.origin) }
+}
+
+// The action runs before the window closes, so a refusal shows where the user approved.
+export async function approve(requestId: string, choice: ApprovalChoice): Promise<void> {
+  const entry = requirePending(requestId)
+
+  if (entry.performing) throw new Error('Saffron is already working on this request')
+  if (entry.loading > 0) throw new Error('Saffron is still loading this request')
+  if (entry.problem) throw new Error(entry.problem)
+
+  entry.performing = true
+
+  const performing = entry.approval.perform(choice)
+
+  entry.loads = performing.catch(() => undefined)
+
+  try {
+    const result = await performing
+
+    pending.delete(requestId)
+    entry.settle({ result })
+
+    if (!entry.windowClosed) await closeWindow(entry.windowId)
+  } catch (error) {
+    const unanswered = entry.mayHaveGoneOut
+
+    entry.mayHaveGoneOut ??= broadcastUnknownOf(error)
+
+    // With its window or its site gone, nobody can act on the failure here, so the request ends.
+    if (entry.windowClosed || entry.requesterLeft) {
+      pending.delete(requestId)
+
+      const hearsWhy = await hearsReasons(entry.approval).catch(() => false)
+
+      entry.settle({ failure: entry.mayHaveGoneOut ?? (hearsWhy ? failureOf(error) : rejected) })
+
+      if (!entry.windowClosed) closeWindow(entry.windowId).catch(() => undefined)
+    }
+
+    // What was approved is most likely stale because it went out, and asking the site again, as
+    // a stale refusal says to, would then pay twice.
+    if (unanswered && error instanceof StaleReviewError) throw new Error(unanswered.message)
+
+    throw error
+  } finally {
+    entry.performing = false
+  }
+}
+
+export async function rejectApproval(requestId: string, pause = false): Promise<void> {
+  const entry = requirePending(requestId)
+
+  if (entry.performing) throw new Error('Saffron is already working on this request')
+
+  // Written before the site hears, or one that asks again at once slips past the pause.
+  await recordDismissal(entry.approval.origin)
+  if (pause) await pauseSite(entry.approval.origin)
+
+  const hearsWhy = await hearsReasons(entry.approval)
+
+  if (pending.get(requestId) !== entry) return
+
+  pending.delete(requestId)
+  entry.settle({ failure: refusal(entry, hearsWhy) })
+  await closeWindow(entry.windowId)
+}
+
+export function approvalWindowClosed(windowId: number): void {
+  for (const [requestId, entry] of pending) {
+    if (entry.windowId !== windowId) continue
+
+    if (entry.performing) {
+      entry.windowClosed = true
+      continue
+    }
+
+    pending.delete(requestId)
+    // Recorded before the site hears, so asking again at once offers the pause.
+    Promise.all([
+      recordDismissal(entry.approval.origin).catch(() => undefined),
+      hearsReasons(entry.approval).catch(() => false),
+    ]).then(([, hearsWhy]) => entry.settle({ failure: refusal(entry, hearsWhy) }))
+  }
+}
+
+async function openWindow(requestId: string, origin: string): Promise<number> {
+  const query = new URLSearchParams({ request: requestId, origin })
+  const created = await browser.windows
+    .create({
+      url: `${browser.runtime.getURL('/approve.html')}?${query}`,
+      type: 'popup',
+      width: 380,
+      height: 640,
+      focused: true,
+    })
+    .catch((error: unknown) => {
+      pending.delete(requestId)
+      throw error
+    })
+
+  if (created?.id === undefined) {
+    pending.delete(requestId)
+    throw new Error('Chrome did not open the approval window')
+  }
+
+  return created.id
+}
+
+function dropApproval(requestId: string): void {
+  const entry = pending.get(requestId)
+
+  if (!entry) return
+
+  if (entry.performing) {
+    entry.requesterLeft = true
+    return
+  }
+
+  pending.delete(requestId)
+  entry.settle({ failure: entry.mayHaveGoneOut ?? rejected })
+  closeWindow(entry.windowId).catch(() => undefined)
+  // A page that reloads itself to open its window again meets the pause, as one closed does.
+  recordDismissal(entry.approval.origin).catch(() => undefined)
+}
+
+// What a site asking now hears, if its one slot is taken.
+function slotHolder(origin: string): ProviderFailure | null {
+  if ([...pending.values()].some((entry) => entry.approval.origin === origin)) {
+    return requestWaiting
+  }
+
+  return runningWork.has(origin) ? stillReading : null
+}
+
+async function holdingSlot<Result>(origin: string, work: () => Promise<Result>): Promise<Result> {
+  runningWork.set(origin, (runningWork.get(origin) ?? 0) + 1)
+
+  try {
+    return await work()
+  } finally {
+    const remaining = (runningWork.get(origin) ?? 1) - 1
+
+    if (remaining === 0) runningWork.delete(origin)
+    else runningWork.set(origin, remaining)
+  }
+}
+
+// One site's hidden views run one after another, those of a request its page left included, so a
+// page that reloads can't stack them, and none takes the slot a site can ask about.
+function afterHiddenReads<Result>(origin: string, view: () => Promise<Result>): Promise<Result> {
+  const reading = (hiddenReads.get(origin) ?? Promise.resolve()).then(view)
+  const ended = reading.then(
+    () => undefined,
+    () => undefined,
+  )
+
+  hiddenReads.set(origin, ended)
+  ended.then(() => {
+    if (hiddenReads.get(origin) === ended) hiddenReads.delete(origin)
+  })
+
+  return reading
+}
+
+// A request the window showed as impossible tells the site why, not that the user said no, when the
+// site may hear it. One whose broadcast may have gone out says so, whoever asked.
+function refusal(entry: Pending, hearsWhy: boolean): ProviderFailure {
+  if (entry.mayHaveGoneOut) return entry.mayHaveGoneOut
+  if (!entry.problem || !hearsWhy) return rejected
+
+  return heardFailure(entry.problemCode, entry.problem)
+}
+
+async function hearsReasons(approval: Approval<unknown>): Promise<boolean> {
+  return approval.reasonsFor === 'any site' || isTrustedPortal(approval.origin)
+}
+
+// A site told the user rejected a payment that went out would ask for it again, and the user
+// would pay twice, so every site hears that it may have gone out, whatever reasonsFor says. That
+// teaches it nothing of the wallet: the user approved what the site asked, as a txid would say,
+// and the message is Saffron's own words for where to look.
+export function broadcastUnknownOf(error: unknown): ProviderFailure | null {
+  if (!(error instanceof UnknownBroadcastError)) return null
+
+  return { code: providerErrorCodes.broadcastUnknown, message: error.message }
+}
+
+function requirePending(requestId: string): Pending {
+  const entry = pending.get(requestId)
+
+  if (!entry) throw new Error('This request is no longer waiting. Try again from the site.')
+
+  return entry
+}
+
+async function closeWindow(windowId: number | null): Promise<void> {
+  if (windowId !== null) await browser.windows.remove(windowId)
+}

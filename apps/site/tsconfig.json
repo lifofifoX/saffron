@@ -1,0 +1,7 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node", "vitepress/client"]
+  },
+  "include": [".vitepress/config.ts", ".vitepress/theme", "src"]
+}

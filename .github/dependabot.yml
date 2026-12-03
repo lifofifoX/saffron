@@ -1,0 +1,66 @@
+version: 2
+
+# A release must be a week old before Dependabot proposes it, so a hijacked one is likely pulled first.
+# Security fixes skip the wait: the repository's Dependabot security updates open those at once.
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      npm:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # The types follow the Node that CI and package.json's engines run.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: cargo
+    directory: /packages/miniscript/rust
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      cargo:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # miniscript's bitcoin picks the secp256k1; Cargo.toml names it only to set its feature.
+      - dependency-name: secp256k1
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  - package-ecosystem: docker
+    directory: /infra/regtest/ord
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: docker-compose
+    directories:
+      - /infra/regtest
+      - /infra/node
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      docker-compose:
+        patterns: ["*"]
+    ignore:
+      # Local image built from infra/regtest/ord/Dockerfile, not pulled from a registry.
+      - dependency-name: saffron-ord

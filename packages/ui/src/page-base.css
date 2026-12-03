@@ -1,0 +1,24 @@
+/* What every Saffron page takes, with or without the rest of the tokens: the extension's
+   inscription sandbox page loads this and no Tailwind. */
+:root {
+  color-scheme: dark;
+  --saffron-font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --saffron-content: light-dark(#332f29, #fff0ed);
+  --saffron-content-faint: light-dark(#736858, #b7a0ad);
+}
+
+/* Dark unless the page chooses light, or the system's setting. */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="system"] {
+  color-scheme: light dark;
+}
+
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--saffron-content-faint) transparent;
+  }
+}

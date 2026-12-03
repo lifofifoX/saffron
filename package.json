@@ -1,0 +1,32 @@
+{
+  "name": "saffron",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "packageManager": "pnpm@10.30.2",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @saffron/extension dev",
+    "build": "pnpm --filter @saffron/extension build",
+    "test": "pnpm -r test",
+    "typecheck": "tsc -p tsconfig.scripts.json && pnpm -r typecheck",
+    "lint": "biome check .",
+    "lint:rust": "pnpm --filter @saffron/miniscript lint",
+    "format": "biome check --write .",
+    "regtest:up": "infra/regtest/scripts/up.sh",
+    "regtest:down": "infra/regtest/scripts/down.sh",
+    "regtest:status": "infra/regtest/scripts/status.sh",
+    "test:e2e": "pnpm --filter @saffron/extension test:e2e",
+    "test:core": "pnpm --filter @saffron/miniscript test:core",
+    "test:ledger": "infra/ledger/test.sh",
+    "manifest-key": "node scripts/create-manifest-key.ts"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.8",
+    "@types/node": "24.19.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}

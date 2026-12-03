@@ -1,0 +1,32 @@
+{
+  "name": "@saffron/relay",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    "./paths": "./src/paths.ts",
+    "./protocol": "./src/protocol.ts"
+  },
+  "scripts": {
+    "dev": "mkdir -p ../portal/dist && wrangler dev --ip 127.0.0.1 --port 8787",
+    "dev:worker": "mkdir -p ../portal/dist && wrangler dev --ip 127.0.0.1 --port 8788 --inspector-port 9230 --persist-to .wrangler/worker --var PORTAL_ORIGIN:http://127.0.0.1:8788",
+    "dev:worker:e2e": "mkdir -p ../portal/dist-regtest && pnpm dev:worker --assets ../portal/dist-regtest",
+    "deploy:worker": "sh scripts/deploy.sh",
+    "deploy:saffron": "PORTAL_ORIGIN=https://portal.saffron.money sh scripts/deploy.sh --domain portal.saffron.money",
+    "test": "vitest run",
+    "typecheck": "tsc -p . && tsc -p test"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.4.0",
+    "@saffron/chain": "workspace:*",
+    "@saffron/core": "workspace:*",
+    "@saffron/miniscript": "workspace:*",
+    "@scure/base": "2.4.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261119.1",
+    "@noble/curves": "2.4.0",
+    "@types/node": "24.19.2",
+    "wrangler": "4.165.0"
+  }
+}

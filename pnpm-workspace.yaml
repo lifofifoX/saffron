@@ -1,0 +1,30 @@
+packages:
+  - apps/*
+  - packages/*
+
+# The docs site's pages are docs/*.md, outside its package (apps/site). VitePress compiles each to
+# a module that imports vue, which Node and Vite look for from docs/ upward, so vue is linked at
+# the root.
+publicHoistPattern:
+  - vue
+
+onlyBuiltDependencies:
+  - esbuild
+  - spawn-sync
+
+# @ledgerhq/ledger-bitcoin requires bs58check without declaring it. This is the version its
+# bitcoinjs-lib brings, so the browser builds hold one copy.
+packageExtensions:
+  '@ledgerhq/ledger-bitcoin@0.3.1':
+    dependencies:
+      bs58check: 4.0.0
+
+# @ledgerhq/hw-transport-node-speculos-http, which only the Ledger tests load, is no longer
+# maintained and pins an axios with open advisories, so the fixed release is set here.
+#
+# VitePress 1 depends on Vite 5, which gets no more security fixes and has open advisories, as
+# does the esbuild it brings, and VitePress 2, on Vite 8, is still an alpha. So VitePress 1 gets
+# Vite 6, the nearest line that is still patched.
+overrides:
+  '@ledgerhq/hw-transport-node-speculos-http>axios': 1.21.1
+  'vitepress@1>vite': 6.4.6

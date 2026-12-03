@@ -1,0 +1,169 @@
+import { Button, groupClass, LinkIcon, Notice, SaffronMark } from '@saffron/ui'
+import type { ComponentChildren } from 'preact'
+import { useState } from 'preact/hooks'
+import { footerClass } from '../../components/screen'
+import { scrollToEndMessage, useReviewEnd } from '../../hooks/review-end'
+import { useSettledWindow } from '../../hooks/settled-window'
+import { errorMessage } from '../../stores/app'
+import type { ApprovalActions } from './approval-app'
+
+type ApprovalLayoutProps = {
+  origin: string
+  originLabel?: string // label for the origin row when portalCard is true
+  title: string
+  portalCard?: boolean // the portal is the first row of a centered card review
+  footerNote?: string // quiet one-line explanation above the footer buttons
+  approveLabel: string | null // null for a request there is nothing to approve of
+  walletId: string | null // the wallet the request is for, once the window knows it
+  walletName?: string // named for a request that spends or signs with the active wallet
+  problem?: string | null
+  ready?: boolean // the window's own check, such as a send's recipient, is done
+  status?: string | null // what approving is waiting on, such as a Ledger's pass
+  actions: ApprovalActions
+  children?: ComponentChildren
+}
+
+// Every request names the site that sent it, from Chrome's own record of the page, in full: a
+// long name can hide the domain that owns it at its end. Approve acts once the window has settled
+// and while the end of the request is on screen; Reject always does.
+export function ApprovalLayout({
+  origin,
+  originLabel = 'Portal',
+  title,
+  portalCard = false,
+  footerNote,
+  approveLabel,
+  walletId,
+  walletName,
+  problem = null,
+  ready = true,
+  status = null,
+  actions,
+  children,
+}: ApprovalLayoutProps) {
+  const [working, setWorking] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const settledWindow = useSettledWindow()
+  const reviewEnd = useReviewEnd()
+  const { rejectAndPause } = actions
+  const asksToScroll = approveLabel !== null && problem === null && !working && !reviewEnd.shown
+
+  async function run(action: () => Promise<void>) {
+    setWorking(true)
+    setError(null)
+
+    try {
+      await action()
+    } catch (caught) {
+      setError(errorMessage(caught))
+      setWorking(false)
+    }
+  }
+
+  return (
+    <div class="flex h-full flex-col">
+      {portalCard ? (
+        <header class="flex grow shrink-0 flex-col px-4">
+          <div class="flex grow flex-col items-center justify-center gap-3 py-[clamp(0.75rem,4.5vh,2.25rem)]">
+            <div class="flex items-center gap-3 before:h-px before:w-8 before:bg-edge after:h-px after:w-8 after:bg-edge">
+              <SaffronMark size={36} />
+            </div>
+            <h1 class="text-center text-2xl font-semibold tracking-tight">{title}</h1>
+          </div>
+          <dl class={`${groupClass} rounded-b-none border-b-0 px-4 pt-3.5 pb-3`}>
+            <dt class="flex items-center gap-2 text-xs font-medium text-content-muted">
+              <LinkIcon size={14} />
+              {originLabel}
+            </dt>
+            <dd class="mt-1 break-all font-mono text-sm font-medium" data-testid="approval-origin">
+              {origin}
+            </dd>
+          </dl>
+        </header>
+      ) : (
+        <header class="flex shrink-0 items-center gap-3 px-4 pt-4 pb-2">
+          <SaffronMark size={24} />
+          <div class="min-w-0">
+            <h1 class="text-base font-semibold">{title}</h1>
+            <p class="break-all text-xs text-content-muted" data-testid="approval-origin">
+              {origin}
+            </p>
+          </div>
+        </header>
+      )}
+      <main
+        ref={reviewEnd.area}
+        class={`overflow-y-auto px-4 pb-4 ${portalCard ? 'min-h-0' : 'flex-1 pt-2'}`}
+      >
+        <div ref={reviewEnd.content} class="flex flex-col gap-4 break-words">
+          {walletName && (
+            <Section label="Wallet">
+              <p class="break-words text-sm font-semibold" data-testid="approval-wallet">
+                {walletName}
+              </p>
+            </Section>
+          )}
+          {children}
+        </div>
+      </main>
+      <footer class={footerClass}>
+        {(status || problem || error) && (
+          // However long the notices, they scroll here and leave the buttons in view.
+          <div
+            class="flex max-h-40 flex-col gap-2 overflow-y-auto break-words"
+            data-testid="approval-notices"
+          >
+            {status && <Notice tone="info">{status}</Notice>}
+            {problem && <Notice>{problem}</Notice>}
+            {error && <Notice>{error}</Notice>}
+          </div>
+        )}
+        {footerNote && (
+          <p class="text-center text-balance text-xs text-content-muted">{footerNote}</p>
+        )}
+        {asksToScroll && (
+          <p id="approval-scroll" class="text-center text-xs text-content-muted">
+            {scrollToEndMessage('approve')}
+          </p>
+        )}
+        <div class={approveLabel ? 'grid grid-cols-2 gap-2' : 'grid'}>
+          <Button variant="secondary" disabled={working} onClick={() => run(actions.reject)}>
+            Reject
+          </Button>
+          {approveLabel && (
+            <Button
+              loading={working}
+              disabled={working || !ready || problem !== null || walletId === null}
+              aria-disabled={!settledWindow.settled || !reviewEnd.shown}
+              aria-describedby={asksToScroll ? 'approval-scroll' : undefined}
+              // A click never focuses it, so a refused one can't leave a key on it: only Tab can,
+              // which starts the wait again.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                if (!walletId || !settledWindow.allowsPress() || !reviewEnd.allowsPress()) return
+
+                run(() => actions.approve(walletId))
+              }}
+            >
+              {approveLabel}
+            </Button>
+          )}
+        </div>
+        {rejectAndPause && (
+          <Button variant="ghost" fullWidth disabled={working} onClick={() => run(rejectAndPause)}>
+            Reject, and pause this site for a minute
+          </Button>
+        )}
+      </footer>
+    </div>
+  )
+}
+
+export function Section({ label, children }: { label: string; children: ComponentChildren }) {
+  return (
+    <section class="flex flex-col gap-2">
+      <h2 class="text-xs font-medium text-content-muted">{label}</h2>
+      {children}
+    </section>
+  )
+}

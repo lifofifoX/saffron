@@ -1,0 +1,84 @@
+import { computed, signal } from '@preact/signals'
+import type { SendPreview, StuckBump } from '../../shared/wallet-types'
+
+import type { ContactDraft } from './contact-draft'
+
+export type WalletSource = 'create' | 'import-mnemonic' | 'import-private-key' | 'ledger'
+
+export type ImportSource = Extract<WalletSource, 'import-mnemonic' | 'import-private-key'>
+
+// An inscription send that starts filled in: back to the wallet's ordinals address, to move it off
+// a payment address, or along a path without a relative lock, which starts every lock on its coin
+// again.
+export type SendPreset = { recipient: string; pathIndex: number | null }
+
+export type Screen =
+  | { name: 'home' }
+  | { name: 'receive' }
+  | { name: 'send' }
+  | { name: 'refresh'; pathIndex: number }
+  | { name: 'send-inscription'; inscriptionId: string; preset?: SendPreset }
+  | { name: 'review'; preview: SendPreview }
+  | { name: 'bump'; kind: StuckBump; txid: string }
+  | { name: 'consolidate' }
+  | { name: 'sent'; txid: string; title: string }
+  | { name: 'inscription'; inscriptionId: string }
+  | { name: 'collection'; slug: string }
+  | { name: 'wallets' }
+  | { name: 'add-miniscript'; parentWalletId: string; allowSeedSwitch?: boolean }
+  | { name: 'recovery-phrase'; walletId: string }
+  | { name: 'wallet-details'; walletId: string }
+  | { name: 'address-book'; contactDraft?: ContactDraft }
+  | { name: 'settings' }
+  | { name: 'welcome' }
+  | { name: 'show-mnemonic' }
+  | { name: 'confirm-mnemonic' }
+  | { name: 'import-wallet'; source: ImportSource }
+  | { name: 'connect-ledger' }
+  | { name: 'set-password' }
+
+// They hold a new wallet's draft, such as a new recovery phrase or an imported secret, in memory
+// only.
+export const onboardingScreens: ReadonlySet<Screen['name']> = new Set([
+  'welcome',
+  'show-mnemonic',
+  'confirm-mnemonic',
+  'import-wallet',
+  'connect-ledger',
+  'set-password',
+])
+
+const home: Screen = { name: 'home' }
+const stack = signal<Screen[]>([home])
+
+export const screenStack = computed<readonly Screen[]>(() => stack.value)
+export const currentScreen = computed(() => stack.value.at(-1) ?? home)
+export const canGoBack = computed(() => stack.value.length > 1)
+
+export function navigate(screen: Screen): void {
+  stack.value = [...stack.value, screen]
+}
+
+// Opens what a screen asked for and waited on, such as a send's Review, unless the user left that
+// screen meanwhile.
+export function navigateFrom(origin: Screen, screen: Screen): void {
+  if (currentScreen.value !== origin) return
+
+  navigate(screen)
+}
+
+export function replaceScreen(screen: Screen): void {
+  stack.value = [...stack.value.slice(0, -1), screen]
+}
+
+export function goBack(): void {
+  if (stack.value.length > 1) stack.value = stack.value.slice(0, -1)
+}
+
+export function resetTo(screen: Screen): void {
+  stack.value = [screen]
+}
+
+export function restoreStack(screens: Screen[]): void {
+  stack.value = screens.length > 0 ? screens : [home]
+}

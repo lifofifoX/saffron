@@ -1,0 +1,66 @@
+@import "tailwindcss";
+@import "@saffron/ui/tokens.css";
+
+/* Warm Obsidian (dark) and Warm Paper (light), the portal's own palette over the shared tokens:
+   quiet warm neutrals with burnished saffron gold for primary actions and owned keys, and semantic
+   colour kept for bitcoin, protected inscriptions, signed/ready states, timelocks and danger. */
+:root {
+  --saffron-canvas: light-dark(#f7f6f2, #131316);
+  --saffron-rail: light-dark(#efeee9, #0e0e11);
+  --saffron-surface: light-dark(#ffffff, #1b1b20);
+  --saffron-surface-raised: light-dark(#efeee8, #24242b);
+  --saffron-surface-high: light-dark(#ffffff, #2e2e37);
+  --saffron-sunk: light-dark(#eae9e2, #0f0f12);
+  --saffron-sub-band: light-dark(#f4f3ed, #16161b);
+  --saffron-content: light-dark(#181715, #f4f3ef);
+  --saffron-content-muted: light-dark(#5a5852, #a2a1ac);
+  --saffron-content-faint: light-dark(#848179, #6f6e7a);
+  --saffron-line: light-dark(#e2e0d8, #272730);
+  --saffron-edge-strong: light-dark(#c7c4ba, #393945);
+  --saffron-shade: light-dark(#181715, #000000);
+  /* What dims the page under a drawer or dialog. */
+  --saffron-scrim: light-dark(rgb(20 18 16 / 0.36), rgb(6 6 9 / 0.66));
+  --saffron-popover: light-dark(#ffffff, #24242b);
+  --saffron-accent: light-dark(#9e5612, #e5ad50);
+  --saffron-accent-content: light-dark(#fffaf2, #1a1206);
+  --saffron-accent-soft: light-dark(rgb(158 86 18 / 0.11), rgb(229 173 80 / 0.14));
+  --saffron-accent-soft-content: light-dark(#84470d, #f0c474);
+  --saffron-tag-accent: var(--saffron-accent);
+  --saffron-tag-accent-content: var(--saffron-accent-content);
+  --saffron-success: light-dark(#2a6642, #8ed9a4);
+  --saffron-warning: light-dark(#8c5a0e, #f0c95f);
+
+  /* First-class keyword tokens: signer names and wallet names stand out from prose. */
+  --saffron-keyword-surface: light-dark(#f1f0ea, #23232c);
+  --saffron-keyword-edge: light-dark(#d8d6cc, #363644);
+  --saffron-keyword-content: light-dark(#1a1917, #f3f2f7);
+  --saffron-keyword-dot: light-dark(#8a867c, #8d8ca0);
+  --saffron-keyword-own-surface: light-dark(rgb(158 86 18 / 0.1), rgb(229 173 80 / 0.14));
+  --saffron-keyword-own-edge: light-dark(rgb(158 86 18 / 0.34), rgb(229 173 80 / 0.42));
+  --saffron-keyword-own-content: light-dark(#7f430b, #f6cc80);
+  --saffron-wallet-keyword-surface: light-dark(#eceae2, rgb(244 243 239 / 0.07));
+  --saffron-wallet-keyword-edge: light-dark(#d0cdc2, #393946);
+  --saffron-wallet-keyword-content: light-dark(#141311, #ffffff);
+}
+
+@theme inline {
+  --color-rail: var(--saffron-rail);
+  --color-sub-band: var(--saffron-sub-band);
+  --color-keyword: var(--saffron-keyword-surface);
+  --color-keyword-edge: var(--saffron-keyword-edge);
+  --color-keyword-content: var(--saffron-keyword-content);
+  --color-keyword-dot: var(--saffron-keyword-dot);
+  --color-keyword-own: var(--saffron-keyword-own-surface);
+  --color-keyword-own-edge: var(--saffron-keyword-own-edge);
+  --color-keyword-own-content: var(--saffron-keyword-own-content);
+  --color-wallet-keyword: var(--saffron-wallet-keyword-surface);
+  --color-wallet-keyword-edge: var(--saffron-wallet-keyword-edge);
+  --color-wallet-keyword-content: var(--saffron-wallet-keyword-content);
+}
+
+@layer base {
+  body {
+    font-size: 14px;
+    line-height: 1.45;
+  }
+}

@@ -1,0 +1,122 @@
+# One stack per network: docker compose --env-file .env.<network> up -d
+name: saffron-node-${NETWORK:?set NETWORK to mainnet, signet or testnet4}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 50m
+    max-file: "5"
+
+services:
+  bitcoind:
+    image: bitcoin/bitcoin:32.1@sha256:d2454aaf2ff4ce1ebbc49f4aa05ed044c907b849a80a3f4c0ad23e488e50bbe0
+    # bitcoind calls mainnet "main"; map NETWORK, then hand off to the image's entrypoint.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        case "$$NETWORK" in
+          mainnet) chain=main ;;
+          signet | testnet4) chain="$$NETWORK" ;;
+          *) echo "unsupported NETWORK: $$NETWORK" >&2; exit 1 ;;
+        esac
+        exec /entrypoint.sh bitcoind -chain="$$chain" "$$@"
+      - bitcoind
+    environment:
+      NETWORK: ${NETWORK}
+    command:
+      - -server
+      - -prune=0
+      - -txindex=1
+      - -dbcache=${BITCOIN_DBCACHE:-4096}
+      # Same RPC port on every network so electrs and ord config stays identical.
+      - -rpcport=8332
+      - -rpcbind=0.0.0.0
+      - -rpcallowip=10.0.0.0/8
+      - -rpcallowip=172.16.0.0/12
+      - -rpcallowip=192.168.0.0/16
+      - -rpcuser=${BITCOIN_RPC_USER:?set BITCOIN_RPC_USER}
+      - -rpcpassword=${BITCOIN_RPC_PASSWORD:?set BITCOIN_RPC_PASSWORD}
+    ports:
+      - 127.0.0.1:${BITCOIND_RPC_PORT:?set BITCOIND_RPC_PORT}:8332
+    volumes:
+      - bitcoind-data:/home/bitcoin/.bitcoin
+    healthcheck:
+      test: ["CMD", "bitcoin-cli", "-rpcport=8332", "-rpcuser=${BITCOIN_RPC_USER}", "-rpcpassword=${BITCOIN_RPC_PASSWORD}", "getblockchaininfo"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 5m
+    stop_grace_period: 10m
+    restart: unless-stopped
+    logging: *logging
+
+  esplora:
+    # mempool/electrs:latest as of 2026-02-01
+    image: mempool/electrs@sha256:35963870c36a8da5fff8310e94df15869d0e97788bdaa11e63901cdb26fd781a
+    command:
+      - --network=${NETWORK}
+      # Reads blk*.dat straight from bitcoind's volume (much faster than --jsonrpc-import).
+      - --daemon-dir=/bitcoin
+      - --daemon-rpc-addr=bitcoind:8332
+      - --cookie=${BITCOIN_RPC_USER}:${BITCOIN_RPC_PASSWORD}
+      - --db-dir=/data
+      - --http-addr=0.0.0.0:3000
+      - --electrum-rpc-addr=0.0.0.0:50001
+      - --cors=${ESPLORA_CORS:-*}
+      # Raised from electrs' default 500 so a dusted address still lists its coins.
+      - --utxos-limit=${ESPLORA_UTXOS_LIMIT:-50000}
+      - -v
+    ports:
+      - 127.0.0.1:${ESPLORA_PORT:?set ESPLORA_PORT}:3000
+    volumes:
+      - bitcoind-data:/bitcoin:ro
+      - esplora-data:/data
+    depends_on:
+      bitcoind:
+        condition: service_healthy
+        restart: true
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3000/blocks/tip/height"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30m
+    stop_grace_period: 2m
+    restart: unless-stopped
+    logging: *logging
+
+  ord:
+    build: ../regtest/ord
+    image: saffron-ord:0.29.1
+    pull_policy: build
+    platform: linux/amd64
+    environment:
+      ORD_CHAIN: ${NETWORK}
+      ORD_BITCOIN_RPC_URL: bitcoind:8332
+      ORD_BITCOIN_RPC_USERNAME: ${BITCOIN_RPC_USER}
+      ORD_BITCOIN_RPC_PASSWORD: ${BITCOIN_RPC_PASSWORD}
+      ORD_DATA_DIR: /data
+      ORD_INDEX_SATS: "true"
+    command: ["server", "--http-port", "8080"]
+    ports:
+      - 127.0.0.1:${ORD_PORT:?set ORD_PORT}:8080
+    volumes:
+      - ord-data:/data
+    depends_on:
+      bitcoind:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-H", "Accept: application/json", "http://127.0.0.1:8080/status"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 2m
+    stop_grace_period: 5m
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  bitcoind-data: {}
+  esplora-data: {}
+  ord-data: {}

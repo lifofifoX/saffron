@@ -1,0 +1,70 @@
+@import "@saffron/ui/page-base.css";
+@import "@saffron/ui/graphite.css";
+
+/* The inscription sandbox page's own styles, with no Tailwind: it loads once per framed tile. What
+   it draws is styled by its element, and by the classes below where one element shows two ways. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#content {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  background: transparent;
+  color: var(--saffron-content);
+  -webkit-font-smoothing: antialiased;
+}
+
+img,
+canvas,
+iframe,
+p {
+  width: 100%;
+  height: 100%;
+}
+
+img {
+  display: block;
+  image-rendering: pixelated;
+}
+
+.object-contain {
+  object-fit: contain;
+}
+
+.object-cover {
+  object-fit: cover;
+}
+
+canvas,
+iframe {
+  display: block;
+  border: 0;
+}
+
+p {
+  margin: 0;
+  padding: 0.625rem;
+  font-family: var(--saffron-font-mono);
+  font-size: 11px;
+  line-height: 1.375;
+  tab-size: 4;
+  overflow-wrap: break-word;
+  white-space: pre-wrap;
+}
+
+.overflow-auto {
+  overflow: auto;
+}
+
+.overflow-hidden {
+  overflow: hidden;
+}

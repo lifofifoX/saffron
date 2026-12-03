@@ -1,0 +1,31 @@
+/* The homepage's font and Graphite's dark tones over VitePress's default theme. */
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("../../home/assets/instrument-sans.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --vp-font-family-base: "Instrument Sans", Arial, sans-serif;
+  --vp-font-family-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+.dark {
+  --vp-c-bg: #17171a;
+  --vp-c-bg-alt: #111113;
+  --vp-c-bg-elv: #202023;
+  --vp-c-bg-soft: #202023;
+  --vp-c-divider: #313136;
+  --vp-c-gutter: #111113;
+  --vp-c-border: #313136;
+  --vp-c-text-1: #f3f2ef;
+  --vp-c-text-2: #b7b6bc;
+  --vp-c-text-3: #8e8d94;
+  --vp-c-brand-1: #f0c95f;
+  --vp-c-brand-2: #f5d98c;
+  --vp-c-brand-3: #f0c95f;
+  --vp-c-brand-soft: rgb(240 201 95 / 0.14);
+  --vp-code-block-bg: #111113;
+}

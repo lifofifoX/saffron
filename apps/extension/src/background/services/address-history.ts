@@ -1,0 +1,355 @@
+import {
+  type EsploraAddressStats,
+  type EsploraClient,
+  type EsploraStats,
+  type EsploraTransaction,
+  type EsploraUtxo,
+  historyLength,
+  mapWithConcurrency,
+  requestConcurrency,
+  statsConcurrency,
+  transactionCountOf,
+} from '@saffron/chain'
+import { outpointOf } from '@saffron/core'
+import { sessionKeys } from '../../shared/storage-keys'
+import { decodeBigintJson, encodeBigintJson } from '../storage/bigint-json'
+import { readStorage, removeStorage, writeSession } from '../storage/extension-storage'
+import { LockedError, onLock, requireSession, watchForLock } from './session'
+import type { WalletAddress } from './wallet-addresses'
+
+// An address's last read. Its new coins are the ones it lists that no sync has counted yet: a coin
+// stays new, through every read that lists it, until a sync has checked a read with it and counted
+// it (`acceptCoins`).
+type CachedHistory = {
+  stats: EsploraAddressStats
+  utxos: EsploraUtxo[]
+  transactions: EsploraTransaction[]
+  newCoins: EsploraUtxo[]
+}
+
+export type AddressHistory = CachedHistory & { walletAddress: WalletAddress }
+
+type HistoryCache = Map<string, CachedHistory>
+
+// `unsaved` says the cache holds a read that session storage doesn't.
+type LiveCache = { scope: string; histories: Promise<HistoryCache>; unsaved: boolean }
+
+export type TakenCache = { live: LiveCache; histories: HistoryCache; lockedSince: () => boolean }
+
+type KeptReads = { scope: string; reads: [string, CachedHistory][] }
+
+// Session storage holds 10 MB by Chrome's count, which takes a string at a byte a character and
+// the kept snapshots at about three times their JSON, so up to 9 MB. Whoever pays an address picks
+// how large its transactions are, so larger reads aren't kept.
+export const keptReadCharacters = 1_000_000
+
+// Each address's last read, for one scope at a time: one wallet's reads from one Esplora on one
+// network. They are kept in session storage too, for a service worker Chrome starts again, and a
+// lock drops both.
+let live: LiveCache | null = null
+
+onLock(() => {
+  live = null
+})
+
+// A sync takes the cache before its first request to Esplora and reads and writes only that one.
+// So after a lock or a wallet's removal, a sync that was reading writes to a cache nothing reads
+// any more, and keeps nothing. The scope names the server, so a last read is never handed to a read
+// of another one.
+export async function historyCache(scope: string): Promise<TakenCache> {
+  const lockedSince = watchForLock()
+
+  await requireSession()
+
+  // A lock that landed meanwhile has dropped the cache, and nothing this take read may follow it.
+  if (lockedSince()) throw new LockedError()
+
+  const taken = live?.scope === scope ? live : takeKeptReads(scope)
+
+  live = taken
+
+  return { live: taken, histories: await taken.histories, lockedSince }
+}
+
+export async function forgetLastReads(): Promise<void> {
+  live = null
+  await removeStorage('session', sessionKeys.lastReads)
+}
+
+// Every address's stats are read first, more at a time than the coins and histories they then
+// call for, since a stats answer is small whatever the address holds.
+export async function loadHistories(
+  cache: TakenCache,
+  addresses: WalletAddress[],
+  esplora: EsploraClient,
+): Promise<AddressHistory[]> {
+  const stats = await mapWithConcurrency(addresses, statsConcurrency, ({ address }) =>
+    esplora.addressStats(address),
+  )
+
+  return mapWithConcurrency(
+    addresses.map((walletAddress, position) => ({
+      walletAddress,
+      stats: stats[position] as EsploraAddressStats,
+    })),
+    requestConcurrency,
+    async ({ walletAddress, stats }) => ({
+      walletAddress,
+      ...(await loadHistory(walletAddress.address, stats, esplora, cache)),
+    }),
+  )
+}
+
+// The coins the reads count that are spent, by outpoint. Each address is read at its own moment,
+// so a coin that moved between two of the wallet's addresses meanwhile can be in the read of the
+// address it left, made before, while what it paid is in the read of the address it reached, made
+// after, and both would count. The transaction that paid a coin says what it spent, and the reads
+// list it unless its address's history is full without it. Only then, when a new coin was paid by
+// a transaction no read lists, is Esplora asked which of the coins are spent.
+export async function countedSpentCoins(
+  histories: readonly AddressHistory[],
+  coins: readonly EsploraUtxo[],
+  esplora: EsploraClient,
+  listed: ReadonlyMap<string, EsploraTransaction> = listedTransactionMap(histories),
+): Promise<Set<string>> {
+  const spentByListed = new Set<string>()
+
+  for (const { inputs } of listed.values()) {
+    for (const { outpoint } of inputs) {
+      if (outpoint !== null) spentByListed.add(outpoint)
+    }
+  }
+
+  const counted: string[] = []
+  const spent = new Set<string>()
+
+  for (const coin of coins) {
+    const outpoint = outpointOf(coin)
+
+    counted.push(outpoint)
+    if (spentByListed.has(outpoint)) spent.add(outpoint)
+  }
+
+  if (spent.size > 0) return spent
+
+  const paidUnlisted = histories.some(({ newCoins }) =>
+    newCoins.some(({ txid }) => !listed.has(txid)),
+  )
+
+  if (!paidUnlisted) return spent
+
+  const spenders = await esplora.outputSpenders(counted)
+
+  return new Set(counted.filter((outpoint) => (spenders.get(outpoint) ?? null) !== null))
+}
+
+// The transactions the reads list that spend a coin another listed one spends, by txid, so only
+// one of each such pair can stand. A payment replaced between two addresses' reads is the original
+// in the read made before and its replacement in the read made after, and both would count: the
+// coins each paid, or the coins of a transaction that spent what the original paid.
+export function rivalTransactions(
+  histories: readonly AddressHistory[],
+  listed: ReadonlyMap<string, EsploraTransaction> = listedTransactionMap(histories),
+): Set<string> {
+  const spenders = new Map<string, string>()
+  const rivals = new Set<string>()
+
+  for (const { txid, inputs } of listed.values()) {
+    for (const { outpoint } of inputs) {
+      if (outpoint === null) continue
+
+      const other = spenders.get(outpoint)
+
+      if (other === undefined) spenders.set(outpoint, txid)
+      else rivals.add(other).add(txid)
+    }
+  }
+
+  return rivals
+}
+
+// The transactions the reads list, each once by txid: one that spends from several of the wallet's
+// addresses is in the history of each.
+export function listedTransactionMap(
+  histories: readonly AddressHistory[],
+): Map<string, EsploraTransaction> {
+  const listed = new Map<string, EsploraTransaction>()
+
+  for (const { transactions } of histories) {
+    for (const transaction of transactions) listed.set(transaction.txid, transaction)
+  }
+
+  return listed
+}
+
+// Where the reads disagree, one of them is wrong: the one that lists a spent coin or the one that
+// lists what spent it, or one of those that list two transactions spending the same coin, or a
+// coin either paid, which a full history lists without its transaction. A wrong read can still
+// agree with its address's stats: a server that was behind listed another coin of the same value,
+// or a reorganisation left a payment of the same value in another's place. So none of them is its
+// address's last read any longer, and their addresses are read anew.
+export function forgetReads(
+  cache: TakenCache,
+  histories: readonly AddressHistory[],
+  spent: ReadonlySet<string>,
+  rivals: ReadonlySet<string>,
+): void {
+  for (const { walletAddress, utxos, transactions } of histories) {
+    const listsSpent = utxos.some((coin) => spent.has(outpointOf(coin)) || rivals.has(coin.txid))
+    const listsDisputed = transactions.some(
+      ({ txid, inputs }) =>
+        rivals.has(txid) || inputs.some(({ outpoint }) => outpoint !== null && spent.has(outpoint)),
+    )
+
+    if (listsSpent || listsDisputed) cache.histories.delete(walletAddress.address)
+  }
+}
+
+// A sync that checked the reads and counts their coins makes those coins new no longer. A read
+// another one has replaced in the cache meanwhile keeps its own.
+export function acceptCoins(cache: TakenCache, histories: readonly AddressHistory[]): void {
+  for (const { walletAddress, utxos, newCoins } of histories) {
+    const cached = cache.histories.get(walletAddress.address)
+
+    if (newCoins.length === 0 || cached?.utxos !== utxos) continue
+
+    cache.histories.set(walletAddress.address, { ...cached, newCoins: [] })
+    cache.live.unsaved = true
+  }
+}
+
+// Writes the reads to session storage when the cache holds one it lacks. A read stays unsaved
+// until a write that holds it has succeeded, so one a failed sync made is kept by the next sync,
+// which reads nothing again.
+export async function saveReads(cache: TakenCache): Promise<void> {
+  if (!cache.live.unsaved) return
+
+  cache.live.unsaved = false
+
+  try {
+    await keepReads(cache)
+  } catch (error) {
+    cache.live.unsaved = true
+
+    throw error
+  }
+}
+
+// A failed read of storage isn't kept, so the next sync reads it again.
+function takeKeptReads(scope: string): LiveCache {
+  const taken: LiveCache = { scope, histories: readKeptReads(scope), unsaved: false }
+
+  taken.histories.catch(() => {
+    if (live === taken) live = null
+  })
+
+  return taken
+}
+
+async function readKeptReads(scope: string): Promise<HistoryCache> {
+  const encoded = await readStorage<string>('session', sessionKeys.lastReads)
+  const kept = encoded === null ? null : decodeBigintJson<KeptReads>(encoded)
+
+  return new Map(kept?.scope === scope ? kept.reads : [])
+}
+
+// A lock lists what it removes before it removes it, so reads written while one is under way would
+// stay behind it, and are removed again.
+async function keepReads(cache: TakenCache): Promise<void> {
+  if (!isKept(cache)) return
+
+  const kept: KeptReads = { scope: cache.live.scope, reads: [...cache.histories] }
+  const encoded = encodeBigintJson(kept)
+
+  if (encoded.length > keptReadCharacters) {
+    await removeStorage('session', sessionKeys.lastReads)
+    return
+  }
+
+  await writeSession(sessionKeys.lastReads, encoded)
+
+  if (!isKept(cache)) await removeStorage('session', sessionKeys.lastReads)
+}
+
+// A cache that a lock, a wallet's removal or another scope's read dropped keeps nothing.
+function isKept(cache: TakenCache): boolean {
+  return live === cache.live && !cache.lockedSince()
+}
+
+// A read of the transactions is handed the last one, and asks only for what a block's hash
+// doesn't fix.
+async function loadHistory(
+  address: string,
+  stats: EsploraAddressStats,
+  esplora: EsploraClient,
+  cache: TakenCache,
+): Promise<CachedHistory> {
+  const cached = cache.histories.get(address)
+
+  if (cached && isCurrent(cached, stats)) return cached
+
+  const used = transactionCountOf(stats) > 0
+  const [utxos, transactions] = await Promise.all([
+    used ? esplora.addressUtxos(address) : [],
+    used ? esplora.addressTransactions(address, cached?.transactions) : [],
+  ])
+  const stillNew = new Set(cached?.newCoins.map(outpointOf))
+  const counted = new Set(
+    cached?.utxos.map(outpointOf).filter((outpoint) => !stillNew.has(outpoint)),
+  )
+  const history = {
+    stats,
+    utxos,
+    transactions,
+    newCoins: utxos.filter((coin) => !counted.has(outpointOf(coin))),
+  }
+
+  cache.histories.set(address, history)
+  cache.live.unsaved = true
+
+  return history
+}
+
+// A last read is reused while the address's stats are the ones it was read under, count no mempool
+// transaction, since an RBF replacement can leave them as they were, and agree with it: it holds
+// nothing unconfirmed, the coins they count, and as many transactions as they count, up to a
+// read's length. One that doesn't agree ended early, lists what arrived after its stats were
+// read, or holds an answer from a server that was behind.
+function isCurrent(cached: CachedHistory, stats: EsploraAddressStats): boolean {
+  const { confirmed, mempool } = stats
+
+  if (
+    mempool.transactionCount !== 0 ||
+    !sameStats(cached.stats.confirmed, confirmed) ||
+    !sameStats(cached.stats.mempool, mempool) ||
+    cached.utxos.length !== confirmed.fundedOutputCount - confirmed.spentOutputCount ||
+    cached.transactions.length < Math.min(historyLength, confirmed.transactionCount)
+  ) {
+    return false
+  }
+
+  let coinsValue = 0n
+
+  for (const { blockHash, value } of cached.utxos) {
+    if (blockHash === null) return false
+    coinsValue += value
+  }
+
+  if (coinsValue !== BigInt(confirmed.fundedSum - confirmed.spentSum)) return false
+
+  for (const { blockHash } of cached.transactions) {
+    if (blockHash === null) return false
+  }
+
+  return true
+}
+
+function sameStats(left: EsploraStats, right: EsploraStats): boolean {
+  return (
+    left.transactionCount === right.transactionCount &&
+    left.fundedOutputCount === right.fundedOutputCount &&
+    left.fundedSum === right.fundedSum &&
+    left.spentOutputCount === right.spentOutputCount &&
+    left.spentSum === right.spentSum
+  )
+}

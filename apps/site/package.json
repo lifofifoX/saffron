@@ -1,0 +1,20 @@
+{
+  "name": "@saffron/site",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vitepress dev --host 127.0.0.1 --port 5209",
+    "build": "rm -rf dist && cp -R home dist && esbuild src/index.ts --bundle --minify --format=esm --target=es2023 --outfile=dist/index.js && vitepress build",
+    "preview": "pnpm build && wrangler dev --ip 127.0.0.1 --port 5230 --inspector-port 9232",
+    "deploy:worker": "pnpm build && wrangler deploy",
+    "test": "pnpm build",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "esbuild": "0.28.2",
+    "vitepress": "1.6.4",
+    "wrangler": "4.165.0"
+  }
+}

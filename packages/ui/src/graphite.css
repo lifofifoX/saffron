@@ -1,0 +1,28 @@
+/* Graphite, a palette over the shared tokens: one neutral ramp, light and dark, with ink for what
+   is pressed. Colour is kept for what it means: gold for bitcoin, green for what is done, amber
+   for what waits, red for what is refused, violet for what is protected. A page takes it by
+   naming it on its root, when the extension's Settings says so. It needs no
+   Tailwind, so the extension's inscription sandbox page loads it too. */
+:root[data-palette="graphite"] {
+  --saffron-canvas: light-dark(#f5f5f3, #17171a);
+  --saffron-surface: light-dark(#ffffff, #202023);
+  --saffron-surface-raised: light-dark(#ececea, #2a2a2e);
+  --saffron-surface-high: light-dark(#ffffff, #36363b);
+  --saffron-sunk: light-dark(#ededeb, #111113);
+  --saffron-balance-parts: light-dark(#f7f7f5, #1b1b1e);
+  --saffron-content: light-dark(#1b1b1e, #f3f2ef);
+  --saffron-content-muted: light-dark(#55555b, #b7b6bc);
+  --saffron-content-faint: light-dark(#74747a, #8e8d94);
+  --saffron-line: light-dark(#dddcd8, #313136);
+  --saffron-shade: light-dark(#1b1b1e, #000000);
+  --saffron-scrim: light-dark(rgb(27 27 30 / 0.32), rgb(0 0 0 / 0.62));
+  --saffron-popover: light-dark(#ffffff, #2a2a2e);
+  --saffron-accent: var(--saffron-content);
+  --saffron-accent-content: light-dark(#ffffff, #17171a);
+  --saffron-accent-soft-content: var(--saffron-content-muted);
+  /* What needs the user is the one filled tag on a page. */
+  --saffron-tag-accent: var(--saffron-accent);
+  --saffron-tag-accent-content: var(--saffron-accent-content);
+  --saffron-success: light-dark(#2f6b47, #9fd8ae);
+  --saffron-warning: light-dark(#8a5a10, #f0c95f);
+}

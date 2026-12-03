@@ -1,0 +1,306 @@
+import type { ChainEndpoints } from '@saffron/chain'
+import { defaultEndpoints } from '@saffron/chain'
+import { networks } from '@saffron/core'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fakeBrowser } from 'wxt/testing/fake-browser'
+import { setEndpoints } from '../src/background/services/endpoints'
+import { hostAccessMessage } from '../src/background/services/host-access'
+import { loadSettings } from '../src/background/services/settings'
+import { syncActiveWallet } from '../src/background/services/sync'
+import { walletAddresses } from '../src/background/services/wallet-addresses'
+import { requireActiveWallet } from '../src/background/services/wallets'
+import { hostPattern } from '../src/config/network'
+import { localKeys, sessionKeys } from '../src/shared/storage-keys'
+import { esploraUrl, type FakeChain, fakeInscriptionId, ordUrl } from './fake-chain'
+import { call, connect, watchApprovalWindows } from './provider-harness'
+import { ordinalsAddress, selectHighPrimary, startWallet } from './service-setup'
+
+const custom = { esploraUrl: 'https://esplora.example.com', ordUrl: 'https://ord.example.com' }
+const onLocalNetwork = {
+  esploraUrl: 'http://192.168.1.10:3002',
+  ordUrl: 'http://192.168.1.10:8080',
+}
+const builtInHosts = ['http://127.0.0.1/*']
+const contentScriptHosts = ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*']
+const healthyStatus = {
+  chain: 'regtest',
+  inscription_index: true,
+  sat_index: true,
+}
+
+let chain: FakeChain
+let granted: Set<string>
+let requested: string[]
+
+// The fake chain answers at the custom URLs as well, like a second server on the same chain.
+function serveAt(endpoints: ChainEndpoints, status: object = healthyStatus): void {
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    requested.push(url)
+
+    if (url === `${endpoints.ordUrl}/status`) {
+      const height = Number(await (await chain.fetch(`${esploraUrl}blocks/tip/height`)).text())
+
+      return Response.json({ height, ...status })
+    }
+
+    const translated = url
+      .replace(`${endpoints.ordUrl}/`, ordUrl)
+      .replace(`${endpoints.esploraUrl}/`, esploraUrl)
+
+    return chain.fetch(translated, init)
+  })
+}
+
+function endpointHosts(endpoints: ChainEndpoints): string[] {
+  return Object.values(endpoints).map(hostPattern)
+}
+
+function hostsOf(urls: string[]): string[] {
+  return [...new Set(urls.map((url) => new URL(url).host))]
+}
+
+beforeEach(async () => {
+  chain = await startWallet()
+  granted = new Set(builtInHosts)
+  requested = []
+  fakeBrowser.runtime.getManifest = () =>
+    ({ host_permissions: builtInHosts }) as ReturnType<typeof fakeBrowser.runtime.getManifest>
+  fakeBrowser.permissions.contains = async ({ origins = [] }) =>
+    origins.every((origin) => granted.has(origin))
+  // Like Chrome, which lists the content scripts' hosts with the granted ones, and refuses to
+  // remove a host the manifest or a content script covers.
+  fakeBrowser.permissions.getAll = async () => ({ origins: [...granted, ...contentScriptHosts] })
+  fakeBrowser.permissions.remove = async ({ origins = [] }) => {
+    if (origins.some(isRequired)) throw new Error('You cannot remove required permissions.')
+
+    for (const origin of origins) granted.delete(origin)
+
+    return true
+  }
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+function isRequired(origin: string): boolean {
+  return (
+    builtInHosts.includes(origin) ||
+    contentScriptHosts.includes(origin) ||
+    origin.startsWith('https://')
+  )
+}
+
+function grant(endpoints: ChainEndpoints): void {
+  for (const url of Object.values(endpoints)) granted.add(hostPattern(url))
+}
+
+describe('custom endpoints', () => {
+  it('are synced from once saved, and previews come only from the built-in ord', async () => {
+    const ordinals = (
+      await walletAddresses(await requireActiveWallet(), networks.regtest)
+    ).ordinals(0)
+
+    chain.inscribe(chain.fund(ordinals.address, 10_000n), fakeInscriptionId('customord'))
+    grant(custom)
+    serveAt(custom)
+
+    expect(await setEndpoints({ network: 'regtest', endpoints: custom })).toEqual({ problems: [] })
+    expect((await loadSettings()).endpoints).toEqual({ regtest: custom })
+
+    requested = []
+
+    const { snapshot } = await syncActiveWallet()
+
+    expect(hostsOf(requested)).toEqual(['esplora.example.com', 'ord.example.com'].sort())
+    expect(snapshot.inscriptions).toEqual([
+      expect.objectContaining({
+        contentUrl: `https://ord.example.com/content/${fakeInscriptionId('customord')}`,
+        previewUrl: null,
+      }),
+    ])
+  })
+
+  it('need Saffron to have been allowed to reach their hosts', async () => {
+    serveAt(custom)
+
+    await expect(setEndpoints({ network: 'regtest', endpoints: custom })).rejects.toThrow(
+      hostAccessMessage,
+    )
+    expect((await loadSettings()).endpoints).toEqual({})
+    expect(requested).toEqual([])
+  })
+
+  it('are not saved while the servers have problems', async () => {
+    grant(custom)
+    serveAt(custom, { ...healthyStatus, chain: 'mainnet', sat_index: false })
+
+    expect(await setEndpoints({ network: 'regtest', endpoints: custom })).toEqual({
+      problems: [
+        { kind: 'wrong-network', expected: 'regtest', actual: 'mainnet' },
+        { kind: 'missing-sat-index' },
+      ],
+    })
+    expect((await loadSettings()).endpoints).toEqual({})
+  })
+
+  it('refuse a URL that is not a plain web address', async () => {
+    await expect(
+      setEndpoints({ network: 'regtest', endpoints: { ...custom, ordUrl: 'ord.example.com' } }),
+    ).rejects.toThrow('Enter a full URL')
+  })
+
+  it('go back to the built-in ones, keeping https hosts, which Chrome holds for the content scripts', async () => {
+    grant(custom)
+    serveAt(custom)
+    await setEndpoints({ network: 'regtest', endpoints: custom })
+
+    expect(await setEndpoints({ network: 'regtest', endpoints: null })).toEqual({ problems: [] })
+    expect((await loadSettings()).endpoints).toEqual({})
+    expect([...granted]).toEqual([...builtInHosts, ...endpointHosts(custom)])
+  })
+
+  it('give back a host on the local network once no network uses it', async () => {
+    grant(onLocalNetwork)
+    serveAt(onLocalNetwork)
+
+    expect(await setEndpoints({ network: 'regtest', endpoints: onLocalNetwork })).toEqual({
+      problems: [],
+    })
+    expect([...granted]).toEqual([...builtInHosts, 'http://192.168.1.10/*'])
+
+    expect(await setEndpoints({ network: 'regtest', endpoints: null })).toEqual({ problems: [] })
+    expect([...granted]).toEqual(builtInHosts)
+  })
+
+  it('switch from one custom pair to another', async () => {
+    const other = { esploraUrl: 'https://esplora.example.org', ordUrl: 'https://ord.example.org' }
+
+    grant(custom)
+    serveAt(custom)
+    await setEndpoints({ network: 'regtest', endpoints: custom })
+    grant(other)
+    serveAt(other)
+
+    expect(await setEndpoints({ network: 'regtest', endpoints: other })).toEqual({ problems: [] })
+    expect((await loadSettings()).endpoints).toEqual({ regtest: other })
+  })
+
+  it('that match the built-in URLs are not stored as custom', async () => {
+    const builtIn = defaultEndpoints.regtest
+
+    await setEndpoints({
+      network: 'regtest',
+      endpoints: { esploraUrl: `${builtIn.esploraUrl}/`, ordUrl: ` ${builtIn.ordUrl}` },
+    })
+
+    expect((await loadSettings()).endpoints).toEqual({})
+  })
+
+  it('drop the snapshot read from the old servers, and its sealed copy', async () => {
+    const walletId = (await requireActiveWallet()).id
+    const snapshotKey = sessionKeys.snapshot(walletId, 'regtest')
+    const sealedKey = localKeys.sealedSnapshot(walletId, 'regtest')
+
+    await syncActiveWallet()
+
+    expect(await fakeBrowser.storage.session.get(snapshotKey)).toHaveProperty(snapshotKey)
+    expect(await fakeBrowser.storage.local.get(sealedKey)).toHaveProperty(sealedKey)
+
+    grant(custom)
+    serveAt(custom)
+    await setEndpoints({ network: 'regtest', endpoints: custom })
+
+    expect(await fakeBrowser.storage.session.get(snapshotKey)).toEqual({})
+    expect(await fakeBrowser.storage.local.get(sealedKey)).toEqual({})
+  })
+
+  it('are asked for the history of an address a sync was reading from the old servers', async () => {
+    const ordinals = (
+      await walletAddresses(await requireActiveWallet(), networks.regtest)
+    ).ordinals(0)
+    const historyAt = (server: string) =>
+      requested.filter((url) => url === `${server}/address/${ordinals.address}/txs?max_txs=5`)
+
+    chain.fund(ordinals.address, 10_000n)
+    grant(custom)
+    serveAt(custom)
+
+    const scan = chain.hold('addresses/txs?max_txs=5')
+    const underWay = syncActiveWallet()
+
+    await scan.held
+    await setEndpoints({ network: 'regtest', endpoints: custom })
+    scan.release()
+    await underWay
+
+    // The sync that was scanning read the old server, and the one that ran again read the new one.
+    expect(historyAt(defaultEndpoints.regtest.esploraUrl)).toHaveLength(1)
+    expect(historyAt(custom.esploraUrl)).toHaveLength(1)
+  })
+
+  it('discard a pending account read from the old Esplora', async () => {
+    watchApprovalWindows()
+    await connect()
+    const { anchorTxid } = await selectHighPrimary(chain)
+    grant(custom)
+    serveAt(custom)
+
+    const tip = chain.hold('/blocks')
+    const account = call('getAccounts', {})
+    try {
+      await tip.held
+      await setEndpoints({ network: 'regtest', endpoints: custom })
+      chain.drop(anchorTxid)
+    } finally {
+      tip.release()
+    }
+    await expect(account).rejects.toThrow('The chain servers changed')
+    expect(await call('getAccounts', {})).toEqual([await ordinalsAddress()])
+  })
+
+  it('are asked for the history of an address a sync went on to read from the old servers', async () => {
+    const ordinals = (
+      await walletAddresses(await requireActiveWallet(), networks.regtest)
+    ).ordinals(0)
+    const snapshotKey = sessionKeys.snapshot((await requireActiveWallet()).id, 'regtest')
+    const readSession = fakeBrowser.storage.session.get.bind(fakeBrowser.storage.session)
+    let markHeld = () => {}
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      markHeld = resolve
+    })
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+
+    chain.fund(ordinals.address, 10_000n)
+    grant(custom)
+    serveAt(custom)
+
+    // The sync has its servers by the time it reads its last snapshot, and hasn't asked them yet.
+    vi.spyOn(fakeBrowser.storage.session, 'get').mockImplementation(async (keys) => {
+      if (keys === snapshotKey) {
+        markHeld()
+        await released
+      }
+
+      return readSession(keys as never)
+    })
+
+    const underWay = syncActiveWallet()
+
+    await held
+    await setEndpoints({ network: 'regtest', endpoints: custom })
+    release()
+    await underWay
+
+    expect(
+      requested.filter((url) => url.endsWith(`/address/${ordinals.address}/txs?max_txs=5`)),
+    ).toEqual(
+      [defaultEndpoints.regtest.esploraUrl, custom.esploraUrl].map(
+        (server) => `${server}/address/${ordinals.address}/txs?max_txs=5`,
+      ),
+    )
+  })
+})

@@ -1,0 +1,333 @@
+# `window.saffron` in full
+
+Every rule of `window.saffron` for sites: each method's checks, what its window shows and what it refuses.
+[provider-api.md](provider-api.md) is the short reference for dApp developers, and [developers.md](developers.md) their guide; both say less than this file and nothing it doesn't.
+
+Saffron sets one name on the page, `window.saffron`, and no other, so it runs beside any other wallet.
+A page calls it in one of two ways:
+
+- **Methods.** `window.saffron.requestAccounts()`, `signPsbt(psbt, options)` and the rest take the names and arguments ordinals sites already call on browser wallets, so existing wallet code usually works with `window.saffron` passed to it.
+  Each returns a promise that rejects with `{ code, message }`.
+- **WBIP `request`.** `window.saffron.request(method, params)` takes WBIP's method names, and WBIP004 discovery finds it ([WBIP request interface](#wbip-request-interface)).
+
+`@saffron/provider` (`packages/provider`) holds the types, error codes and argument names.
+It builds to one ESM file and one declaration file with no dependencies (`pnpm --filter @saffron/provider build`), and isn't published on npm.
+
+The methods a miniscript portal calls are in [portal-api.md](portal-api.md).
+
+## Addresses
+
+Saffron splits a wallet's addresses by purpose, where a site may expect one address for everything.
+
+| Call | Resolves to |
+|---|---|
+| `getAccounts()` / `requestAccounts()` | `[ordinalsAddress]`: the wallet's primary protected address, Taproot for a recovery phrase or Ledger wallet. Use it for identity and for inscriptions. While confirmed history no longer reaches the chosen address, Saffron uses the first protected address. |
+| `getPublicKey()` | That address's public key: 33 bytes, compressed, in hex. |
+| `getAddresses()` | `[{ address, publicKey, purpose: 'ordinals' }, { address, publicKey, purpose: 'payment' }]`. The payment entry is the current fresh receive address. |
+| `getBitcoinUtxos()` | `{ txid, vout, satoshis, scriptPk, address, pubkey }[]`: the plain bitcoin a send may spend, from every payment address. Coins at the ordinals address, coins the user locked, unconfirmed coins and coins carrying inscriptions never appear. |
+
+A payment address is available only within the confirmed Bitcoin recovery window.
+A new WBIP connection checks the requested addresses before saving the site’s grant.
+An already connected site must still have its grant for the wallet that was synced.
+When a connected site unlocks Saffron, Connect closes and the ordinary address read checks its grant and returns its result or error.
+A WBIP request for ordinals alone can still return its protected address when the Bitcoin window is full.
+`wallet_getAccount` also returns the current protected account in that case, with only the ordinals entry.
+
+Send change to the `payment` address, not to `getAccounts()[0]`: Saffron protects the coins at the ordinals address and won't spend them as plain bitcoin.
+
+- A private key wallet has one address, so every call above answers it, and `getBitcoinUtxos()` lists its spendable coins.
+- A miniscript wallet's addresses pay scripts with more than one key, so its entries have `publicKey: ''`.
+  A site gets its addresses, balances and inscriptions, and the sends Saffron builds (`sendBitcoin`, `sendInscription`).
+  `getPublicKey`, `getBitcoinUtxos`, `signMessage`, `multiSignMessage`, `signPsbt` and `signPsbts` answer `4200`: before any window while Saffron is unlocked, and in the window once it unlocks.
+
+## Connections
+
+A site connects to one wallet.
+`requestAccounts()` opens the Connect window, which names the wallet and the address the site gets, and only it connects.
+WBIP compares its final account ID with the one shown in Connect before granting access, including for a payment-only request.
+Saving a new grant completes approval for the address shown.
+A later primary change follows the usual `accountsChanged` flow.
+Saffron keeps a wallet's connected sites in that wallet's encrypted state, so switching wallets changes which sites are connected.
+**Settings → Connected sites** lists the active wallet's sites, each with **Disconnect**.
+Dismissing Connect after an approval attempt fails and leaves the window open for retry returns a user rejection (`4001`, WBIP `-32000`), including for a trusted portal.
+
+- **Every kind of wallet connects**, with two exceptions the window explains: a Ledger or miniscript wallet whose keys are for another network than Saffron runs, and a miniscript wallet whose backup isn't saved yet.
+  Closing that window answers `4001`, as a rejection does, so a site can't learn what kind of wallet the user has.
+- **One network.** Saffron runs mainnet, and no window names it.
+- **No window opens by itself.** Without a connection every method answers `4100`, except `getAccounts`, `getNetwork`, `getChain`, `getVersion`, `disconnect`, `switchNetwork` and `switchChain`.
+- **While Saffron is locked**, `getAccounts()` answers `[]` and the other reads `-1004`.
+  `requestAccounts()` and the methods that open a window unlock Saffron first, then check the connection.
+  If the wallet locks while Connect is open, the user can unlock and approve.
+  The address read must finish in that session.
+  If Saffron locks during a wallet read, native `getAccounts()` answers `[]` and other pending reads answer `-1004`, even after Saffron unlocks.
+  If the user disconnects the site or switches to a wallet without a grant for it during an account check, native `getAccounts()` answers `[]` and a pending `requestAccounts()` answers `4100` without opening Connect again.
+  Locking Saffron, disconnecting the site, switching wallets or changing the primary during message signing stops the approval before the site receives a signature.
+- **Ord servers.** A page on an ord server Saffron reads, built-in or custom, gets `4100` from every method and can't connect, since any inscription's code can run at that origin.
+- **Approving does what the window showed.** If the active wallet changed while the window was open, approving is refused.
+  The approve button acts only while the end of the request is on screen, and a message to sign is drawn whole there, however long.
+- **Reads** (`getAddresses`, the balances, inscriptions and coins) answer from Saffron's read of the chain when it is at most 30 seconds old.
+  Older reads refresh, and an indexer failure answers `-1003`.
+  If the chosen protected address is beyond the first 20, the next account read can restore it when a confirmed payment brings it back within the recovery window.
+  Changing chain servers during the history check returns `-1003`.
+  If the user disconnects the site during a successful read, the request answers `4100` before returning any wallet data.
+
+## Methods
+
+| Method | Window | Resolves to |
+|---|---|---|
+| `requestAccounts()` | Connect | `[ordinalsAddress]`; at once for a connected site while Saffron is unlocked |
+| `getAccounts()` | — | `[ordinalsAddress]`, or `[]` when the site isn't connected or Saffron is locked |
+| `disconnect()` | — | `null` |
+| `getNetwork()` / `switchNetwork(network)` | — | `'livenet'` |
+| `getChain()` / `switchChain(chain)` | — | `{ enum: 'BITCOIN_MAINNET', name, network }` |
+| `getVersion()` | — | Saffron's version |
+| `getWalletInfo()` | — | `{ kind, policy }` |
+| `getPublicKey()` | — | The ordinals address's public key |
+| `getAddresses()` | — | The ordinals and payment entries |
+| `getBalance()` | — | `{ confirmed, unconfirmed, total }` in SATS |
+| `getBalanceV2()` | — | `{ available, unavailable, total }` in SATS |
+| `getInscriptions(cursor, size)` | — | `{ list, total }` |
+| `getBitcoinUtxos(cursor, size)` | — | The coins a send may spend |
+| `sendBitcoin(toAddress, satoshis, { feeRate })` | Send | The txid |
+| `sendInscription(address, inscriptionId, { feeRate })` | Send | `{ txid }` |
+| `signMessage(text, type)` | Sign message | The signature, base64 |
+| `multiSignMessage([{ text, type }])` | Sign message | The signatures, in order |
+| `signPsbt(psbt, { autoFinalized, toSignInputs })` | Sign PSBT | The PSBT, in the encoding it came in |
+| `signPsbts(psbts, options[])` | Sign PSBT | The PSBTs |
+| `pushTx({ rawtx })` / `pushPsbt(psbt)` | Broadcast, for some | The txid |
+
+A method that is neither here nor in [portal-api.md](portal-api.md), such as `inscribeTransfer` or `signData`, doesn't exist on `window.saffron`: calling it throws a `TypeError` in the page.
+
+### Network and connection
+
+- `switchNetwork('livenet')` and `switchChain('BITCOIN_MAINNET')` answer at once, with no window and no connection.
+  Any other name answers `4901`, and a `network` that isn't text `-32602`.
+- `disconnect()` removes the site from every wallet and sends `accountsChanged([])` and `disconnect` to its pages.
+  A site that isn't connected gets `null` and hears no events, and while Saffron is locked the call answers `-1004`.
+- `getWalletInfo()` says what the connected wallet is, so a site can offer what the wallet can do before asking.
+  `kind` is `recovery-phrase`, `private-key`, `ledger` or `miniscript`.
+  `policy` is a miniscript wallet's BIP388 template, its keys written `@0/**`, `@1/**` and so on and never the keys themselves (`tr(@0/**,and_v(v:pk(@1/**),older(52560)))`), and `null` for the others.
+
+### Balances, inscriptions and coins
+
+- `getBalance()` is Home's total.
+- `getBalanceV2()`: `available` is what Send may spend.
+  `unavailable` is the rest: protected coins (everything at the ordinals address, coins the user locked and, in single-address and miniscript wallets, inscribed ones), unconfirmed coins and dust.
+- `getInscriptions()` lists every inscription on the wallet's coins, at any address, highest number first.
+  An entry is `{ inscriptionId, inscriptionNumber, address, output, outputValue, contentType, content, preview }`.
+  `inscriptionNumber` is `null` while ord hasn't given the inscription's details yet, and `contentType` is `null` both while those details are still loading and when a numbered inscription carries no MIME type.
+  `content` and `preview` are on Saffron's built-in ord server, whatever server the wallet reads from, so they never carry a custom server's address.
+  A coin lists at most 20 inscriptions, so `total` can undercount a heavily inscribed coin.
+- `getInscriptions` and `getBitcoinUtxos` page from `cursor` (from 0, default 0) by `size` (1 to 100, default 20), else `-32602`.
+
+### Sending
+
+`sendBitcoin` has Saffron build the send as its own Send does: from the coins Send may spend, with fresh change, at `feeRate` sat/vB, or at the middle of Esplora's estimates without one.
+
+- The window shows what Send's Review shows, and a recipient check that needs **I checked this address** needs it here too.
+- `satoshis` is a whole number above 0.
+  An invalid fee rate, or a `memo` or `memos` option (Saffron adds no OP_RETURN), answers `-32602` before the window opens.
+- Too little to spend answers `-1001`.
+- A miniscript wallet's send is built along each path its seed completes alone, from the same read.
+  The window lists those paths with their fees, starts on one with no timelock or secret, and asks for the chosen path's secrets, which approving checks.
+  If no path can make the send, the window shows why the plainest one can't.
+
+`sendInscription` sends the inscription's coin whole, with its postage, as an inscription's own **Send** does.
+The window refuses (`-32602`) an inscription Send wouldn't move, and one whose coin the user locked, which only the user's own **Send** moves.
+
+**A broadcast that may have gone out.** When the server didn't answer a broadcast, or answered with a server error, and Esplora doesn't show the transaction yet, the window says so, and approving again sends the same transaction.
+Once that window closes or is rejected, the site hears `-1005`, never `4001`.
+
+### Signing messages
+
+`signMessage(text, type)` signs with the key of the ordinals address `getAccounts()` returns, or a private key wallet's own key.
+The window checks the primary’s confirmed history when it opens and again on approval.
+If the window cannot read that history when it opens, it shows the error and the site hears `-1003`.
+If the user disconnects the site during that check, the site hears `4100`.
+If another address becomes primary, including when a reorg puts the shown address outside the recovery window, the site must ask again.
+
+- `ecdsa`, the default, is Bitcoin Core's `signmessage` form in base64, with the compressed key's P2PKH header for every address type (not BIP137's SegWit headers).
+- `bip322-simple` is the witness alone in base64, for Taproot and native SegWit addresses; another address type is refused in the window (`-32602`).
+- A Ledger wallet signs `ecdsa` on the device, and refuses `bip322-simple` in the window (`4200`).
+  If Saffron locks while the device prompt is open, the user must approve on the Ledger again after unlocking.
+- Text is at most 10,000 characters and holds no Unicode directional controls (such as U+202E), else `-32602`.
+- Text that is a portal's sign-in text for another origin than the calling site's, or a miniscript wallet's member statement, answers `-32602` before the window opens.
+  A portal takes either, signed, as the user's own word to it, and `signInToPortal` and `proveMiniscriptKey` sign them ([portal-api.md](portal-api.md)).
+  A site's own sign-in text signs like any message.
+- `multiSignMessage` takes 1 to 20 messages, shown and signed in one window, in order.
+
+### Signing PSBTs
+
+`signPsbt` takes hex or base64, at most 1,000,000 characters, and answers in the same encoding.
+
+- `autoFinalized` (default `true`) puts Saffron's signatures in its inputs' final witness or script.
+- Without `toSignInputs`, Saffron signs every input that is its coin.
+  With it, each entry needs `index` and may add `address` or `publicKey`, which must be that input's (checked in the window, else `-32602`).
+  An `address` that isn't one of Saffron's network, or a `publicKey` that isn't 32 or 33 bytes in hex, answers `-32602` before the window opens.
+  So does a list of more than 2,500 entries, more inputs than a transaction nodes relay has, or more than 16 `sighashTypes` in one entry.
+- `sighashTypes` only lists what the site allows.
+  Saffron signs with the input's own `sighashType` field, else `SIGHASH_DEFAULT` (Taproot) or `SIGHASH_ALL`, and refuses one the list leaves out.
+- Saffron signs its coins on their key path only, so `disableTweakSigner`, `useTweakedSigner: false` and `tapLeafHashToSign` answer `-32602`.
+- `signPsbts` takes 1 to 20 PSBTs and an optional options list of at most one entry per PSBT.
+  It reviews each as `signPsbt` does, against the same read, in one window, and signs all or none.
+  Two PSBTs that sign the same coin are refused in the window (`-32602`, "Two PSBTs in this request sign the same coin"): each is reviewed alone, so a second listing of a coin would show no warning of the first.
+
+The window reviews the PSBT under the rules below.
+What they don't allow it shows with the reason, and the site hears that reason (`-32602`, or `-1002` when an inscription would be lost) when the window closes.
+
+- **Which coins.** Saffron signs only coins of its read of the chain at most 15 seconds old, as Send does, leaving out coins a broadcast spent meanwhile, and only those Send could spend: not unconfirmed or user-locked coins, nor a miniscript wallet's.
+  A coin carrying inscriptions signs only under the inscription rules below.
+  Locks are checked again on approval.
+- **Its own fields.** Saffron writes its inputs' fields itself from its read (the coin, a Legacy coin's funding transaction, and the redeem script or Taproot internal key).
+  It keeps only the page's `sequence`, PSBTv2 lock times and `sighashType`, and refuses an input whose `witnessUtxo` claims another coin.
+- **One kind of signature per PSBT**, whole or listing.
+  A PSBT that mixes the two is refused, and so are `SIGHASH_NONE` in any form, bare `SIGHASH_SINGLE`, `SIGHASH_ALL|ANYONECANPAY`, `SIGHASH_DEFAULT` outside Taproot and any other byte.
+- Before returning signatures, Saffron reserves the local Bitcoin receive addresses they commit to. A whole signature covers all outputs. A listing covers its payout output. Broadcasting also reserves any local receive addresses the transaction pays.
+- **Coins spent meanwhile.** Approving is refused if another of Saffron's sends or broadcasts spent one of the coins while the window was open.
+- **Reads.** A read that fails, of the wallet, a funding transaction or ord, answers `-1003`.
+  Its message is always "Saffron couldn't read the chain, or its server refused the request.": the reason can name the server the wallet reads, so only a window shows it, and a request with no window shows it nowhere.
+
+**A whole signature** (`SIGHASH_DEFAULT` for Taproot, or `SIGHASH_ALL`) fixes the transaction, so Saffron checks all of it.
+
+- It reads the coin of every input it doesn't sign from its funding transaction, which must hash to its txid, and that coin's inscriptions from ord.
+- It must cover every input that is the wallet's coin: an input Saffron doesn't sign whose coin is at an address of the wallet is refused (`-32602`), since a listing the wallet signed for that coin would hold in it.
+- An input whose coin is at an address of another of the user's wallets in Saffron (one that signs a site's PSBTs on this network, so not a miniscript wallet) gets a warning in the window, naming that wallet.
+  The site hears nothing of it, so it can't learn which coins the user's other wallets hold.
+- Refused with `-32602`: a PSBT spending a transaction that isn't on the network yet, one paying no fee, and one larger than nodes relay (100,000 vB, with each other input at the least an input takes), which Saffron refuses before it reads the other inputs.
+- The window shows how many inputs Saffron signs and what they hold, every output labeled (your protected address, your payment address, your change, or your address in a single-address wallet; someone else) with the inscriptions that land there, the fee and its rate, and what leaves the wallet or what it gets.
+  An output with no address, such as an `OP_RETURN`, shows its whole script in hex.
+- The rate sizes each output from its script, and another's input that isn't a single-key type (a P2SH coin included) at the least an input takes, so it errs high, and past 5,000 sat/vB the PSBT is refused.
+- **Inscriptions.** Each of the wallet's inscription coins must land whole in one output with an address, else `-1002`.
+  One gets a warning, with its inscriptions named by number and whole ID, when it lands outside the wallet, when it lands at one of the wallet's own payment addresses (a later payment can spend it there), and when it stays in the wallet beside an input Saffron doesn't sign (an inscription made in that input could name the wallet's as its parent).
+  The inscriptions of inputs Saffron doesn't sign that would be lost to the fee, split, or land in an output with no address get one notice for each of those outcomes, and the coins ord hasn't indexed yet get one.
+
+**A listing signature** (`SIGHASH_SINGLE|ANYONECANPAY`) commits only to its input and the output at the same index, so the window shows that pair alone.
+
+- It shows the coin's amount and inscriptions, the payment and whom it pays (the wallet's own address or someone else), and that anyone can take the coin by paying that, until it moves.
+- A payment to someone else, or of less than the coin holds (whoever completes the listing gets the rest), gets a warning.
+  One to an output with no address, which nobody could pay, is refused.
+- A Taproot signature reads every input's coin, so a Taproot listing beside an input that doesn't carry its coin (`witnessUtxo`) is refused.
+- Saffron remembers each listing it signs until its coin leaves the wallet, and a later PSBT signing the same coin warns that the earlier listing still holds.
+
+**Several PSBTs.** The `signPsbts` window opens with what the whole signatures take from the wallet in all, never less for what one of them would pay it.
+Then come every warning about the user's own coins, each naming its PSBT, each coin a PSBT lists with its price and who is paid, and each PSBT in full.
+
+**Ledger wallets.** The window's **Sign on Ledger** hands the device each reviewed PSBT with key origins on the inputs Saffron signs alone, and takes every other key origin off, so the device signs only those inputs; each SegWit v0 coin carries its funding transaction.
+The device signs one script type a pass, and shows every input it doesn't sign in that pass as external.
+A listing signs only with **Sighash types** turned on in the Bitcoin app's settings, which the window says.
+Saffron puts the device's signatures into the transaction it reviewed, never a PSBT the device sends back, and approves only with one for each input it signs, each by that coin's key, with the sighash it chose.
+`sendBitcoin` and `sendInscription` sign the same way.
+
+### Broadcasting
+
+`pushTx({ rawtx })` and `pushPsbt(psbt)` broadcast and resolve to the txid.
+`pushPsbt` needs every input finalized, else `-32602`.
+
+- **No window** for a transaction Saffron completed for any site in this session (its last 100), the first time it's pushed, while the wallet that completed it is active.
+  It goes out for a site that is paused or has a request waiting too, since those are about its windows.
+  A site can push a whole `signPsbts` batch together, with up to 20 pushes waiting or being checked for a match.
+  A further push gets `-32002`, or `4001` while the site is paused.
+- A transaction or PSBT Saffron can't decode answers `-32602` before a window opens, while Saffron is locked too.
+  For an unreadable push, a paused site gets `4001` and a site with a request waiting gets `-32002`, regardless of what the wallet has signed.
+- **The Broadcast window** for any other, or for that one pushed again.
+  It shows what the transaction pays, labels the wallet's own addresses and warns when it spends the wallet's coins.
+  An output with no address shows its whole script in hex, as in the Sign PSBT window.
+- A transaction spending a coin another transaction already spent is refused with `-32602`, so a site can't replace the user's own send; the same transaction pushed again isn't.
+- A push the server didn't answer, or answered with a server error, while Esplora doesn't show the transaction yet, answers `-1005`: at once without a window, or once the Broadcast window closes or is rejected.
+  Pushing the same transaction again is safe.
+
+## WBIP request interface
+
+Saffron adds one entry to `window.wbip_providers` (WBIP004) and to `window.btc_providers`, the older list some connector libraries read: `{ id: 'saffron', name: 'Saffron', icon, methods }`.
+It creates either list if it's missing, and leaves a name alone that another script set to something other than a list.
+`icon` is Saffron's 48 px icon as a data URI, `methods` lists the methods below, and `id` is where the provider is on `window`, so a caller reaches `window.saffron.request(method, params)`.
+
+`request` never rejects.
+It resolves to a JSON-RPC 2.0 response, `{ jsonrpc: '2.0', id, result }` or `{ jsonrpc: '2.0', id, error: { code, message } }`.
+Each WBIP method answers from the method in the **As** column, with the same window and rules, and its code becomes WBIP's:
+
+| Code | WBIP's |
+|---|---|
+| `4001` | `-32000` |
+| `4100` | `-32002` (access denied) |
+| `4200` | `-32001` |
+| `-32002` (a request already waiting) | `-32603` |
+
+The rest keep their code, `-1005` included, since WBIP has none that says a payment may have gone out.
+A method Saffron lacks answers `-32601`.
+
+An address entry is `{ address, publicKey, purpose, addressType, walletType }`: `purpose` is `ordinals` or `payment`, `addressType` the output type (`p2tr`, `p2wpkh` …), `walletType` `software` or `ledger`, and `publicKey` hex, x-only for a Taproot address and 33-byte compressed for others.
+A network is `{ bitcoin: { name } }`, and the name is `Mainnet`.
+
+| Method | As | Notes |
+|---|---|---|
+| `getInfo` | — | `{ version, methods, supports: [] }`, without a connection |
+| `wallet_connect` | `requestAccounts` | `{ addresses?, network?, message? }` → `{ id, addresses, walletType, network }`. `addresses` lists purposes (default both). A `network` other than Saffron's answers `4901` before any window. `message` is ignored. `id` is the ordinals address `getAccounts()` returns, so it changes with it |
+| `wallet_getAccount` | — | The same account, for a connected site |
+| `wallet_disconnect`, `wallet_renouncePermissions` | `disconnect` | `null` |
+| `wallet_getNetwork` | `getNetwork` | Without a connection |
+| `wallet_changeNetwork` | `switchNetwork` | `{ name }` → `null`. A network Saffron doesn't run answers `4901` |
+| `getAccounts` | `requestAccounts` | `{ purposes }` → address entries. Connects first if needed. Purposes Saffron has no address for, such as `stacks`, are left out |
+| `getAddresses` | `requestAccounts` | `{ purposes }` → `{ addresses, network }`, as `getAccounts` |
+| `getBalance` | `getBalance` | `{ confirmed, unconfirmed, total }`, SATS as text |
+| `signMessage` | `signMessage` | `{ address, message, protocol? }` → `{ signature, messageHash, address, protocol }`. See below |
+| `signMultipleMessages` | `multiSignMessage` | A list of `signMessage`'s params, 1 to 20, in one window. Each answer adds its `message` |
+| `signPsbt` | `signPsbt` | `{ psbt, signInputs?, broadcast? }` → `{ psbt, txid? }`. See below |
+| `sendTransfer` | `sendBitcoin` | `{ recipients: [{ address, amount }] }` with one recipient, `amount` in SATS, else `-32602`. `{ txid }` |
+| `ord_sendInscriptions` | `sendInscription` | `{ transfers: [{ address, inscriptionId }] }` with one transfer, else `-32602`. `{ txid }` |
+
+- **`signMessage`.** `address` must be an address of Saffron's network, else `-32602` before any window, and the ordinals address `getAccounts()` returns now, else the window refuses (`-32602`).
+  `protocol` is `ECDSA` or `BIP322`.
+  Without one, an address BIP322 signs for gets `BIP322` and any other `ECDSA`, so a Ledger wallet, which signs only `ECDSA`, needs `protocol: 'ECDSA'`.
+  `messageHash` is hex: BIP322's tagged hash, or the legacy message's double SHA-256.
+- **`signPsbt`.** `signInputs` maps an address to its input indexes, which become `toSignInputs`.
+  Saffron accepts up to 2,500 addresses (including those with no indexes) and 2,500 total indexes, and answers `-32602` before a window opens if either limit is exceeded.
+  Saffron finalizes its inputs only when `broadcast` is `true`.
+  Then the window says **Sign and broadcast**, refuses a PSBT whose other inputs aren't final already (Saffron broadcasts only what it completes) and a listing (a buyer completes it), and broadcasts once signed, answering the `txid`.
+  A broadcast that may have gone out answers `-1005`, as `pushPsbt`'s does.
+- **`ord_getInscriptions`** isn't offered: its entries need fields Saffron doesn't read.
+  `getInscriptions` lists a wallet's inscriptions.
+
+`addListener(eventName, cb)` and `addListener({ eventName, cb })` both return a function that removes the listener.
+`accountChange` (`{ type }`, with no addresses: ask `wallet_getAccount`) follows `accountsChanged`, and `disconnect` (`{ type }`) follows `disconnect`, to the same pages.
+`networkChange` takes a listener and never calls it, since Saffron runs one network.
+Another name throws.
+
+## Events
+
+`on(event, listener)` adds a listener, `removeListener(event, listener)` takes it off, and both return the provider.
+
+- `accountsChanged(string[])`: the site's account changed.
+  Switching wallets sends `[address]` to the new wallet's sites and `[]` to sites only the old one had.
+  When the new address needs a history check, Saffron first sends `[]` to clear the previous address, then announces the verified account.
+  A page that reloads and subscribes again during the check receives the verified account in its new document.
+  If verification fails, a successful sync during or after the check can complete the notification.
+  A change of primary protected address, whether selected in Receive or caused by a sync changing the recovery window, sends `[address]` to the wallet's sites.
+- `disconnect`: the site was disconnected, from the site or from Settings, after `accountsChanged([])`.
+- `networkChanged` and `chainChanged` take a listener, as sites expect, and never fire: Saffron runs one network.
+
+Each event goes only to the origins connected to the wallet concerned.
+A page hears events once it has called a method or added a listener.
+Saffron remembers the tab's document, not a connection, so its service worker can stop meanwhile; an event goes to that document only while it is still on the same site.
+
+## Errors
+
+Saffron uses EIP-1193 style errors: `{ code, message }`.
+When Saffron refuses a recipient because of a local address book entry, its window shows the reason and offers **Reject**, with the option to pause a site that has asked again.
+Dismissing the window returns the standard `4001` rejection even to a trusted portal.
+
+| Code | Meaning |
+|---|---|
+| 4001 | The user rejected or closed the approval window, or the site is paused: after a rejection, a site that asks again within a minute can be paused for a minute, and until then every method that opens a window answers `4001` at once. A site that isn't a trusted portal also gets it when the Connect window or a portal method's window refuses, or the method fails once approved ([portal-api.md](portal-api.md)) |
+| 4100 | Unauthorized: the site isn't connected, or the page is on an ord server Saffron reads; to a trusted portal, also that the wallet can't connect yet |
+| 4200 | Unsupported: Saffron can't do this with the connected wallet |
+| 4901 | Unsupported network: the request names another network than mainnet |
+| -32002 | This site already has a request waiting for the user, or Saffron is still reading for its last one (a window closed while its view loaded). The view of the Connect window, or of a portal method's, reads what Saffron holds, so a site that isn't a trusted portal never hears the second for one: asking again opens its window |
+| -32601 | Method not found |
+| -32602 | Invalid parameters |
+| -32603 | Internal error |
+| -1001 | Too little spendable bitcoin for a send |
+| -1002 | Asset at risk: an inscription on one of the wallet's coins would be burned as fee or split across outputs |
+| -1003 | Saffron couldn't read the chain, or indexer data a send, a PSBT review or a broadcast needs is stale or unavailable, or the node refused a broadcast in words Saffron doesn't know. The message is always the same and gives no reason |
+| -1004 | Saffron is locked. Reads answer it rather than opening a window, and so does a send, PSBT or broadcast when Saffron locked while it read the chain |
+| -1005 | A broadcast may have gone out: the server didn't answer it, or answered with a server error, and Esplora doesn't show the transaction yet. A send, a push or a `signPsbt` with `broadcast` answers it, never `4001`. Pushing the same transaction again is safe; building the payment again may pay twice, so check first ([developers.md](developers.md#handle-errors)) |

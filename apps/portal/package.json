@@ -1,0 +1,40 @@
+{
+  "name": "@saffron/portal",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "pnpm --filter @saffron/miniscript build && vite",
+    "build": "pnpm --filter @saffron/miniscript build && vite build",
+    "build:e2e": "pnpm --filter @saffron/miniscript build && vite build --mode regtest",
+    "preview": "vite preview",
+    "test": "pnpm --filter @saffron/miniscript build && vitest run",
+    "test:ledger": "pnpm --filter @saffron/miniscript build && vitest run --config vitest.ledger.config.ts",
+    "typecheck": "pnpm --filter @saffron/miniscript build && tsc -p .",
+    "preview:e2e": "vite preview --mode regtest"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.4.0",
+    "@preact/signals": "2.11.4",
+    "@saffron/chain": "workspace:*",
+    "@saffron/core": "workspace:*",
+    "@saffron/ledger": "workspace:*",
+    "@saffron/miniscript": "workspace:*",
+    "@saffron/provider": "workspace:*",
+    "@saffron/relay": "workspace:*",
+    "@saffron/ui": "workspace:*",
+    "@scure/base": "2.4.0",
+    "@scure/btc-signer": "2.4.1",
+    "preact": "11.2.0"
+  },
+  "devDependencies": {
+    "@ledgerhq/hw-transport-node-speculos-http": "6.36.7",
+    "@preact/preset-vite": "2.10.6",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "24.19.2",
+    "linkedom": "0.18.15",
+    "tailwindcss": "4.3.5",
+    "vite": "8.4.0"
+  }
+}

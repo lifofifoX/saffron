@@ -1,0 +1,24 @@
+{
+  "name": "@saffron/api",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "sh scripts/dev.sh",
+    "dev:fakes": "node test/serve-fakes.ts",
+    "deploy:worker": "wrangler deploy",
+    "test": "vitest run",
+    "typecheck": "tsc -p . && tsc -p test"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.4.0",
+    "@saffron/chain": "workspace:*",
+    "@saffron/core": "workspace:*",
+    "@scure/base": "2.4.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261119.1",
+    "@types/node": "24.19.2",
+    "wrangler": "4.165.0"
+  }
+}

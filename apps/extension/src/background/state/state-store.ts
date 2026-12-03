@@ -1,0 +1,125 @@
+import { openJson, type SealedBox, sealJson } from '@saffron/vault'
+import { localKeys } from '../../shared/storage-keys'
+import type { WalletNetwork } from '../../shared/wallet-types'
+import { LockedError, onLock, requireSession, watchForLock } from '../services/session'
+import { readStorage, removeStorage, writeStorage } from '../storage/extension-storage'
+import { parseWalletSecret, parseWalletState } from './stored-state'
+import {
+  type AccountState,
+  accountStateFor,
+  accountStateKey,
+  emptyWalletState,
+  hasWallet,
+  type WalletSecret,
+  type WalletState,
+} from './wallet-state'
+
+type StateUpdate<Result> = { state: WalletState; result: Result; unchanged?: boolean }
+
+const statePurpose = 'wallet-state'
+
+let cachedState: WalletState | null = null
+let pendingUpdate: Promise<unknown> = Promise.resolve()
+
+onLock(() => {
+  cachedState = null
+})
+
+export async function loadWalletState(): Promise<WalletState> {
+  const lockedSince = watchForLock()
+  const session = await requireSession()
+
+  if (cachedState) return cachedState
+
+  const sealed = await readStorage<SealedBox>('local', localKeys.walletState)
+  const stored = sealed
+    ? parseWalletState(
+        await openJson<unknown>(session.dataKey, session.vaultId, statePurpose, sealed),
+      )
+    : emptyWalletState()
+
+  // A lock while this read was under way ended the session it read under, and after a reset the
+  // state it read is the erased vault's, so it is neither kept nor handed on.
+  if (lockedSince()) throw new LockedError()
+
+  // A write that landed while this read was under way cached a newer state than the one it read.
+  cachedState ??= stored
+
+  return cachedState
+}
+
+// Resolves once every state write queued so far has landed or failed.
+export function stateUpdatesSettled(): Promise<unknown> {
+  return pendingUpdate
+}
+
+export function updateWalletState<Result>(
+  update: (state: WalletState) => StateUpdate<Result>,
+): Promise<Result> {
+  const next = pendingUpdate.then(async () => {
+    const session = await requireSession()
+    const { state, result, unchanged } = update(structuredClone(await loadWalletState()))
+
+    if (unchanged) return result
+
+    const sealed = await sealJson(session.dataKey, session.vaultId, statePurpose, state)
+
+    await writeStorage('local', localKeys.walletState, sealed)
+    cachedState = state
+
+    return result
+  })
+
+  pendingUpdate = next.catch(() => undefined)
+
+  return next
+}
+
+// A wallet removed meanwhile keeps no account state.
+export function updateAccountState(
+  walletId: string,
+  network: WalletNetwork,
+  update: (current: AccountState, state: WalletState) => AccountState,
+): Promise<AccountState> {
+  return updateWalletState((state) => {
+    const current = accountStateFor(state, walletId, network)
+
+    if (!hasWallet(state, walletId)) return { state, result: current, unchanged: true }
+
+    const next = update(current, state)
+
+    if (next === current || JSON.stringify(next) === JSON.stringify(current)) {
+      return { state, result: current, unchanged: true }
+    }
+
+    state.accountStates[accountStateKey(walletId, network)] = next
+
+    return { state, result: next }
+  })
+}
+
+export async function saveWalletSecret(walletId: string, secret: WalletSecret): Promise<void> {
+  const session = await requireSession()
+  const sealed = await sealJson(session.dataKey, session.vaultId, secretPurpose(walletId), secret)
+
+  await writeStorage('local', localKeys.walletSecret(walletId), sealed)
+}
+
+export async function loadWalletSecret(walletId: string): Promise<WalletSecret> {
+  const session = await requireSession()
+  const sealed = await readStorage<SealedBox>('local', localKeys.walletSecret(walletId))
+
+  if (!sealed) throw new Error('This wallet has no stored key')
+
+  return parseWalletSecret(
+    await openJson<unknown>(session.dataKey, session.vaultId, secretPurpose(walletId), sealed),
+  )
+}
+
+export async function removeWalletSecret(walletId: string): Promise<void> {
+  await removeStorage('local', localKeys.walletSecret(walletId))
+}
+
+function secretPurpose(walletId: string): string {
+  return `wallet-secret:${walletId}`
+}

@@ -1,0 +1,34 @@
+{
+  "name": "@saffron/provider",
+  "version": "0.1.0",
+  "description": "Types and error codes for window.saffron, the provider the Saffron wallet injects",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "types": "./dist/index.d.ts"
+  },
+  "scripts": {
+    "build": "pnpm --filter @saffron/miniscript build && tsdown",
+    "prepack": "pnpm --filter @saffron/miniscript build && tsdown",
+    "test": "pnpm --filter @saffron/miniscript build && vitest run",
+    "typecheck": "pnpm --filter @saffron/miniscript build && tsc -p . && tsc -p test"
+  },
+  "devDependencies": {
+    "@saffron/miniscript": "link:../miniscript",
+    "@types/node": "24.19.2",
+    "tsdown": "0.23.7"
+  }
+}

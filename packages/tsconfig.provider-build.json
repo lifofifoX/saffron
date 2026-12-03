@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@saffron/miniscript": ["./miniscript/src/index.ts"],
+      "@saffron/core": ["./core/src/index.ts"]
+    }
+  },
+  "include": ["provider/src"]
+}

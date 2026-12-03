@@ -1,0 +1,264 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
+  },
+  "files": {
+    "includes": [
+      "**",
+      "!**/.output",
+      "!**/.wxt",
+      "!**/test-results",
+      "!**/playwright-report",
+      "!**/*.md",
+      "!**/*.yaml",
+      "!**/*.yml"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100
+  },
+  "javascript": {
+    "formatter": {
+      "semicolons": "asNeeded",
+      "quoteStyle": "single",
+      "jsxQuoteStyle": "double",
+      "trailingCommas": "all"
+    }
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "a11y": {
+        "noAutofocus": "off",
+        "noLabelWithoutControl": {
+          "level": "error",
+          "options": { "inputComponents": ["Checkbox"] }
+        }
+      },
+      "security": {
+        "noBlankTarget": "error",
+        "noDangerouslySetInnerHtml": "error",
+        "noDangerouslySetInnerHtmlWithChildren": "error",
+        "noGlobalEval": "error"
+      },
+      "suspicious": {
+        "noExplicitAny": "error",
+        "noFocusedTests": "error",
+        "noTsIgnore": "error"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["apps/*/src/**", "packages/*/src/**"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noConsole": {
+              "level": "error",
+              "options": { "allow": ["error"] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "packages/core/src/**",
+        "packages/chain/src/**",
+        "packages/vault/src/**",
+        "packages/miniscript/src/**",
+        "packages/provider/src/**"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noNodejsModules": "error"
+          },
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "caches": "Domain packages must stay free of browser Cache Storage APIs.",
+                  "self": "Domain packages must stay free of browser/worker global shortcuts.",
+                  "globalThis": "Domain packages must name a global directly: through globalThis a browser API passes this rule unseen.",
+                  "window": "Domain packages must stay free of browser DOM APIs.",
+                  "document": "Domain packages must stay free of browser DOM APIs.",
+                  "localStorage": "Domain packages must stay free of browser storage APIs.",
+                  "sessionStorage": "Domain packages must stay free of browser storage APIs.",
+                  "navigator": "Domain packages must stay free of browser APIs.",
+                  "location": "Domain packages must stay free of browser APIs.",
+                  "history": "Domain packages must stay free of browser APIs.",
+                  "indexedDB": "Domain packages must stay free of browser storage APIs.",
+                  "chrome": "Domain packages must stay free of Chrome extension APIs.",
+                  "browser": "Domain packages must stay free of WebExtension APIs.",
+                  "alert": "Domain packages must stay free of browser APIs.",
+                  "confirm": "Domain packages must stay free of browser APIs.",
+                  "prompt": "Domain packages must stay free of browser APIs.",
+                  "XMLHttpRequest": "Domain packages must stay free of browser DOM APIs.",
+                  "HTMLElement": "Domain packages must stay free of browser DOM APIs.",
+                  "FileReaderSync": "Domain packages must stay free of what a dedicated worker has and the extension's service worker lacks.",
+                  "Worker": "Domain packages must stay free of what a dedicated worker has and the extension's service worker lacks.",
+                  "requestAnimationFrame": "Domain packages must stay free of what a dedicated worker has and the extension's service worker lacks.",
+                  "cancelAnimationFrame": "Domain packages must stay free of what a dedicated worker has and the extension's service worker lacks.",
+                  "postMessage": "Domain packages must stay free of what a dedicated worker has and the extension's service worker lacks.",
+                  "close": "Domain packages must stay free of what a dedicated worker has and the extension's service worker lacks.",
+                  "name": "Domain packages must stay free of what a dedicated worker has and the extension's service worker lacks."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "packages/core/src/**",
+        "packages/chain/src/**",
+        "packages/miniscript/src/**",
+        "packages/provider/src/**"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "wxt",
+                      "wxt/**",
+                      "preact",
+                      "preact/**",
+                      "@preact/signals",
+                      "@preact/signals/**",
+                      "@saffron/ui",
+                      "@saffron/ui/**",
+                      "@saffron/ledger",
+                      "@saffron/ledger/**"
+                    ],
+                    "message": "Domain packages must not depend on extension, UI or hardware-wallet modules."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/vault/src/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "@saffron/*",
+                      "@saffron/**",
+                      "wxt",
+                      "wxt/**",
+                      "preact",
+                      "preact/**",
+                      "@preact/signals",
+                      "@preact/signals/**"
+                    ],
+                    "message": "The vault package must not depend on other workspace packages or browser frameworks."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "apps/extension/src/ui/**",
+        "apps/extension/src/provider/**",
+        "apps/extension/src/shared/**",
+        "apps/extension/src/messaging/**",
+        "apps/extension/src/config/**",
+        "apps/extension/src/entrypoints/**",
+        "!apps/extension/src/entrypoints/background.ts",
+        "!apps/extension/src/entrypoints/background/**",
+        "!apps/extension/src/entrypoints/inscription.sandbox/**"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["**/background", "**/background/**"],
+                    "message": "Extension pages and content scripts must talk to the service worker through messaging or ports, never import src/background/."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "apps/extension/src/sandbox/**",
+        "apps/extension/src/entrypoints/inscription.sandbox/**"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "preact",
+                      "preact/**",
+                      "@preact/signals",
+                      "@preact/signals/**",
+                      "wxt",
+                      "wxt/**",
+                      "**/background",
+                      "**/background/**",
+                      "**/ui",
+                      "**/ui/**"
+                    ],
+                    "message": "The inscription sandbox must stay minimal and decoupled from UI, Preact, WXT and background code."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "assist": {
+    "actions": {
+      "source": {
+        "organizeImports": "on"
+      }
+    }
+  }
+}

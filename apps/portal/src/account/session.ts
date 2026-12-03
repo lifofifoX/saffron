@@ -1,0 +1,96 @@
+import { signal } from '@preact/signals'
+import { fingerprintPattern, isCount, parseAccountId } from '@saffron/core'
+import { isSession } from '@saffron/relay/protocol'
+
+export type PortalSession = {
+  account: string
+  session: string
+  expiresAt: number
+  listKey: string | null // a Saffron account's wallet list key, base64url
+  fingerprint: string | null // master key fingerprint (Saffron or Ledger), kept locally for the top bar
+}
+
+export const signInFirstMessage = 'Sign in first.'
+
+const storageKey = 'saffron-portal-session'
+const listKeyPattern = /^[A-Za-z0-9_-]{43}$/
+
+// The signed-in account, kept in this browser until it signs out or the relay ends the session.
+export const currentSession = signal<PortalSession | null>(storedSession())
+
+export function signedInSession(): PortalSession {
+  if (!currentSession.value) throw new Error(signInFirstMessage)
+
+  return currentSession.value
+}
+
+// Signing in with Saffron is what makes Saffron trust this portal.
+export function signedInWithSaffron(): boolean {
+  const session = currentSession.value
+
+  return session !== null && parseAccountId(session.account)?.kind === 'saffron'
+}
+
+export function startSession(session: PortalSession): void {
+  localStorage.setItem(storageKey, JSON.stringify(session))
+  currentSession.value = session
+}
+
+const endListeners = new Set<() => void>()
+
+// What this tab keeps for the signed-in account goes with its session, however it ends.
+export function onSessionEnd(listener: () => void): void {
+  endListeners.add(listener)
+}
+
+// Only the session that ended: another tab may have signed in again since.
+export function endSession(ended: PortalSession): void {
+  if (storedSession()?.session === ended.session) localStorage.removeItem(storageKey)
+  if (currentSession.value?.session !== ended.session) return
+
+  currentSession.value = null
+
+  for (const listener of endListeners) listener()
+}
+
+// The session kept in this browser, which may be another tab's since.
+export function storedSession(): PortalSession | null {
+  const parsed = parsePortalSession(JSON.parse(localStorage.getItem(storageKey) ?? 'null'))
+
+  if (parsed && parsed.expiresAt > Date.now()) return parsed
+
+  // One that expired goes, with the list key it holds.
+  localStorage.removeItem(storageKey)
+
+  return null
+}
+
+function parsePortalSession(value: unknown): PortalSession | null {
+  if (typeof value !== 'object' || value === null) return null
+
+  const { account, session, expiresAt, listKey, fingerprint } = value as Record<string, unknown>
+
+  if (typeof account !== 'string' || !isSession(session) || !isCount(expiresAt)) return null
+
+  const parsed = parseAccountId(account)
+
+  if (!parsed) return null
+
+  if (parsed.kind === 'saffron') {
+    if (typeof listKey !== 'string' || !listKeyPattern.test(listKey)) return null
+    if (typeof fingerprint !== 'string' || !fingerprintPattern.test(fingerprint)) return null
+
+    return { account, session, expiresAt, listKey, fingerprint }
+  }
+
+  if (listKey !== null) return null
+  if (
+    fingerprint !== undefined &&
+    fingerprint !== null &&
+    (typeof fingerprint !== 'string' || !fingerprintPattern.test(fingerprint))
+  ) {
+    return null
+  }
+
+  return { account, session, expiresAt, listKey: null, fingerprint: fingerprint ?? null }
+}

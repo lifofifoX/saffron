@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <meta name="theme-color" content="#17171a">
+    <meta name="description" content="Saffron is a modern Bitcoin wallet, built for self-custody, collaboration and convenience.">
+    <meta property="og:title" content="Saffron, a modern Bitcoin wallet">
+    <meta property="og:description" content="Built for self-custody, collaboration and convenience.">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://saffron.money/">
+    <meta property="og:image" content="https://saffron.money/assets/saffron.png">
+    <meta name="twitter:card" content="summary">
+    <title>Saffron, a modern Bitcoin wallet</title>
+    <link rel="icon" href="assets/saffron.png">
+    <link rel="preload" href="assets/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="base.css">
+    <link rel="stylesheet" href="index.css">
+    <link rel="stylesheet" href="popup.css">
+    <script type="module" src="index.js"></script>
+  </head>
+  <body id="top">
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <div class="top-bar">
+      <header class="wrap top">
+        <a class="brand" href="#top"><img src="assets/saffron.png" alt="" width="28" height="28">Saffron</a>
+        <nav class="links" aria-label="Primary">
+          <a href="docs/">Docs</a>
+          <a href="https://portal.saffron.money">Portal</a>
+          <a href="https://github.com/lifofifoX/saffron">Source</a>
+        </nav>
+      </header>
+    </div>
+
+    <main id="main">
+      <section class="wrap hero">
+        <div class="hero-words">
+          <h1>A modern Bitcoin wallet.</h1>
+          <p>Built for self-custody, collaboration and convenience.</p>
+          <div class="actions">
+            <button type="button" class="button" aria-disabled="true" title="Chrome Web Store listing coming soon">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="12" fill="#fff"/>
+                <path fill="#ea4335" d="M12 0C8.21 0 4.831 1.757 2.632 4.501l3.953 6.848A5.454 5.454 0 0 1 12 6.545h10.691A12 12 0 0 0 12 0z"/>
+                <path fill="#34a853" d="M1.931 5.47A11.943 11.943 0 0 0 0 12c0 6.012 4.42 10.991 10.189 11.864l3.953-6.847a5.454 5.454 0 0 1-6.865-2.29z"/>
+                <path fill="#fbbc04" d="M15.273 7.636a5.446 5.446 0 0 1 1.45 7.09l.002.001h-.002l-5.344 9.257c.206.01.413.016.621.016 6.627 0 12-5.373 12-12 0-1.54-.29-3.011-.818-4.364z"/>
+                <circle cx="12" cy="12" r="4.364" fill="#4285f4"/>
+              </svg>
+              Add to Chrome
+              <span class="button-soon">Soon</span>
+            </button>
+            <a class="quiet-button" href="https://portal.saffron.money">Open the portal <span class="arrow" aria-hidden="true">→</span></a>
+          </div>
+        </div>
+
+        <div class="hero-stage">
+          <div class="popup" data-palette="graphite" id="wallet"></div>
+        </div>
+      </section>
+
+      <section class="wrap panels" aria-label="Features">
+        <article class="panel panel-full panel-policy">
+          <div class="policy-top">
+            <div>
+              <h2>Miniscript wallets</h2>
+              <p class="panel-description">Multisig, inheritance, recovery vaults, or a custom policy.</p>
+            </div>
+            <div class="track" id="kinds"></div>
+          </div>
+          <label class="kind-select">
+            <select id="kind" aria-label="Example wallet"></select>
+            <svg class="line" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg>
+          </label>
+          <div class="picked">
+            <div class="policy-box">
+              <div class="policy-box-bar">
+                <span>Spend policy</span>
+                <code id="policy-summary"></code>
+              </div>
+              <pre class="policy"><code id="policy"></code></pre>
+            </div>
+            <div class="paths-box">
+              <div class="paths-box-bar">
+                <span>Spend paths</span>
+                <span>Hover to trace</span>
+              </div>
+              <dl class="paths-list" id="paths"></dl>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel panel-full" id="portal">
+          <div class="portal-head">
+            <div>
+              <h2>Saffron Portal</h2>
+              <p class="panel-description">A shared web workspace to set up, cosign, and back up miniscript wallets.</p>
+            </div>
+            <a class="quiet-button portal-open" href="https://portal.saffron.money">Open portal <span class="arrow" aria-hidden="true">→</span></a>
+          </div>
+          <div class="panel-piece">
+            <div id="portal-hub"></div>
+            <div class="portal-facts">
+              <div class="portal-fact">
+                <b>No custody</b>
+                <span>Keys stay in each cosigner's wallet.</span>
+              </div>
+              <div class="portal-fact">
+                <b>End-to-end sealed</b>
+                <span>The relay never sees keys, addresses, or amounts.</span>
+              </div>
+              <div class="portal-fact">
+                <b>Self-hostable</b>
+                <span>Use portal.saffron.money or deploy your own.</span>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel">
+          <h2>Inscriptions</h2>
+          <p class="panel-description">Receive, view and send ordinals, kept apart from your payments.</p>
+          <div class="panel-piece">
+            <div class="gallery" id="gallery"></div>
+            <div class="inscription-metadata" id="inscription-metadata"></div>
+          </div>
+        </article>
+
+        <article class="panel">
+          <h2>Coin control</h2>
+          <p class="panel-description">Choose the coins you spend and lock the ones you keep.</p>
+          <div class="panel-piece">
+            <div class="coins-card" id="coins"></div>
+          </div>
+        </article>
+
+        <article class="panel">
+          <h2>Two sets of addresses</h2>
+          <p class="panel-description">Protected addresses keep inscriptions and rare sats apart. Payment addresses stay fresh for every payment.</p>
+          <div class="panel-piece">
+            <div class="lanes-stack" id="lanes"></div>
+          </div>
+        </article>
+
+        <article class="panel">
+          <h2>Ledger and passkeys</h2>
+          <p class="panel-description">Keep keys on a Ledger and sign there. Unlock with Touch ID, Windows Hello or a passkey.</p>
+          <div class="panel-piece security-wells">
+            <div class="well">
+              <div class="ledger-screen" aria-hidden="true">
+                <div class="ledger-copy">
+                  <span>Sign tx</span>
+                  <b>0.25 BTC</b>
+                </div>
+                <span class="ledger-dial">
+                  <svg class="line" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
+                </span>
+              </div>
+              <span class="well-caption">Sign on the device</span>
+            </div>
+            <div class="well">
+              <div class="passkey-badge" aria-hidden="true">
+                <span class="passkey-glyph">
+                  <svg class="line" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                    <path d="M5.5 9.5a6.5 6.5 0 0 1 13 0v3M8.5 20.5c1-2 1.5-4.3 1.5-7v-4a2 2 0 0 1 4 0v3.5c0 2.8-.4 5.3-1.2 7.5M5.5 13c0 2.3-.3 4.2-1 6M18.5 15.5c0 1.7-.2 3.3-.6 4.7"/>
+                  </svg>
+                </span>
+                <div class="passkey-copy">
+                  <b>Passkey</b>
+                  <span>Touch ID</span>
+                </div>
+              </div>
+              <span class="well-caption">Unlock in one tap</span>
+            </div>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <footer class="foot-shell">
+      <div class="wrap">
+        <div class="foot-inner">
+          <span class="brand"><img src="assets/saffron.png" alt="" width="22" height="22">Saffron</span>
+          <nav class="links" aria-label="Footer">
+            <a href="docs/">Docs</a>
+            <a href="https://portal.saffron.money">Portal</a>
+            <a href="https://github.com/lifofifoX/saffron">Source</a>
+          </nav>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

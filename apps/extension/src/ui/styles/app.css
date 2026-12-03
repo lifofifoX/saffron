@@ -1,0 +1,100 @@
+@import "tailwindcss";
+@import "@saffron/ui/tokens.css";
+@import "@saffron/ui/graphite.css";
+
+/* Chrome injects an unlayered body font into extension pages, which the base styles, in a layer,
+   can't override. Every page that loads this stylesheet takes the bundled face. */
+body {
+  font-family: var(--font-sans);
+}
+
+@theme {
+  --radius-sheet: 28px;
+}
+
+/* The sheet reads the page tones from tokens.css. Its own groups, marks and chosen blocks use the
+   next tones up, and its top edge a line of its own. */
+:root {
+  --saffron-sheet: var(--saffron-surface);
+  --saffron-sheet-raised: light-dark(#ede8dc, #4e3a4d);
+  --saffron-sheet-high: light-dark(var(--saffron-surface-high), #5d465a);
+  --saffron-sheet-group: light-dark(#f1ede1, var(--saffron-surface-raised));
+  --saffron-sheet-edge: light-dark(#cbc1ad, #735365);
+}
+
+/* The same steps up in Graphite, when Settings picks it. */
+:root[data-palette="graphite"] {
+  --saffron-sheet-raised: light-dark(#ebebe8, #323237);
+  --saffron-sheet-high: light-dark(var(--saffron-surface-high), #404046);
+  --saffron-sheet-group: light-dark(#f3f3f1, var(--saffron-surface-raised));
+  --saffron-sheet-edge: light-dark(#c9c8c4, #4a4a50);
+}
+
+@layer utilities {
+  /* Hang the field's padding outside the text column so the digits, label and balance align.
+     The input takes the width its value needs; a long amount gives Max a row of its own. */
+  .send-amount [data-field-row] {
+    --field-inset: 0.5rem;
+    flex-wrap: wrap;
+    column-gap: var(--field-inset);
+    margin-inline: calc(-1 * var(--field-inset));
+  }
+  .send-amount input {
+    field-sizing: content;
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+    padding-inline: calc(var(--field-inset) - 1px);
+    font-size: min(26px, 9cqi);
+    background: transparent;
+  }
+  .send-amount input:where(:not(:focus, [aria-invalid="true"])) {
+    border-color: transparent;
+  }
+  .send-amount [data-field-trailing] {
+    position: static;
+    margin-inline: auto var(--field-inset);
+  }
+}
+
+/* In a narrow panel, a wallet's name and fingerprint or address need the space above its balance. */
+@container wallet-key (max-width: 18rem) {
+  .wallet-pick:has(.wallet-row-total) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+  .wallet-row-total {
+    align-content: center;
+    text-align: right;
+    height: 2.25rem;
+  }
+  .wallet-pick:has(.wallet-row-total) + button {
+    align-self: end;
+  }
+}
+
+@utility sheet-tones {
+  --saffron-surface: var(--saffron-sheet);
+  --saffron-surface-raised: var(--saffron-sheet-raised);
+  --saffron-surface-high: var(--saffron-sheet-high);
+  --saffron-popover: var(--saffron-sheet-high);
+  --saffron-group: var(--saffron-sheet-group);
+}
+
+/* The pace of what rises over the page: longer than the rest, so it lands instead of arriving. */
+@utility rise-pace {
+  --tw-duration: 340ms;
+  --tw-ease: var(--ease-settle);
+
+  transition-duration: 340ms;
+  transition-timing-function: var(--ease-settle);
+}
+
+/* A sheet's top edge, and the shadow it casts up the page it rises over. */
+@utility sheet-edge {
+  border-top: 1px solid var(--saffron-sheet-edge);
+  box-shadow: 0 -20px 50px
+    light-dark(color-mix(in srgb, var(--saffron-shade) 18%, transparent), rgb(24 12 22 / 0.56));
+}

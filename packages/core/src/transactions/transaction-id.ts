@@ -1,0 +1,46 @@
+import { base64, hex } from '@scure/base'
+import { Transaction } from '@scure/btc-signer'
+
+export function transactionIdOf(transactionHex: string): string {
+  return readRawTransaction(transactionHex).id
+}
+
+// Each input's outpoint, txid:vout, in input order.
+export function inputOutpoints(transactionHex: string): string[] {
+  const transaction = readRawTransaction(transactionHex)
+
+  return Array.from({ length: transaction.inputsLength }, (_, position) => {
+    const { txid, index } = transaction.getInput(position)
+
+    if (!txid || index === undefined) throw new Error(`Input ${position} has no outpoint`)
+
+    return `${hex.encode(txid)}:${index}`
+  })
+}
+
+// The transaction a PSBT carries, without its signing fields.
+export function unsignedTransactionOf(psbtBase64: string): string {
+  return hex.encode(Transaction.fromPSBT(base64.decode(psbtBase64)).unsignedTx)
+}
+
+// A wallet that finalized a PSBT moved its signatures into each input's witness, where they no
+// longer sit by key.
+export function hasFinalizedInputs(psbtBase64: string): boolean {
+  const transaction = Transaction.fromPSBT(base64.decode(psbtBase64), {
+    allowUnknownInputs: true,
+    allowUnknownOutputs: true,
+  })
+
+  return Array.from({ length: transaction.inputsLength }, (_, position) =>
+    transaction.getInput(position),
+  ).some((input) => input.finalScriptWitness !== undefined || input.finalScriptSig !== undefined)
+}
+
+export function readRawTransaction(transactionHex: string): Transaction {
+  return Transaction.fromRaw(hex.decode(transactionHex), {
+    allowUnknownInputs: true,
+    allowUnknownOutputs: true,
+    allowUnknownVersion: true,
+    disableScriptCheck: true,
+  })
+}

@@ -1,0 +1,105 @@
+name: saffron-regtest
+
+services:
+  bitcoind:
+    image: bitcoin/bitcoin:32.1@sha256:d2454aaf2ff4ce1ebbc49f4aa05ed044c907b849a80a3f4c0ad23e488e50bbe0
+    command:
+      - -regtest
+      - -server
+      - -txindex=1
+      - -rpcbind=0.0.0.0
+      - -rpcallowip=0.0.0.0/0
+      - -rpcuser=saffron
+      - -rpcpassword=saffron
+      - -fallbackfee=0.0001
+      # Never report initial block download: electrs refuses to serve while
+      # bitcoind is in IBD, which a fresh or day-old regtest chain always is.
+      - -maxtipage=2000000000
+    ports:
+      - 127.0.0.1:18443:18443
+    volumes:
+      - bitcoind-data:/home/bitcoin/.bitcoin
+    networks:
+      - regtest
+    healthcheck:
+      test: ["CMD", "bitcoin-cli", "-regtest", "-rpcuser=saffron", "-rpcpassword=saffron", "getblockchaininfo"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+    stop_grace_period: 1m
+    restart: unless-stopped
+
+  esplora:
+    # mempool/electrs:latest as of 2026-02-01
+    image: mempool/electrs@sha256:35963870c36a8da5fff8310e94df15869d0e97788bdaa11e63901cdb26fd781a
+    command:
+      - --network=regtest
+      - --daemon-rpc-addr=bitcoind:18443
+      - --cookie=saffron:saffron
+      - --jsonrpc-import
+      - --db-dir=/data
+      - --http-addr=0.0.0.0:3002
+      - --electrum-rpc-addr=0.0.0.0:60401
+      - --cors=*
+      - --main-loop-delay=250
+      - -v
+    ports:
+      - 127.0.0.1:3002:3002
+    volumes:
+      - esplora-data:/data
+    networks:
+      - regtest
+    depends_on:
+      bitcoind:
+        condition: service_healthy
+        # electrs resolves bitcoind's IP once at startup, so restart it with bitcoind.
+        restart: true
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3002/blocks/tip/height"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+      start_period: 5s
+    restart: unless-stopped
+
+  ord:
+    build: ./ord
+    image: saffron-ord:0.29.1
+    pull_policy: build
+    platform: linux/amd64
+    # Settings live in env so `docker compose exec ord ord wallet ...` inherits them.
+    environment:
+      ORD_CHAIN: regtest
+      ORD_BITCOIN_RPC_URL: bitcoind:18443
+      ORD_BITCOIN_RPC_USERNAME: saffron
+      ORD_BITCOIN_RPC_PASSWORD: saffron
+      ORD_DATA_DIR: /data
+      ORD_INDEX_SATS: "true"
+      ORD_SERVER_URL: http://127.0.0.1:8080
+    command: ["server", "--http-port", "8080", "--polling-interval", "1s"]
+    ports:
+      - 127.0.0.1:8080:8080
+    volumes:
+      - ord-data:/data
+    networks:
+      - regtest
+    depends_on:
+      bitcoind:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-H", "Accept: application/json", "http://127.0.0.1:8080/status"]
+      interval: 3s
+      timeout: 10s
+      retries: 60
+      start_period: 10s
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+networks:
+  regtest: {}
+
+volumes:
+  bitcoind-data: {}
+  esplora-data: {}
+  ord-data: {}

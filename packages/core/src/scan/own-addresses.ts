@@ -1,0 +1,53 @@
+import type { AddressChain } from '../keys/paths'
+import type { OwnAddress } from '../transactions/transaction-check'
+import { gapLimit, lastScannedIndex } from './gap-limit'
+
+export type UsedIndexes = {
+  receive: readonly number[]
+  change: readonly number[]
+  ordinals: readonly number[] // on a chain of ordinals addresses; none where the lane is one address
+}
+
+export type LaneAddresses = {
+  ordinalsChain: boolean // whether the ordinals lane has addresses after its first
+  ordinals: (index: number) => string
+  payment: (chain: AddressChain, index: number) => string
+}
+
+// The ordinals lane of a wallet that has one ordinals address: the first, and none after it.
+export function firstOrdinalsOnly<Address>(address: Address): (index: number) => Address {
+  return (index) => {
+    if (index !== 0) throw new Error(`This wallet has no ordinals address at index ${index}`)
+
+    return address
+  }
+}
+
+// The addresses a wallet knows as its own: each lane up to a full gap past its last used index, the
+// same window a scan reads, and only the first ordinals address where the lane is one address.
+export function ownAddressLookup(
+  addresses: LaneAddresses,
+  used: UsedIndexes,
+): (address: string) => OwnAddress | null {
+  const known = new Map<string, OwnAddress>()
+  const lastOrdinalsIndex = addresses.ordinalsChain ? lastScannedIndex(used.ordinals, gapLimit) : 0
+
+  for (let index = 0; index <= lastOrdinalsIndex; index += 1) {
+    known.set(addresses.ordinals(index), { role: 'ordinals', index, used: true })
+  }
+
+  for (const chain of ['receive', 'change'] as const) {
+    const usedOnChain = new Set(used[chain])
+    const lastIndex = lastScannedIndex(used[chain], gapLimit)
+
+    for (let index = 0; index <= lastIndex; index += 1) {
+      known.set(addresses.payment(chain, index), {
+        role: chain,
+        index,
+        used: usedOnChain.has(index),
+      })
+    }
+  }
+
+  return (address) => known.get(address) ?? null
+}

@@ -1,0 +1,35 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "saffron-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-15",
+  "vars": {
+    // A wallet nobody has posted in is deleted after this long: 1 day. One with a message is kept.
+    "EMPTY_WALLET_SECONDS": 86400,
+    // The portal that signs in: the local dev server. A deploy sets the Worker's own origin.
+    "PORTAL_ORIGIN": "http://127.0.0.1:5174"
+  },
+  // The Worker serves the portal's build too, and answers the relay's paths itself (relayPaths in
+  // src/paths.ts). Every other path that isn't a file is the portal's page.
+  "assets": {
+    "directory": "../portal/dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/events/*", "/accounts/*", "/backups/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "WALLETS", "class_name": "WalletEvents" },
+      { "name": "ACCOUNTS", "class_name": "Account" },
+      { "name": "BACKUPS", "class_name": "BackupTag" }
+    ]
+  },
+  // A deploy sets these against the classes Cloudflare keeps for the Worker, so a first one creates
+  // the three.
+  "exports": {
+    "WalletEvents": { "type": "durable-object", "storage": "sqlite" },
+    "Account": { "type": "durable-object", "storage": "sqlite" },
+    "BackupTag": { "type": "durable-object", "storage": "sqlite" }
+  },
+  // No record of each request is kept: URLs carry account IDs, wallet IDs and backup lookup tags.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } }
+}

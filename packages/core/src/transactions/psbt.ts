@@ -1,0 +1,217 @@
+import { hex } from '@scure/base'
+import { p2wpkh, Transaction } from '@scure/btc-signer'
+import { RawOldTx, RawTx } from '@scure/btc-signer/script.js'
+import { getPrevOut } from '@scure/btc-signer/transaction.js'
+import { equalBytes } from '@scure/btc-signer/utils.js'
+import { parseAddress } from '../addresses/parse'
+import { scriptOutput } from '../addresses/script-output'
+import { toXOnlyPublicKey } from '../addresses/taproot'
+import type { BitcoinNetwork } from '../networks'
+import { outpointOf, requiredScriptPath, type WalletUtxo } from '../utxos/types'
+import { readRawTransaction } from './transaction-id'
+
+export const replaceableSequence = 0xfffffffd
+export const transactionVersion = 2
+
+type TransactionOutputDraft = { address: string; value: bigint }
+type InputUpdate = Parameters<Transaction['addInput']>[0]
+
+export function createUnsignedTransaction(
+  inputs: readonly WalletUtxo[],
+  outputs: readonly TransactionOutputDraft[],
+  network: BitcoinNetwork,
+): Transaction {
+  const transaction = new Transaction({
+    version: transactionVersion,
+    lockTime: lockTimeOf(inputs),
+  })
+
+  for (const utxo of inputs) transaction.addInput(inputUpdate(utxo, network))
+
+  for (const output of outputs) {
+    const script = parseAddress(output.address, network).scriptPubKey
+
+    transaction.addOutput({ script, amount: output.value })
+  }
+
+  assertTransactionMatches(transaction, inputs, outputs, network)
+
+  return transaction
+}
+
+export function assertTransactionMatches(
+  transaction: Transaction,
+  inputs: readonly WalletUtxo[],
+  outputs: readonly TransactionOutputDraft[],
+  network: BitcoinNetwork,
+): void {
+  if (transaction.inputsLength !== inputs.length) throw new Error('Input count does not match')
+  if (transaction.outputsLength !== outputs.length) throw new Error('Output count does not match')
+  if (transaction.version !== transactionVersion) throw new Error('Version does not match')
+  if (transaction.lockTime !== lockTimeOf(inputs)) throw new Error('Lock time does not match')
+
+  for (const [inputIndex, utxo] of inputs.entries()) {
+    const input = transaction.getInput(inputIndex)
+    const previousOutput = getPrevOut(input)
+    const matches =
+      input.txid !== undefined &&
+      hex.encode(input.txid) === utxo.txid &&
+      input.index === utxo.vout &&
+      input.sequence === sequenceOf(utxo) &&
+      hex.encode(previousOutput.script) === utxo.scriptPubKey &&
+      previousOutput.amount === utxo.value
+
+    if (!matches) throw new Error(`Input ${inputIndex} does not match ${outpointOf(utxo)}`)
+  }
+
+  for (const [outputIndex, output] of outputs.entries()) {
+    const actual = transaction.getOutput(outputIndex)
+    const script = parseAddress(output.address, network).scriptPubKey
+    const matches =
+      actual.script !== undefined &&
+      equalBytes(actual.script, script) &&
+      actual.amount === output.value
+
+    if (!matches) throw new Error(`Output ${outputIndex} does not match ${output.address}`)
+  }
+}
+
+// A miniscript path sets its own sequence and lock time, so all of a send's inputs must agree.
+function lockTimeOf(inputs: readonly WalletUtxo[]): number {
+  const lockTimes = new Set(
+    inputs.map(({ spend }) => (spend.kind === 'key' ? 0 : requiredScriptPath(spend).lockTime)),
+  )
+
+  if (lockTimes.size > 1) throw new Error('These coins need different lock times')
+
+  return [...lockTimes][0] ?? 0
+}
+
+function sequenceOf({ spend }: WalletUtxo): number {
+  return spend.kind === 'key' ? replaceableSequence : requiredScriptPath(spend).sequence
+}
+
+// The PSBT fields Saffron writes for one of its coins.
+export function inputUpdate(utxo: WalletUtxo, network: BitcoinNetwork): InputUpdate {
+  const { spend } = utxo
+  const previous = utxo.previousTransactionHex
+    ? { nonWitnessUtxo: withoutWitnesses(hex.decode(utxo.previousTransactionHex)) }
+    : {}
+
+  // The engine writes the script fields, from the wallet's descriptor, just before signing.
+  if (spend.kind === 'script') {
+    return {
+      txid: utxo.txid,
+      index: utxo.vout,
+      sequence: sequenceOf(utxo),
+      witnessUtxo: { script: hex.decode(utxo.scriptPubKey), amount: utxo.value },
+      ...previous,
+    }
+  }
+
+  const publicKey = hex.decode(spend.publicKey)
+  const { script } = scriptOutput(publicKey, spend.scriptType, network)
+
+  if (hex.encode(script) !== utxo.scriptPubKey) {
+    throw new Error(`${outpointOf(utxo)} scriptPubKey does not match its public key`)
+  }
+  if (needsPreviousTransactionToBuild(utxo) && !utxo.previousTransactionHex) {
+    throw new Error(`Spending p2pkh output ${outpointOf(utxo)} needs its previous transaction`)
+  }
+
+  const outpoint = { txid: utxo.txid, index: utxo.vout, sequence: replaceableSequence }
+  const witnessUtxo = { script, amount: utxo.value }
+
+  switch (spend.scriptType) {
+    case 'p2tr':
+      return { ...outpoint, witnessUtxo, tapInternalKey: toXOnlyPublicKey(publicKey) }
+    case 'p2wpkh':
+      return { ...outpoint, witnessUtxo, ...previous }
+    case 'p2sh-p2wpkh':
+      return { ...outpoint, witnessUtxo, redeemScript: p2wpkh(publicKey).script, ...previous }
+    case 'p2pkh':
+      return { ...outpoint, ...previous }
+  }
+}
+
+// p2pkh inputs can't be put into a PSBT at all without their previous transaction.
+export function needsPreviousTransactionToBuild(utxo: WalletUtxo): boolean {
+  return utxo.spend.kind === 'key' && utxo.spend.scriptType === 'p2pkh'
+}
+
+// The amount check hashes a previous transaction without its witnesses, which can be far larger,
+// such as an inscription's reveal, and a hardware signer reads the transaction on every pass.
+function withoutWitnesses(transaction: Uint8Array): Uint8Array {
+  return RawOldTx.encode(RawTx.decode(transaction))
+}
+
+// BIP143 signatures commit to the amount only of the input being signed, so a
+// segwit v0 input needs its previous transaction too: otherwise a server that
+// lies about amounts can combine signatures into a transaction with a hidden fee.
+export function needsPreviousTransaction(utxo: WalletUtxo): boolean {
+  const { spend } = utxo
+
+  return spend.kind === 'key' ? spend.scriptType !== 'p2tr' : spend.outputType === 'p2wsh'
+}
+
+// The amount check once for each funding transaction rather than once for each input, for a PSBT
+// that stays with Saffron's own signing and so needn't carry a copy in each input. Each must hash
+// to its txid and pay each of its coins the script and amount the coin claims.
+export function checkPreviousTransactions(
+  inputs: readonly WalletUtxo[],
+  previousTransactions: ReadonlyMap<string, string>,
+): void {
+  const read = new Map<string, Transaction>()
+
+  for (const [inputIndex, utxo] of inputs.entries()) {
+    if (!needsPreviousTransaction(utxo)) continue
+
+    const transaction =
+      read.get(utxo.txid) ?? readPreviousTransaction(inputIndex, utxo, previousTransactions)
+    const output =
+      utxo.vout < transaction.outputsLength ? transaction.getOutput(utxo.vout) : undefined
+
+    read.set(utxo.txid, transaction)
+
+    if (
+      output?.amount !== utxo.value ||
+      !output.script ||
+      hex.encode(output.script) !== utxo.scriptPubKey
+    ) {
+      throw new Error(
+        `Input ${inputIndex} (${outpointOf(utxo)}) isn't what its previous transaction pays`,
+      )
+    }
+  }
+}
+
+function readPreviousTransaction(
+  inputIndex: number,
+  utxo: WalletUtxo,
+  previousTransactions: ReadonlyMap<string, string>,
+): Transaction {
+  const transactionHex = previousTransactions.get(utxo.txid)
+
+  if (!transactionHex) {
+    throw new Error(`Input ${inputIndex} (${outpointOf(utxo)}) needs its previous transaction`)
+  }
+
+  const transaction = readRawTransaction(transactionHex)
+
+  if (transaction.id !== utxo.txid) {
+    throw new Error(`The previous transaction of input ${inputIndex} isn't ${utxo.txid}`)
+  }
+
+  return transaction
+}
+
+export function assertPreviousTransactions(
+  transaction: Transaction,
+  inputs: readonly WalletUtxo[],
+): void {
+  for (const [inputIndex, utxo] of inputs.entries()) {
+    if (!needsPreviousTransaction(utxo) || transaction.getInput(inputIndex).nonWitnessUtxo) continue
+
+    throw new Error(`Input ${inputIndex} (${outpointOf(utxo)}) needs its previous transaction`)
+  }
+}

@@ -1,0 +1,540 @@
+import { mayHaveGoneOutMessage, UnknownBroadcastError } from '@saffron/core'
+import { ProviderError, providerErrorCodes } from '@saffron/provider'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fakeBrowser } from 'wxt/testing/fake-browser'
+import {
+  type Approval,
+  approvalView,
+  approvalWindowClosed,
+  approve,
+  RequestProblem,
+  rejectApproval,
+  requestApproval,
+} from '../src/background/provider/approvals'
+import { chainFailure } from '../src/background/provider/site-failures'
+import { pausedSiteMessage, sitePauseMilliseconds } from '../src/background/provider/site-pauses'
+import { siteProblemOf } from '../src/background/provider/site-problems'
+import { ChainReadError } from '../src/background/services/site-sync'
+import { siteWindow } from '../src/background/services/site-window'
+import { staleError } from '../src/background/services/stale-review'
+import { localPortalUrl as portalUrl } from '../src/config/portal'
+import { localContactMessage } from '../src/shared/address-book'
+
+type Deferred = {
+  promise: Promise<string>
+  resolve: (value: string) => void
+  fail: (error: Error) => void
+}
+
+function deferred(): Deferred {
+  let resolve: (value: string) => void = () => undefined
+  let fail: (error: Error) => void = () => undefined
+  const promise = new Promise<string>((done, refuse) => {
+    resolve = done
+    fail = refuse
+  })
+
+  return { promise, resolve, fail }
+}
+
+const rejectedInSaffron = {
+  code: providerErrorCodes.userRejected,
+  message: 'The request was rejected in Saffron',
+}
+
+let requests: string[]
+let site: AbortController
+
+function keyView() {
+  return {
+    kind: 'miniscript-key' as const,
+    origin: 'https://portal.example',
+    network: 'regtest' as const,
+    seeds: [],
+    hasLedger: false,
+    proof: null,
+    problem: null,
+  }
+}
+
+function slowRequest(
+  action: Deferred,
+  origin = 'https://portal.example',
+  reasonsFor: Approval<string>['reasonsFor'] = 'any site',
+) {
+  return requestApproval(
+    {
+      origin,
+      reasonsFor,
+      view: async () => keyView(),
+      perform: () => action.promise,
+    },
+    site.signal,
+  )
+}
+
+// Once its window is open and recorded, as when a user can first act on it: the test's first,
+// second… request.
+async function waitingRequest(count = 1): Promise<string> {
+  await vi.waitFor(() => expect(requests.length).toBe(count))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  return requests[count - 1] ?? ''
+}
+
+async function failureOf(request: Promise<unknown>) {
+  const error = await request.catch((caught: unknown) => caught)
+
+  if (!(error instanceof ProviderError)) throw new Error(`Expected a ProviderError, got ${error}`)
+
+  return { code: error.code, message: error.message }
+}
+
+beforeEach(() => {
+  fakeBrowser.reset()
+  requests = []
+  site = new AbortController()
+  fakeBrowser.windows.onRemoved.addListener(approvalWindowClosed)
+
+  const create = fakeBrowser.windows.create.bind(fakeBrowser.windows)
+
+  vi.spyOn(fakeBrowser.windows, 'create').mockImplementation(async (data) => {
+    requests.push(new URL(data?.url as string).searchParams.get('request') ?? '')
+
+    return create(data)
+  })
+})
+
+afterEach(() => {
+  site.abort()
+  vi.restoreAllMocks()
+})
+
+describe('a site that keeps asking', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('can be paused for a minute once it asks again after being turned away', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_000_000 })
+
+    const first = slowRequest(deferred())
+
+    expect(await approvalView(await waitingRequest())).toMatchObject({ askedAgain: false })
+    await fakeBrowser.windows.remove((await fakeBrowser.windows.getAll()).at(-1)?.id ?? -1)
+    expect(await failureOf(first)).toMatchObject({ code: providerErrorCodes.userRejected })
+
+    const second = requestApproval(
+      {
+        origin: 'https://portal.example',
+        reasonsFor: 'any site',
+        view: () => Promise.reject(siteProblemOf(new Error(localContactMessage))),
+        perform: async () => 'done',
+      },
+      site.signal,
+    )
+    const secondId = await waitingRequest(2)
+    const askedAtOnce = second.catch(() => slowRequest(deferred()))
+
+    expect(await approvalView(secondId)).toMatchObject({
+      kind: 'refused',
+      problem: localContactMessage,
+      askedAgain: true,
+    })
+    await rejectApproval(secondId, true)
+    expect(await failureOf(second)).toEqual(rejectedInSaffron)
+
+    // vi.waitFor moves the fake clock on as it polls.
+    const pausedAt = Date.now()
+
+    expect(await failureOf(askedAtOnce)).toEqual({
+      code: providerErrorCodes.userRejected,
+      message: pausedSiteMessage,
+    })
+    expect(requests).toHaveLength(2)
+
+    vi.setSystemTime(pausedAt + sitePauseMilliseconds)
+
+    const later = slowRequest(deferred())
+
+    expect(await approvalView(await waitingRequest(3))).toMatchObject({ askedAgain: false })
+    site.abort()
+    await later.catch(() => undefined)
+  })
+})
+
+describe("a site's one slot", () => {
+  it('stays taken while a check runs, even once the page has left', async () => {
+    const reached = Promise.withResolvers<void>()
+    const checking = Promise.withResolvers<void>()
+    const leaving = new AbortController()
+    const first = requestApproval(
+      {
+        origin: 'https://portal.example',
+        reasonsFor: 'any site',
+        check: () => {
+          reached.resolve()
+          return checking.promise
+        },
+        view: () => Promise.reject(new Error('No window opens')),
+        perform: async () => undefined,
+      },
+      leaving.signal,
+    )
+
+    await reached.promise
+    leaving.abort()
+
+    expect(await failureOf(slowRequest(deferred()))).toEqual({
+      code: providerErrorCodes.requestPending,
+      message: expect.stringContaining('still reading'),
+    })
+
+    checking.resolve()
+    expect(await failureOf(first)).toMatchObject({ code: providerErrorCodes.userRejected })
+    expect(requests).toHaveLength(0)
+  })
+
+  it("stays free while a view its site hears no reasons of reads, and that site's next view waits for it", async () => {
+    const reading = Promise.withResolvers<void>()
+    const read = Promise.withResolvers<void>()
+    const leaving = new AbortController()
+    const first = requestApproval(
+      {
+        origin: 'https://portal.example',
+        reasonsFor: 'trusted portals',
+        view: async () => {
+          reading.resolve()
+          await read.promise
+
+          return keyView()
+        },
+        perform: async () => 'done',
+      },
+      leaving.signal,
+    )
+    const leftView = approvalView(await waitingRequest()).catch(() => undefined)
+    let loadedNext = false
+
+    await reading.promise
+    leaving.abort()
+    expect(await failureOf(first)).toMatchObject({ code: providerErrorCodes.userRejected })
+
+    const next = requestApproval(
+      {
+        origin: 'https://portal.example',
+        reasonsFor: 'trusted portals',
+        view: async () => {
+          loadedNext = true
+
+          return keyView()
+        },
+        perform: async () => 'done',
+      },
+      site.signal,
+    )
+    const nextId = await waitingRequest(2)
+    const nextView = approvalView(nextId)
+
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(loadedNext).toBe(false)
+
+    read.resolve()
+    await leftView
+    expect(await nextView).toMatchObject({ kind: 'miniscript-key' })
+    expect(loadedNext).toBe(true)
+
+    await rejectApproval(nextId)
+    await next.catch(() => undefined)
+  })
+})
+
+// A request any page may make, about what else Saffron holds, tells only a trusted portal why.
+describe('a refusal', () => {
+  it('tells why only to a site that may hear it, whether the user rejects it or closes the window', async () => {
+    const problem = 'Saffron holds no such wallet'
+    const toldWhy = { code: providerErrorCodes.invalidParams, message: problem }
+
+    for (const [origin, reasonsFor, heard] of [
+      ['https://portal.example', 'trusted portals', rejectedInSaffron],
+      [portalUrl, 'trusted portals', toldWhy],
+      ['https://portal.example', 'any site', toldWhy],
+    ] as const) {
+      for (const ending of ['reject', 'close'] as const) {
+        const answer = requestApproval(
+          {
+            origin,
+            reasonsFor,
+            view: () => Promise.reject(new RequestProblem(problem)),
+            perform: async () => 'done',
+          },
+          site.signal,
+        )
+        const requestId = await waitingRequest(requests.length + 1)
+
+        expect(await approvalView(requestId)).toMatchObject({ kind: 'refused', problem })
+
+        if (ending === 'reject') await rejectApproval(requestId)
+        else await fakeBrowser.windows.remove((await fakeBrowser.windows.getAll()).at(-1)?.id ?? -1)
+
+        expect(await failureOf(answer)).toEqual(heard)
+      }
+    }
+  })
+})
+
+describe('a view that loads again', () => {
+  it('answers a reject meanwhile as the user’s, not as the last load’s problem', async () => {
+    const reload = Promise.withResolvers<void>()
+    let loads = 0
+    const answer = requestApproval(
+      {
+        origin: 'https://portal.example',
+        reasonsFor: 'any site',
+        view: async () => {
+          loads += 1
+          if (loads === 1) throw new RequestProblem('Saffron locked while it read')
+
+          await reload.promise
+
+          return keyView()
+        },
+        perform: async () => 'done',
+      },
+      site.signal,
+    )
+    const requestId = await waitingRequest()
+
+    expect(await approvalView(requestId)).toMatchObject({ kind: 'refused' })
+
+    const reloading = approvalView(requestId)
+
+    await rejectApproval(requestId)
+    expect(await failureOf(answer)).toMatchObject({ code: providerErrorCodes.userRejected })
+
+    reload.resolve()
+    await reloading
+  })
+
+  it('takes the problem only from the latest load, even when an older one ends after it began', async () => {
+    const firstLoad = Promise.withResolvers<void>()
+    const secondLoad = Promise.withResolvers<void>()
+    let loads = 0
+    const answer = requestApproval(
+      {
+        origin: 'https://portal.example',
+        reasonsFor: 'any site',
+        view: async () => {
+          loads += 1
+          if (loads > 1) {
+            await secondLoad.promise
+            return keyView()
+          }
+
+          await firstLoad.promise
+          throw new RequestProblem('Saffron locked while it read')
+        },
+        perform: async () => 'done',
+      },
+      site.signal,
+    )
+    const requestId = await waitingRequest()
+    const older = approvalView(requestId)
+    const latest = approvalView(requestId)
+
+    firstLoad.resolve()
+    expect(await older).toMatchObject({ kind: 'refused' })
+
+    await rejectApproval(requestId)
+    expect(await failureOf(answer)).toMatchObject({ code: providerErrorCodes.userRejected })
+    secondLoad.resolve()
+    await latest
+  })
+})
+
+describe('an approval while its action runs', () => {
+  it('refuses a reject, and still answers the site', async () => {
+    const action = deferred()
+    const answer = slowRequest(action)
+    const requestId = await waitingRequest()
+
+    await approvalView(requestId)
+
+    const approving = approve(requestId, { walletId: 'seed' })
+
+    await expect(rejectApproval(requestId)).rejects.toThrow('already working')
+
+    // A window unlocked meanwhile loads only once the action is over.
+    const viewing = approvalView(requestId)
+
+    action.resolve('done')
+    await approving
+
+    expect(await answer).toBe('done')
+    await expect(viewing).rejects.toThrow('This request has ended')
+  })
+
+  it('tells the site why it failed once the window is gone', async () => {
+    const action = deferred()
+    const answer = slowRequest(action)
+    const requestId = await waitingRequest()
+    const approving = approve(requestId, { walletId: 'seed' })
+
+    await fakeBrowser.windows.remove((await fakeBrowser.windows.getAll()).at(-1)?.id ?? -1)
+    action.fail(new Error('Saffron is locked'))
+
+    await expect(approving).rejects.toThrow('Saffron is locked')
+    expect(await failureOf(answer)).toEqual({
+      code: providerErrorCodes.internal,
+      message: 'Saffron is locked',
+    })
+  })
+
+  // The reason quotes the server's answer, which can name a server the user never told the site.
+  it("tells the site a read failed in Saffron's own words once the window is gone", async () => {
+    const action = deferred()
+    const answer = slowRequest(action)
+    const requestId = await waitingRequest()
+    const approving = approve(requestId, { walletId: 'seed' })
+
+    await fakeBrowser.windows.remove((await fakeBrowser.windows.getAll()).at(-1)?.id ?? -1)
+    action.fail(new ChainReadError('HTTP 403: Forbidden by node.example.com'))
+
+    await expect(approving).rejects.toThrow('node.example.com')
+    expect(await failureOf(answer)).toEqual(chainFailure)
+  })
+
+  it('tells why it failed only to a site that may hear it', async () => {
+    for (const [origin, heard] of [
+      ['https://portal.example', rejectedInSaffron],
+      [portalUrl, { code: providerErrorCodes.internal, message: 'Saffron holds no such wallet' }],
+    ] as const) {
+      const action = deferred()
+      const answer = slowRequest(action, origin, 'trusted portals')
+      const requestId = await waitingRequest(requests.length + 1)
+      const approving = approve(requestId, { walletId: 'seed' })
+
+      await fakeBrowser.windows.remove((await fakeBrowser.windows.getAll()).at(-1)?.id ?? -1)
+      action.fail(new Error('Saffron holds no such wallet'))
+
+      await expect(approving).rejects.toThrow('Saffron holds no such wallet')
+      expect(await failureOf(answer)).toEqual(heard)
+    }
+  })
+
+  it('ends the request and closes the window when the site left and the action failed', async () => {
+    const action = deferred()
+    const answer = slowRequest(action)
+    const requestId = await waitingRequest()
+    const approving = approve(requestId, { walletId: 'seed' })
+
+    site.abort()
+    action.fail(new Error('Saffron is locked'))
+
+    await expect(approving).rejects.toThrow('Saffron is locked')
+    answer.catch(() => undefined)
+    await vi.waitFor(async () => expect(await fakeBrowser.windows.getAll()).toHaveLength(1))
+    await expect(approvalView(requestId)).rejects.toThrow('no longer waiting')
+  })
+})
+
+// A site told the user rejected a payment that went out would ask for it again.
+describe('an approval whose broadcast may have gone out', () => {
+  const message = `${mayHaveGoneOutMessage} Look first.`
+  const mayHaveGoneOut = { code: providerErrorCodes.broadcastUnknown, message }
+
+  async function closeWindow(): Promise<void> {
+    await fakeBrowser.windows.remove((await fakeBrowser.windows.getAll()).at(-1)?.id ?? -1)
+  }
+
+  it('tells every site so, never that the user rejected it, however the request ends', async () => {
+    for (const reasonsFor of ['any site', 'trusted portals'] as const) {
+      for (const ending of ['closed while running', 'reject', 'close'] as const) {
+        const action = deferred()
+        const answer = slowRequest(action, 'https://portal.example', reasonsFor)
+        const requestId = await waitingRequest(requests.length + 1)
+        const approving = approve(requestId, { walletId: 'seed' })
+
+        if (ending === 'closed while running') await closeWindow()
+
+        action.fail(new UnknownBroadcastError(message))
+        await expect(approving).rejects.toThrow(message)
+
+        if (ending === 'reject') await rejectApproval(requestId)
+        if (ending === 'close') await closeWindow()
+
+        expect(await failureOf(answer)).toEqual(mayHaveGoneOut)
+      }
+    }
+  })
+
+  it('answers what approving again gives, once it goes through', async () => {
+    let attempts = 0
+    const answer = requestApproval(
+      {
+        origin: 'https://portal.example',
+        reasonsFor: 'any site',
+        view: async () => keyView(),
+        perform: async () => {
+          attempts += 1
+          if (attempts === 1) throw new UnknownBroadcastError(message)
+
+          return 'sent'
+        },
+      },
+      site.signal,
+    )
+    const requestId = await waitingRequest()
+
+    await expect(approve(requestId, { walletId: 'seed' })).rejects.toThrow(message)
+    await approve(requestId, { walletId: 'seed' })
+    expect(await answer).toBe('sent')
+  })
+
+  // Asking the site again, as a stale request's refusal says to, would pay twice.
+  it('says so again, and not to ask the site again, when approving again finds it stale', async () => {
+    let attempts = 0
+    const answer = requestApproval(
+      {
+        origin: 'https://portal.example',
+        reasonsFor: 'any site',
+        view: async () => keyView(),
+        perform: async () => {
+          attempts += 1
+          if (attempts === 1) throw new UnknownBroadcastError(message)
+
+          throw staleError('A coin this spends went out in another send meanwhile.', siteWindow)
+        },
+      },
+      site.signal,
+    )
+    const requestId = await waitingRequest()
+
+    await expect(approve(requestId, { walletId: 'seed' })).rejects.toThrow(message)
+    await expect(approve(requestId, { walletId: 'seed' })).rejects.toThrow(message)
+
+    await rejectApproval(requestId)
+    expect(await failureOf(answer)).toEqual(mayHaveGoneOut)
+  })
+
+  // A send's view loaded again, as after a lock, would build another transaction.
+  it('loads a view again as only that, with nothing to approve, and still pauses the site', async () => {
+    const action = deferred()
+    const answer = slowRequest(action)
+    const requestId = await waitingRequest()
+    const approving = approve(requestId, { walletId: 'seed' })
+
+    action.fail(new UnknownBroadcastError(message))
+    await expect(approving).rejects.toThrow(message)
+
+    expect(await approvalView(requestId)).toMatchObject({ kind: 'refused', problem: message })
+    await expect(approve(requestId, { walletId: 'seed' })).rejects.toThrow(message)
+
+    await rejectApproval(requestId, true)
+    expect(await failureOf(answer)).toEqual(mayHaveGoneOut)
+    expect(await failureOf(slowRequest(deferred()))).toEqual({
+      code: providerErrorCodes.userRejected,
+      message: pausedSiteMessage,
+    })
+  })
+})

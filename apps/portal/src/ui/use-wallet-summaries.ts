@@ -1,0 +1,87 @@
+import { signal } from '@preact/signals'
+import { useEffect } from 'preact/hooks'
+import type { PortalSession } from '../account/session'
+import { keptWallet } from '../account/wallet-list'
+import { portalOrigin } from '../config'
+import { readEvents } from '../events/read-events'
+import { summarizeWallet, type WalletSummary } from '../spend/wallet-summary'
+import { errorMessage } from './error-message'
+
+export type SummaryState =
+  | { kind: 'reading' }
+  | { kind: 'read'; summary: WalletSummary }
+  | { kind: 'failed'; message: string }
+
+// Latest summary per wallet secret, shared between the start page and the bar's tag and menu.
+export const walletSummaries = signal<ReadonlyMap<string, SummaryState>>(new Map())
+
+let lastSession: PortalSession | null = null
+
+export function recordWalletSummary(secret: string, state: SummaryState): void {
+  const next = new Map(walletSummaries.value)
+
+  next.set(secret, state)
+  walletSummaries.value = next
+}
+
+export function clearWalletSummary(secret: string): void {
+  if (!walletSummaries.value.has(secret)) return
+
+  const next = new Map(walletSummaries.value)
+
+  next.delete(secret)
+  walletSummaries.value = next
+}
+
+export function clearWalletSummaries(): void {
+  lastSession = null
+  if (walletSummaries.value.size > 0) walletSummaries.value = new Map()
+}
+
+// One wallet at a time, so a long list doesn't connect to every wallet and read each at once.
+export function useWalletSummaries(
+  wallets: readonly { secret: string }[],
+  session: PortalSession,
+): ReadonlyMap<string, SummaryState> {
+  const secrets = wallets.map((wallet) => wallet.secret).join('\n')
+
+  useEffect(() => {
+    let current = true
+    const set = (secret: string, state: SummaryState) => {
+      if (current) recordWalletSummary(secret, state)
+    }
+
+    if (lastSession !== session) {
+      lastSession = session
+      walletSummaries.value = new Map()
+    }
+
+    const readAll = async () => {
+      for (const secret of secrets.split('\n').filter(Boolean)) {
+        if (!current) return
+
+        // A wallet read before shows that read until the next lands, so its row keeps its place.
+        if (walletSummaries.value.get(secret)?.kind !== 'read') set(secret, { kind: 'reading' })
+
+        try {
+          const { walletId, me, events, skipped } = await readEvents(secret, session)
+          const kept = keptWallet(secret)
+          const wallet = { portal: portalOrigin(), walletId }
+          const summary = await summarizeWallet(events, wallet, me, kept, skipped)
+
+          set(secret, { kind: 'read', summary })
+        } catch (caught) {
+          set(secret, { kind: 'failed', message: errorMessage(caught) })
+        }
+      }
+    }
+
+    readAll()
+
+    return () => {
+      current = false
+    }
+  }, [secrets, session])
+
+  return walletSummaries.value
+}

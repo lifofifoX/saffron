@@ -1,0 +1,150 @@
+/* Saffron's palette, type and base styles, shared by the extension and the portal. */
+@import "@fontsource-variable/instrument-sans/wght.css";
+@import "./page-base.css";
+@source "./";
+
+/* Ink is the colour of the crocus's petal, a violet-black, so the saffron thread stands on its
+   opposite. */
+@theme {
+  --color-ink-50: #fbfaff;
+  --color-ink-100: #f1f0f6;
+  --color-ink-200: #e6e4ee;
+  --color-ink-300: #c4c0d2;
+  --color-ink-400: #9f9aaf;
+  --color-ink-500: #807b92;
+  --color-ink-600: #6a6580;
+  --color-ink-700: #4a455a;
+  --color-ink-800: #2d293b;
+  --color-ink-900: #201d2b;
+  --color-ink-950: #17131f;
+
+  --font-sans: "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--saffron-font-mono);
+  --color-bitcoin: light-dark(#a9611d, #f5b776);
+
+  /* What lands under the hand: fast off the mark, long to settle. */
+  --ease-settle: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@theme inline {
+  --color-canvas: var(--saffron-canvas);
+  --color-surface: var(--saffron-surface);
+  --color-surface-raised: var(--saffron-surface-raised);
+  --color-line: var(--saffron-line);
+  --color-content: var(--saffron-content);
+  --color-content-muted: var(--saffron-content-muted);
+  --color-content-faint: var(--saffron-content-faint);
+  --color-accent: var(--saffron-accent);
+  --color-accent-strong: var(--saffron-accent-strong);
+  --color-accent-content: var(--saffron-accent-content);
+  --color-accent-soft: var(--saffron-accent-soft);
+  --color-accent-soft-content: var(--saffron-accent-soft-content);
+  --color-tag-accent: var(--saffron-tag-accent);
+  --color-tag-accent-content: var(--saffron-tag-accent-content);
+  --color-ordinals: var(--saffron-ordinals);
+  --color-success: var(--saffron-success);
+  --color-warning: var(--saffron-warning);
+  --color-danger: var(--saffron-danger);
+  --color-danger-content: var(--saffron-danger-content);
+  --color-surface-high: var(--saffron-surface-high);
+  --color-edge: var(--saffron-edge);
+  --color-edge-strong: var(--saffron-edge-strong);
+  --color-popover: var(--saffron-popover);
+  --color-scrim: var(--saffron-scrim);
+  --color-group: var(--saffron-group);
+
+  --radius-control: var(--saffron-radius-control);
+  --radius-group: var(--saffron-radius-group);
+}
+
+/* Porcelain (light) and Mulberry (dark) materials. A page that names another palette on its root
+   takes that one over them (graphite.css). */
+:root {
+  --saffron-canvas: light-dark(#f3f1e9, #231b25);
+  --saffron-surface: light-dark(#fcfaf3, #382b39);
+  --saffron-surface-raised: light-dark(#ede9df, #443345);
+  --saffron-surface-high: light-dark(#fffdf7, #503c4d);
+  --saffron-sunk: light-dark(#e9e6dc, #211922);
+  --saffron-balance-parts: light-dark(#f6f2e7, #322633);
+  --saffron-content-muted: light-dark(#5e574b, #d3bfc9);
+  --saffron-line: light-dark(#d9d3c6, #503c4c);
+  --saffron-edge: var(--saffron-line);
+  /* The outline of what is pressed and has no fill: a quiet button, Max. */
+  --saffron-edge-strong: color-mix(in srgb, var(--saffron-content) 26%, transparent);
+  --saffron-shade: light-dark(#5d4a2f, #170e1c);
+  /* What dims the page under a sheet. */
+  --saffron-scrim: light-dark(rgb(45 34 28 / 0.36), rgb(22 13 23 / 0.68));
+  --saffron-popover: light-dark(var(--saffron-surface-high), var(--saffron-surface-raised));
+  --saffron-group: var(--saffron-surface);
+  --saffron-accent: light-dark(#924710, #f5b6a5);
+  --saffron-accent-content: light-dark(#fffaed, #371f25);
+  --saffron-accent-strong: var(--saffron-accent);
+  --saffron-accent-soft: color-mix(in srgb, var(--saffron-accent) 14%, transparent);
+  --saffron-accent-soft-content: light-dark(#743811, #f3bfad);
+  /* A tag in the accent: a wash of it here, and a palette may fill it instead. */
+  --saffron-tag-accent: var(--saffron-accent-soft);
+  --saffron-tag-accent-content: var(--saffron-accent-soft-content);
+  --saffron-success: light-dark(#34654a, #abd9b5);
+  --saffron-warning: light-dark(#805113, #f0c95f);
+  --saffron-ordinals: light-dark(#754d93, #d5b4f2);
+  --saffron-danger: light-dark(#a43240, #ff8a94);
+  --saffron-danger-content: light-dark(#fffaf6, #411a25);
+  --saffron-selection: var(--saffron-accent);
+  --saffron-selection-content: var(--saffron-accent-content);
+  --saffron-radius-control: 10px;
+  --saffron-radius-group: 14px;
+}
+
+/* The three looks a surface can have, each written once and each one flat tone: no gradient, no
+   glint and no glow. Only what hangs over the page casts a shadow. */
+
+/* Chosen among several: a tab's segment, a fee, a way to pick coins. The one filled block on a
+   sunken track, with a hairline around it where the page is light. */
+@utility raised {
+  border-color: light-dark(var(--saffron-line), transparent);
+  background-color: var(--saffron-surface-high);
+}
+
+/* Sunk: a field to type in, a dropdown, the track choices stand on. */
+@utility sunk {
+  background-color: var(--saffron-sunk);
+}
+
+/* Hanging over the page: a menu, a dropdown's list. */
+@utility afloat {
+  border: 1px solid light-dark(rgb(255 255 255 / 0.8), rgb(255 255 255 / 0.1));
+  box-shadow:
+    0 18px 40px
+    light-dark(color-mix(in srgb, var(--saffron-shade) 20%, transparent), rgb(0 0 0 / 0.6)),
+    0 2px 8px
+    light-dark(color-mix(in srgb, var(--saffron-shade) 10%, transparent), rgb(0 0 0 / 0.35));
+}
+
+/* The cells under a total stand a tone under their card. */
+@utility balance-parts {
+  background-color: var(--saffron-balance-parts);
+}
+
+@layer base {
+  body {
+    @apply bg-canvas font-sans text-content antialiased;
+  }
+
+  /* Keyboard focus is a hairline in the muted text colour, never orange or thick. A field shows it
+     on its border instead, and an input hidden for its label shows it on the label. */
+  :focus-visible,
+  label:has(> .sr-only:focus-visible) {
+    outline: 1px solid var(--saffron-content-muted);
+    outline-offset: 1px;
+  }
+
+  /* A fieldset narrows with its column like any block, instead of growing to its widest line. */
+  fieldset {
+    min-inline-size: 0;
+  }
+
+  ::selection {
+    background-color: var(--saffron-selection);
+    color: var(--saffron-selection-content);
+  }
+}

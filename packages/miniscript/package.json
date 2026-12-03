@@ -1,0 +1,32 @@
+{
+  "name": "@saffron/miniscript",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./wallet-name": "./src/wallet-name.ts",
+    "./limits": "./src/limits.ts",
+    "./engine.wasm": "./wasm/saffron_miniscript_bg.wasm"
+  },
+  "scripts": {
+    "build": "sh scripts/build-wasm.sh",
+    "lint": "sh scripts/lint-rust.sh",
+    "test": "sh scripts/build-wasm.sh && (cd rust && cargo test --quiet) && vitest run --project unit",
+    "test:core": "sh scripts/build-wasm.sh && vitest run --project core",
+    "typecheck": "sh scripts/build-wasm.sh && tsc -p . && tsc -p test"
+  },
+  "dependencies": {
+    "@noble/ciphers": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "@saffron/core": "workspace:*",
+    "@scure/base": "2.4.0"
+  },
+  "devDependencies": {
+    "@noble/curves": "2.4.0",
+    "@scure/bip32": "2.4.0",
+    "@scure/btc-signer": "2.4.1",
+    "@types/node": "24.19.2"
+  }
+}

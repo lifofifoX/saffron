@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "saffron-site",
+  "compatibility_date": "2026-10-15",
+  // Files only, with no Worker code: the homepage at the root and the docs' build under /docs.
+  "assets": {
+    "directory": "dist",
+    "not_found_handling": "404-page"
+  },
+  "routes": [{ "pattern": "saffron.money", "custom_domain": true }],
+  "workers_dev": false
+}

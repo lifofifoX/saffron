@@ -1,0 +1,51 @@
+import { useEffect } from 'preact/hooks'
+import { browsingSyncMilliseconds, maximumSyncAgeMilliseconds } from '../../shared/sync-age'
+import { activeWallet, appState, syncWallet } from '../stores/app'
+
+// Screens that build a send sync well within the age a send accepts, so Review never waits. A page
+// out of sight, such as a Ledger tab left open, skips its turns, and syncs when it's back if it
+// skipped one.
+export const syncIntervals = {
+  browsing: browsingSyncMilliseconds,
+  sending: (maximumSyncAgeMilliseconds * 2) / 3,
+}
+
+export function usePeriodicSync(purpose: keyof typeof syncIntervals): void {
+  const walletId = activeWallet.value?.id
+  const network = appState.value?.settings.network
+  const intervalMilliseconds = syncIntervals[purpose]
+
+  useEffect(() => {
+    let skippedTurn = false
+
+    const turn = () => {
+      if (document.hidden) {
+        skippedTurn = true
+        return
+      }
+
+      syncWallet()
+    }
+
+    syncWallet()
+
+    let interval = setInterval(turn, intervalMilliseconds)
+
+    // The turns start over from this sync, so one doesn't land right after it.
+    const backInSight = () => {
+      if (document.hidden || !skippedTurn) return
+
+      skippedTurn = false
+      clearInterval(interval)
+      interval = setInterval(turn, intervalMilliseconds)
+      syncWallet()
+    }
+
+    document.addEventListener('visibilitychange', backInSight)
+
+    return () => {
+      clearInterval(interval)
+      document.removeEventListener('visibilitychange', backInSight)
+    }
+  }, [walletId, network, intervalMilliseconds])
+}

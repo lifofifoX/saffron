@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The miniscript engine compiles C (libsecp256k1) to WebAssembly; rust/rust-toolchain.toml pins Rust.
+      - run: sudo apt-get update && sudo apt-get install -y clang llvm
+      - working-directory: packages/miniscript/rust
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - run: pnpm lint
+      - run: pnpm lint:rust
+      - run: pnpm typecheck
+      - run: pnpm test
+      # A build stops without the key that pins the extension ID. Nothing CI builds is installed,
+      # so a key made for the run will do.
+      - run: pnpm manifest-key
+      - run: pnpm build
+      - run: pnpm --filter @saffron/portal build
+
+  e2e:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The miniscript engine compiles C (libsecp256k1) to WebAssembly; rust/rust-toolchain.toml pins Rust.
+      - run: sudo apt-get update && sudo apt-get install -y clang llvm
+      - working-directory: packages/miniscript/rust
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - run: pnpm regtest:up
+      - run: pnpm --filter @saffron/extension exec playwright install --with-deps chromium
+      # As in check: a key made for the run.
+      - run: pnpm manifest-key
+      - run: pnpm test:e2e
+      - run: pnpm test:core
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-results
+          path: apps/extension/test-results
+          if-no-files-found: ignore
+      - if: always()
+        run: pnpm regtest:down

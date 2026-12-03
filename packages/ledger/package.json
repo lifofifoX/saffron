@@ -1,0 +1,29 @@
+{
+  "name": "@saffron/ledger",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./apps": "./src/ledger-apps.ts",
+    "./build-aliases": "./build/aliases.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p .",
+    "test:ledger": "vitest run --config vitest.ledger.config.ts"
+  },
+  "dependencies": {
+    "@ledgerhq/devices": "8.19.0",
+    "@ledgerhq/hw-transport-webhid": "6.36.0",
+    "@ledgerhq/ledger-bitcoin": "0.3.1",
+    "@saffron/core": "workspace:*",
+    "@scure/base": "2.4.0",
+    "buffer": "6.0.3"
+  },
+  "devDependencies": {
+    "@ledgerhq/hw-transport-node-speculos-http": "6.36.7",
+    "@scure/btc-signer": "2.4.1",
+    "@types/node": "24.19.2"
+  }
+}

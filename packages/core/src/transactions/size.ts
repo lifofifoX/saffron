@@ -1,0 +1,137 @@
+import type { OutputType } from '../addresses/parse'
+import { requiredScriptPath, type ScriptType, type Spend } from '../utxos/types'
+
+export type SizeEstimate = {
+  inputs: readonly Spend[]
+  outputTypes: readonly OutputType[]
+}
+
+// A transaction someone else built: each output sized from its script, which is exact, and each
+// input Saffron can't size (null) as the least any input takes.
+export type LeastSizeEstimate = {
+  inputs: readonly (Spend | null)[]
+  outputScripts: readonly Uint8Array[]
+}
+
+// The least an input takes: its outpoint, an empty script and its sequence, with no witness.
+const bareInputWeight = 164
+
+const keyInputWeights: Record<ScriptType, number> = {
+  p2tr: 230,
+  p2wpkh: 272,
+  'p2sh-p2wpkh': 364,
+  p2pkh: 592,
+}
+
+const outputWeights: Record<OutputType, number> = {
+  p2tr: 172,
+  p2wpkh: 124,
+  p2wsh: 172,
+  p2sh: 128,
+  p2pkh: 136,
+}
+
+// Bitcoin Core relays no transaction over 400,000 weight units (MAX_STANDARD_TX_WEIGHT).
+export const maximumStandardVirtualSize = 100_000
+
+export function oversizedMessage(virtualSize: number): string {
+  return `At about ${virtualSize.toLocaleString('en-US')} vB, this transaction is larger than nodes relay`
+}
+
+export const minimumFeeRate = 0.001
+export const maximumFeeRate = 5_000
+
+export function isValidFeeRate(feeRate: number): boolean {
+  return feeRate >= minimumFeeRate && feeRate <= maximumFeeRate
+}
+
+export const feeRateRange = `Enter a rate from ${minimumFeeRate} to ${maximumFeeRate.toLocaleString('en-US')} sat/vB`
+
+export const feesOutOfRangeMessage = `Esplora's fee estimates are past the highest rate Saffron allows, ${maximumFeeRate.toLocaleString('en-US')} sat/vB.`
+
+// Estimates come from a server, so each is checked as a rate a send may use before it's offered.
+export function checkFeeOptions(options: { slow: number; normal: number; fast: number }): void {
+  if (![options.slow, options.normal, options.fast].every(isValidFeeRate)) {
+    throw new Error(feesOutOfRangeMessage)
+  }
+}
+
+export function estimateVirtualSize({ inputs, outputTypes }: SizeEstimate): number {
+  return virtualSizeOf(
+    transactionWeight(
+      inputs,
+      outputTypes.map((type) => outputWeights[type]),
+    ),
+  )
+}
+
+export function leastVirtualSize({ inputs, outputScripts }: LeastSizeEstimate): number {
+  return virtualSizeOf(
+    transactionWeight(
+      inputs,
+      outputScripts.map((script) => (8 + compactSizeLength(script.length) + script.length) * 4),
+    ),
+  )
+}
+
+export function virtualSizeOf(weight: number): number {
+  return Math.ceil(weight / 4)
+}
+
+export function feeForVirtualSize(virtualSize: number, feeRate: number): bigint {
+  return divideRoundingUp(BigInt(virtualSize) * satsPerThousandVirtualBytes(feeRate), 1000n)
+}
+
+export function inputFee(spend: Spend, feeRate: number): bigint {
+  const weight = BigInt(inputWeight(spend))
+
+  return divideRoundingUp(weight * satsPerThousandVirtualBytes(feeRate), 4000n)
+}
+
+export function inputWeight(spend: Spend): number {
+  return spend.kind === 'key'
+    ? keyInputWeights[spend.scriptType]
+    : requiredScriptPath(spend).inputWeight
+}
+
+function transactionWeight(
+  inputs: readonly (Spend | null)[],
+  outputWeights: readonly number[],
+): number {
+  const witnesslessInputCount = inputs.filter(isWitnessless).length
+  const hasWitness = witnesslessInputCount < inputs.length
+  const baseBytes = 8 + compactSizeLength(inputs.length) + compactSizeLength(outputWeights.length)
+  const inputsWeight = sum(inputs.map((spend) => (spend ? inputWeight(spend) : bareInputWeight)))
+  const outputsWeight = sum(outputWeights)
+
+  if (!hasWitness) return baseBytes * 4 + inputsWeight + outputsWeight
+
+  // Marker and flag bytes, plus an empty witness stack for every input without a witness.
+  return baseBytes * 4 + 2 + witnesslessInputCount + inputsWeight + outputsWeight
+}
+
+function isWitnessless(spend: Spend | null): boolean {
+  return spend === null || (spend.kind === 'key' && spend.scriptType === 'p2pkh')
+}
+
+// Fee rates are applied at 0.001 sat/vB precision so fractional rates don't pick up float error.
+function satsPerThousandVirtualBytes(feeRate: number): bigint {
+  if (!isValidFeeRate(feeRate)) throw new RangeError(`Invalid fee rate: ${feeRate}`)
+
+  return BigInt(Math.round(feeRate * 1000))
+}
+
+function compactSizeLength(count: number): number {
+  if (count < 0xfd) return 1
+  if (count <= 0xffff) return 3
+
+  return 5
+}
+
+function divideRoundingUp(numerator: bigint, denominator: bigint): bigint {
+  return (numerator + denominator - 1n) / denominator
+}
+
+function sum(values: readonly number[]): number {
+  return values.reduce((total, value) => total + value, 0)
+}

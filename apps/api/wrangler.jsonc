@@ -1,0 +1,26 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "saffron-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-15",
+  "vars": {
+    // The one network this deployment answers for.
+    "NETWORK": "mainnet",
+    // How often the curated list, the floors and the sales are read again: 10 minutes.
+    "REFRESH_SECONDS": 600,
+    // The least time between two rounds of reads from the market, which allows 30 a minute.
+    "MARKET_PACE_SECONDS": 70
+  },
+  // The market's key, set with `wrangler secret put`, or in .dev.vars for a local run.
+  "secrets": { "required": ["MARKET_API_KEY"] },
+  "durable_objects": {
+    "bindings": [{ "name": "COLLECTIONS", "class_name": "CollectionIndex" }]
+  },
+  // A deploy sets this against the classes Cloudflare keeps for the Worker, so a first one creates
+  // it.
+  "exports": {
+    "CollectionIndex": { "type": "durable-object", "storage": "sqlite" }
+  },
+  // No record of each request is kept: one says when a wallet asked, and from where.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } }
+}
