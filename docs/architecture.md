@@ -556,6 +556,8 @@ interface EsploraClient {  // mempool's electrs (Esplora's API plus its bulk rou
   addressesTransactions(addresses: readonly string[]): Promise<EsploraTransaction[]>  // POST addresses/txs?max_txs=5: one page of 5 of their merged history
   usedAddresses(addresses: readonly string[]): Promise<Set<string>>   // from those pages, up to 100 addresses per request
   transactionHex(txid: string): Promise<string>
+  decodedTransaction(txid: string): Promise<ReturnType<typeof readRawTransaction>>  // same verified raw transaction, decoded once
+  transactionStatus(txid: string): Promise<EsploraTransactionStatus>   // GET tx/:txid/status; answers {"confirmed":false} even for unknown txids
   transaction(txid: string): Promise<EsploraTransaction | null>        // GET tx/:txid, null on 404; each input with the outpoint it spends, refused when one that isn't a coinbase's names none
   outputSpenders(outpoints: readonly string[]): Promise<Map<string, OutputSpender | null>>  // GET txs/outspends, 50 transactions per request
   feeEstimates(): Promise<Record<string, number>>
@@ -564,7 +566,8 @@ interface EsploraClient {  // mempool's electrs (Esplora's API plus its bulk rou
 
 interface OrdClient {      // ord server, Accept: application/json
   status(): Promise<OrdStatus>                        // chain, height, inscription and sat indexes
-  outputs(outpoints: string[]): Promise<OrdOutput[]>  // POST /outputs, 100 per batch; refused when one output lists an inscription twice
+  outputs(outpoints: string[], marketNetwork?: string): Promise<OrdOutput[]>  // POST /outputs, 100 per batch; refused when one output lists an inscription twice; market reads overlap GET /status and validate status before outputs
+  marketFundingOutpoints(outpoints: string[], network: string): Promise<string[]>  // same parallel status + outputs check, keeping confirmed, unspent, rune-free plain coins
   inscriptions(ids: string[]): Promise<OrdInscription[]>  // POST /inscriptions, 100 per batch; typed by effective_content_type, a delegate's type when the inscription delegates, as ord serves its content; with the first 8 of its parents (maximumParentsKept)
   contentUrl(id: string): string
   previewUrl(id: string): string
@@ -694,6 +697,8 @@ interface OrdClient {      // ord server, Accept: application/json
   Each of those is a `ChainError` (`packages/chain/src/http.ts`), and so is a sync's failure that quotes one and a read made for a site (`ChainReadError`): `failureOf` answers any of them with that sentence wherever it surfaces, and `heardFailure` puts the sentence in place of any other words under `-1003`, Saffron's own included, such as that the server gave no fee estimates.
   A read that fails in Saffron's own words alone, such as an address with more coins than the server lists, isn't a `ChainError`: where no read made for a site wraps it, a site that hears why hears those words with `-32603`.
 - **Unknown transactions.** `tx/:txid/status` answers `{"confirmed":false}` even for a txid Esplora never saw, so `transaction` reads `tx/:txid`, which answers 404.
+  `readPreviousOutputs` avoids downloading full `tx/:txid` JSON by pairing `tx/:txid/status` with `tx/:txid/hex` (`decodedTransaction`), running both in parallel when uncached.
+  Once a transaction's outputs have been verified against its txid in the current unlocked session (`previous-transactions.ts`, bounded to 500 entries and cleared on lock or endpoint change), a confirmed `tx/:txid/status` reuses those outputs without re-downloading `/hex`; an unconfirmed status still reads `/hex` to prove Esplora holds the transaction.
 - **No HTTP caching.** Esplora answers live endpoints with `cache-control: max-age`, so every chain request uses `cache: 'no-store'`.
   Otherwise a sync right after a payment reads the old balance.
 - **No redirects.** A redirect would send a request, with the addresses or outpoints in it (after a 307 or 308, a POST's body too), to whatever host it names, not one the user chose.
@@ -2352,7 +2357,7 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
   Saffron decodes a site's PSBT locally (`site-psbt.ts` in core) and trusts nothing it says about the wallet's coins:
   - **Own inputs.** An input is the wallet's when its outpoint is a coin of the latest sync, and its explicit selection allows a plain dust input under Send's rules for picked coins (`spendProblem`, `inscriptionCoinProblem`).
     Pending or protected coins get a signing warning. User locks are enforced again on approval.
-    Saffron writes those inputs' fields itself from the coin and its checked funding transaction (`inputUpdate`, `checkCoinPreviousTransactions`), every one before it signs, preserving opaque records, sequence, PSBTv2 lock times and the requested sighash, and refuses an input whose `witnessUtxo` claims another coin.
+    Saffron writes those inputs' fields itself from the coin and its checked funding transaction (`inputUpdate`, `prepareSiteCoinPreviousTransactions`, which batches and deduplicates across all PSBTs in a request and reuses verified outputs from the current unlocked session), every one before it signs, preserving opaque records, sequence, PSBTv2 lock times and the requested sighash, and refuses an input whose `witnessUtxo` claims another coin.
   - **Outputs.** An output has an address only when its script is, byte for byte, the script that address writes (`addressOfScript` in core).
     btc-signer reads a push however it is written, so `00 4c 14 <hash>` decodes to the same P2WPKH address as `00 14 <hash>`, though by consensus it is no witness program and anyone can spend it.
     Such an output shows its script and counts toward wallet spend. The approval warns if a wallet inscription or a listing payment lands there.
@@ -2372,7 +2377,9 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
     The approval warns when the payment goes to someone else, pays less than the coin holds, or has no address. It shows the script for an addressless payment.
     btc-signer reads every input's coin for a Taproot signature, whatever its sighash, so a Taproot listing beside an input that doesn't carry its coin is refused.
   - **A whole signature** fixes the transaction.
-    Saffron reads each distinct funding transaction for the inputs it doesn't sign, checks its txid and uses the same decoded transaction for all its referenced outputs (`readPreviousOutputs` and `esplora.decodedTransaction`).
+    Saffron reads each distinct funding transaction for the inputs it doesn't sign once across all PSBTs in the request, checks its txid and uses the same decoded outputs for all its referenced outputs (`readPreviousOutputs`, pairing `esplora.transactionStatus` with `esplora.decodedTransaction`, overlapping `esplora.outputSpenders` for market roots, running cached confirmed status checks at `statsConcurrency` without re-downloading `/hex`, and enforcing each PSBT's own `suppliedParents`).
+    For marketplace listings (`reviewForMarket`), `marketAccount`, `siteSync` and `readPreviousOutputs` run in parallel after verifying site authorization, and `signReviewedMarket` passes the reviewed `addresses` into `commitDestinations` so a protected primary address at index 20 or above isn't rechecked twice.
+    When `localPayouts` scans wallets for matching receive addresses, it parses the paid output types first so standard `p2wpkh` payouts never load the miniscript WASM engine.
     It gets those coins’ inscriptions from ord. For an unpublished parent supplied as `nonWitnessUtxo`, signing checks the complete parent against its txid and warns that its inscriptions are unknown.
     The review shows the fee and its rate, every output and its owner, where each inscription lands (section 8), and what leaves the wallet.
     Outputs worth more than the verified inputs are refused. A fee rate above `maximumFeeRate` gets a warning for signing alone.
@@ -2541,6 +2548,7 @@ How the snapshot works:
   The service worker answers `app.state`, unlocks and wallet switches without the snapshot (`RemoteAppState`), so cached first paints and metadata refreshes never send the snapshot through runtime messaging (a subsequent `wallet.sync` still returns the synced snapshot).
   Once unlocked, a wallet page reads the active wallet's snapshot directly from `chrome.storage.session` (the approval window skips it and reads only metadata), then watches session storage for updates and removals (`storage.session.onChanged`, so the sealed snapshots written to local storage never reach it).
   A page asks for `app.state` as its first script runs (`startPage` in `ui/page-start.ts`), reading popup memory in parallel when the surface remembers drafts, so a service worker Chrome has stopped starts while the app's scripts load; when the page uses snapshots and `app.state` answers unlocked, that early loader starts reading the active wallet's snapshot from session storage while watching `storage.session.onChanged` for a lock, unlock or snapshot change until the app takes the answer (`takeAskedAppState` and `takeAskedPopupMemory` in `ui/stores/early-state.ts`); every later read asks again.
+  The approval window's first script (`entrypoints/approve/main.ts`) also starts `approval.view` (`askForApprovalView` in `ui/pages/approve/early-view.ts`, invalidated via `storage.session.onChanged` on lock or unlock so a stale session's view is never shown) and moves the window (`moveBesideToolbar`) before `./app` loads, so chain review overlaps with loading the approval UI and positioning lands before `useSettledWindow` starts its wait.
   Known, and accepted: a wallet switch made in another window isn't pushed to an open page, and is discovered when the page regains focus (`watchFocus`) or when an active-wallet operation is refused as `wallet-changed`.
   The page then shows the answer it has until focus or its first active-wallet operation, which Home makes as it opens (a sync): the service worker refuses it as `wallet-changed`, and the page reads the state again; a lock is heard directly through `storage.session.onChanged` (`watchLock` and `early-state.ts`).
   The Ledger page opens on a screen that makes none and shows nothing of a wallet, so it shows that screen until the user acts.

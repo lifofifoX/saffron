@@ -19,14 +19,17 @@ import { maximumSighashTypes, maximumToSignInputs } from '../src/background/prov
 import { chainFailure } from '../src/background/provider/site-failures'
 import { pausedSiteMessage } from '../src/background/provider/site-pauses'
 import { setOutpointLocked } from '../src/background/services/coin-control'
+import { localPayouts } from '../src/background/services/local-payouts'
+import * as miniscriptAddressService from '../src/background/services/miniscript-addresses'
 import { recordPendingSpends } from '../src/background/services/pending-spends'
 import * as psbtSigning from '../src/background/services/psbt-signing'
-import { reviewSitePsbts } from '../src/background/services/psbt-signing'
+import { readPreviousOutputs, reviewSitePsbts } from '../src/background/services/psbt-signing'
 import { checkActivityFirst, spentMeanwhileMessage } from '../src/background/services/send'
 import { lock, unlock } from '../src/background/services/session'
 import { siteWindow } from '../src/background/services/site-window'
 import { invalidateSync, recentSyncResult, syncActiveWallet } from '../src/background/services/sync'
 import { addPrivateKeyWallet, requireActiveWallet } from '../src/background/services/wallets'
+import { loadWalletState } from '../src/background/state/state-store'
 import { maximumSyncAgeMilliseconds } from '../src/shared/sync-age'
 import { esploraUrl, externalAddress, type FakeChain, fakeInscriptionId } from './fake-chain'
 import {
@@ -123,7 +126,7 @@ async function foreignTransactionHex(recipient = externalAddress): Promise<strin
   return (await fetch(`${esploraUrl}tx/${txid}/hex`)).text()
 }
 
-async function refusal(method: 'signPsbt' | 'pushPsbt', params: unknown) {
+async function refusal(method: 'signPsbt' | 'signPsbts' | 'pushPsbt', params: unknown) {
   const { view, answer } = await approved(method, params)
 
   return { view, failure: await failureOf(Promise.reject(answer)) }
@@ -788,7 +791,7 @@ describe('signing a whole transaction', () => {
 
     const answer = call('signPsbt', { psbt })
     const requestId = await waitingRequest(page.requests.length + 1)
-    const read = chain.hold(`tx/${foreignTxid}`)
+    const read = chain.hold(`tx/${foreignTxid}/hex`)
     const older = approvalView(requestId).catch(() => undefined)
 
     await read.held
@@ -1628,5 +1631,170 @@ describe('an output that only reads like the wallet’s address', () => {
 
     await rejectApproval(page.requests.at(-1) as string)
     await answer.catch(() => undefined)
+  })
+})
+
+describe('previous transaction and batch signing fast paths', () => {
+  it('checks tx status + hex without full tx JSON, reuses confirmed outputs until lock, and still checks mempool existence', async () => {
+    const confirmed = chain.fund(externalAddress, 15_000n)
+    const [confirmedTxid = ''] = confirmed.split(':')
+    const first = await readPreviousOutputs([confirmed], 'regtest')
+
+    expect(first.get(confirmed)?.value).toBe(15_000n)
+    expect(chain.requests).toContain(`${esploraUrl}tx/${confirmedTxid}/status`)
+    expect(chain.requests).toContain(`${esploraUrl}tx/${confirmedTxid}/hex`)
+    expect(chain.requests).not.toContain(`${esploraUrl}tx/${confirmedTxid}`)
+
+    // A second confirmed read rechecks /status without re-downloading /hex.
+    const beforeRepeat = chain.requests.length
+    const second = await readPreviousOutputs([confirmed], 'regtest')
+    const repeatRequests = chain.requests.slice(beforeRepeat)
+
+    expect(second.get(confirmed)?.value).toBe(15_000n)
+    expect(repeatRequests).toContain(`${esploraUrl}tx/${confirmedTxid}/status`)
+    expect(repeatRequests).not.toContain(`${esploraUrl}tx/${confirmedTxid}/hex`)
+
+    // Locking clears verified outputs so the next session downloads /hex again.
+    await lock()
+    await unlock(vaultPassword)
+    const beforeAfterUnlock = chain.requests.length
+    await readPreviousOutputs([confirmed], 'regtest')
+    expect(chain.requests.slice(beforeAfterUnlock)).toContain(
+      `${esploraUrl}tx/${confirmedTxid}/hex`,
+    )
+
+    // Unconfirmed transactions still fetch /hex on repeat reads because /status answers
+    // { confirmed: false } even after eviction.
+    const unconfirmed = chain.fund(externalAddress, 12_000n, { confirmed: false })
+    const [unconfirmedTxid = ''] = unconfirmed.split(':')
+
+    await readPreviousOutputs([unconfirmed], 'regtest')
+    const beforeMempoolRepeat = chain.requests.length
+    await readPreviousOutputs([unconfirmed], 'regtest')
+    expect(chain.requests.slice(beforeMempoolRepeat)).toContain(
+      `${esploraUrl}tx/${unconfirmedTxid}/hex`,
+    )
+
+    // Confirmed status with a 404 hex fails as a chain read error.
+    const missing = chain.fund(externalAddress, 9_000n)
+    const [missingTxid = ''] = missing.split(':')
+    const answerRequest = chain.fetch.getMockImplementation()
+    if (!answerRequest) throw new Error('The fake chain answers every request')
+    chain.fetch.mockImplementation(async (url, init) =>
+      String(url) === `${esploraUrl}tx/${missingTxid}/hex`
+        ? new Response('Not found', { status: 404 })
+        : answerRequest(url, init),
+    )
+    await expect(readPreviousOutputs([missing], 'regtest')).rejects.toThrow(
+      'returned no transaction hex',
+    )
+  })
+
+  it('deduplicates funding and other-input reads across PSBTs while enforcing per-PSBT supplied parents', async () => {
+    const firstOwn = await coin(chain.fund(await paymentAddress('receive', 0), 40_000n))
+    const secondOwn = await coin(chain.fund(await paymentAddress('receive', 1), 40_000n))
+    const foreign = chain.fund(externalAddress, 25_000n)
+    const [foreignTxid = '', foreignVout = '0'] = foreign.split(':')
+    const foreignInput = inputOf({
+      txid: foreignTxid,
+      vout: Number(foreignVout),
+      value: 25_000n,
+      scriptPubKey: hex.encode(parseAddress(externalAddress, network).scriptPubKey),
+    })
+
+    const firstPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(firstOwn))
+      transaction.addInput(foreignInput)
+      pay(transaction, externalAddress, 64_000n)
+    })
+    const secondPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(secondOwn))
+      transaction.addInput(foreignInput)
+      pay(transaction, externalAddress, 64_000n)
+    })
+
+    const before = chain.requests.length
+    const batch = await approved('signPsbts', { psbts: [firstPsbt, secondPsbt] })
+    const batchRequests = chain.requests.slice(before)
+
+    expect(batch.view.kind).toBe('sign-psbt')
+    expect(
+      batchRequests.filter((url) => url === `${esploraUrl}tx/${foreignTxid}/hex`),
+    ).toHaveLength(1)
+    expect(
+      batchRequests.filter((url) => url === `${esploraUrl}tx/${foreignTxid}/status`),
+    ).toHaveLength(1)
+
+    // An unpublished parent supplied only in PSBT 1 must still refuse PSBT 2.
+    const unpublishedParent = new Transaction()
+    unpublishedParent.addInput({ txid: '11'.repeat(32), index: 0 })
+    pay(unpublishedParent, externalAddress, 15_000n)
+    const parentBytes = unpublishedParent.unsignedTx
+    const parentTxid = unpublishedParent.id
+    const suppliedPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(firstOwn))
+      transaction.addInput({ txid: parentTxid, index: 0, nonWitnessUtxo: parentBytes })
+      pay(transaction, externalAddress, 54_000n)
+    })
+    const unsuppliedPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(secondOwn))
+      transaction.addInput({
+        txid: parentTxid,
+        index: 0,
+        witnessUtxo: {
+          script: parseAddress(externalAddress, network).scriptPubKey,
+          amount: 15_000n,
+        },
+      })
+      pay(transaction, externalAddress, 54_000n)
+    })
+
+    const refused = await refusal('signPsbts', { psbts: [suppliedPsbt, unsuppliedPsbt] })
+    expect(refused.view).toMatchObject({
+      kind: 'refused',
+      problem: expect.stringContaining("isn't on the network yet"),
+    })
+  })
+
+  it('skips loading miniscript addresses when checking p2wpkh payouts', async () => {
+    const state = await loadWalletState()
+    const [seed] = state.wallets
+    if (!seed) throw new Error('Expected a seed wallet')
+
+    const withMiniscript = {
+      ...state,
+      wallets: [
+        ...state.wallets,
+        {
+          id: 'vault',
+          name: 'Vault',
+          kind: 'miniscript' as const,
+          parentWalletId: seed.id,
+          network: 'regtest' as const,
+          descriptor: 'wsh(pk(key))',
+          localKeys: [0],
+          createdAt: 0,
+          createdAtHeight: 0,
+          backupOfferedAt: null,
+          backupExportedAt: null,
+        },
+      ],
+    }
+    const deriveSpy = vi.spyOn(miniscriptAddressService, 'miniscriptAddresses')
+    const payout = await paymentAddress('receive', 0)
+
+    try {
+      const matches = await localPayouts(
+        withMiniscript,
+        'regtest',
+        [{ address: payout }],
+        'market-payout',
+      )
+
+      expect(matches).toEqual([{ id: seed.id, name: seed.name, indexes: [0] }])
+      expect(deriveSpy).not.toHaveBeenCalled()
+    } finally {
+      deriveSpy.mockRestore()
+    }
   })
 })

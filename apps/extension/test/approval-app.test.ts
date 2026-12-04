@@ -4,6 +4,7 @@ import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { sessionKeys } from '../src/shared/storage-keys'
 import type { RemoteAppState } from '../src/shared/wallet-types'
 import { ApprovalApp } from '../src/ui/pages/approve/approval-app'
+import { askForApprovalView, cancelAskedApprovalView } from '../src/ui/pages/approve/early-view'
 import { appState } from '../src/ui/stores/app'
 import { remoteWalletState, screen, serve, settle, show, walletSnapshot } from './popup-render'
 
@@ -22,6 +23,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  cancelAskedApprovalView()
   await show(null)
 })
 
@@ -134,5 +136,145 @@ describe('a locked approval window', () => {
 
     expect(requests.some(({ operation }) => operation === 'approval.view')).toBe(true)
     expect(reads).not.toHaveBeenCalled()
+  })
+})
+
+describe('prefetched approval views', () => {
+  const connectView = {
+    kind: 'connect' as const,
+    origin: 'https://site.example',
+    network: 'regtest' as const,
+    walletId: 'first',
+    walletName: 'Main',
+    account: 'bcrt1qaccount',
+    askedAgain: false,
+    problem: null,
+  }
+
+  it('reuses a view asked for before mount without calling approval.view twice', async () => {
+    const state = remoteWalletState()
+    const { requests } = serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+      if (request.operation === 'approval.view') return { ok: true, result: connectView }
+
+      return 'hold'
+    })
+
+    askForApprovalView('request')
+    appState.value = { ...state, snapshot: null }
+    await show(h(ApprovalApp, { requestId: 'request', origin: 'https://site.example' }))
+    await settle()
+
+    expect(requests.filter(({ operation }) => operation === 'approval.view')).toHaveLength(1)
+    expect(screen().textContent).toContain('Address the site gets')
+  })
+
+  it('discards a prefetched view when Saffron opens locked and reloads after unlock', async () => {
+    let state = lockedState()
+    const { requests } = serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+      if (request.operation === 'approval.view') {
+        return state.vault.unlocked
+          ? { ok: true, result: connectView }
+          : { ok: false, error: 'Saffron is locked', code: 'locked' }
+      }
+
+      return 'hold'
+    })
+
+    askForApprovalView('request')
+    appState.value = { ...state, snapshot: null }
+    await show(h(ApprovalApp, { requestId: 'request', origin: 'https://site.example' }))
+    await settle()
+
+    expect(screen().textContent).toContain('Welcome back')
+    expect(requests.filter(({ operation }) => operation === 'approval.view')).toHaveLength(1)
+
+    state = remoteWalletState()
+    await fakeBrowser.storage.session.set({ [sessionKeys.dataKey]: 'key' })
+    await settle()
+
+    expect(requests.filter(({ operation }) => operation === 'approval.view')).toHaveLength(2)
+    expect(screen().textContent).toContain('Address the site gets')
+  })
+
+  it('drops an in-flight prefetched view when Saffron locks without issuing another approval.view', async () => {
+    let state = remoteWalletState()
+    await fakeBrowser.storage.session.set({ [sessionKeys.dataKey]: 'key' })
+    const { requests, held } = serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+
+      return 'hold'
+    })
+
+    askForApprovalView('request')
+    appState.value = { ...state, snapshot: null }
+    await show(h(ApprovalApp, { requestId: 'request', origin: 'https://site.example' }))
+    await settle()
+
+    expect(requests.filter(({ operation }) => operation === 'approval.view')).toHaveLength(1)
+
+    state = lockedState()
+    await fakeBrowser.storage.session.remove(sessionKeys.dataKey)
+    await settle()
+
+    held
+      .find(({ request }) => request.operation === 'approval.view')
+      ?.respond({
+        ok: true,
+        result: connectView,
+      })
+    await settle()
+
+    expect(requests.filter(({ operation }) => operation === 'approval.view')).toHaveLength(1)
+    expect(screen().textContent).toContain('Welcome back')
+  })
+
+  it('reloads a prefetched view if Saffron locked and unlocked before the approval UI mounted', async () => {
+    const state = remoteWalletState()
+    await fakeBrowser.storage.session.set({ [sessionKeys.dataKey]: 'key' })
+    const { requests } = serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+      if (request.operation === 'approval.view') return { ok: true, result: connectView }
+
+      return 'hold'
+    })
+
+    askForApprovalView('request')
+    await fakeBrowser.storage.session.remove(sessionKeys.dataKey)
+    await fakeBrowser.storage.session.set({ [sessionKeys.dataKey]: 'next-key' })
+
+    appState.value = { ...state, snapshot: null }
+    await show(h(ApprovalApp, { requestId: 'request', origin: 'https://site.example' }))
+    await settle()
+
+    expect(requests.filter(({ operation }) => operation === 'approval.view')).toHaveLength(2)
+    expect(screen().textContent).toContain('Address the site gets')
+  })
+
+  it('refreshes app state to locked if a prefetched view rejects with locked', async () => {
+    let state = remoteWalletState()
+    const { held } = serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+
+      return 'hold'
+    })
+
+    askForApprovalView('request')
+    appState.value = { ...state, snapshot: null }
+    await show(h(ApprovalApp, { requestId: 'request', origin: 'https://site.example' }))
+    await settle()
+
+    state = lockedState()
+    held
+      .find(({ request }) => request.operation === 'approval.view')
+      ?.respond({
+        ok: false,
+        error: 'Saffron is locked',
+        code: 'locked',
+      })
+    await settle()
+
+    expect(screen().textContent).toContain('Welcome back')
   })
 })

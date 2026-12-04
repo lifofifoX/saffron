@@ -17,6 +17,7 @@ import {
 import { UnlockScreen } from '../popup/unlock-screen'
 import { BroadcastApproval } from './broadcast-approval'
 import { ConnectApproval } from './connect-approval'
+import { cancelAskedApprovalView, takeAskedApprovalView } from './early-view'
 import { KeyApproval } from './key-approval'
 import { KeyProofApproval } from './key-proof-approval'
 import { LoadingApproval } from './loading-approval'
@@ -29,7 +30,6 @@ import { SetUpApproval } from './set-up-approval'
 import { SignInApproval } from './sign-in-approval'
 import { TransactionApproval } from './transaction-approval'
 import { WalletApproval } from './wallet-approval'
-import { moveBesideToolbar } from './window-position'
 
 const keepAliveMilliseconds = 20_000
 const stoppedMessage = 'Saffron stopped while this request waited. Close this window and try again.'
@@ -49,8 +49,6 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
 
   useEffect(() => {
     setLoadsSnapshots(false)
-    // Where the window sits is a convenience; one Chrome won't move stays where it opened.
-    moveBesideToolbar().catch(() => undefined)
     const stopLockWatch = watchLock()
     watchUserActivity()
     refreshAppState().catch((error) => {
@@ -68,6 +66,7 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
     return () => {
       clearInterval(timer)
       stopLockWatch()
+      cancelAskedApprovalView()
       setLoadsSnapshots(true)
     }
   }, [])
@@ -77,13 +76,41 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
     // a load still under way when Saffron locks is dropped.
     view.value = null
 
-    if (!unlocked) return
+    if (!unlocked) {
+      if (state !== null) cancelAskedApprovalView()
+      return
+    }
 
     let current = true
 
-    perform('approval.view', { requestId })
+    const load = async () => {
+      const prefetched = takeAskedApprovalView(requestId)
+
+      if (prefetched) {
+        try {
+          const result = await prefetched
+
+          if (result.kind === 'view') return result.view
+          if (result.kind === 'locked') {
+            await refreshAppState()
+            return null
+          }
+          if (!current) return null
+        } catch (error) {
+          if (error instanceof OperationError && error.code === 'locked') {
+            await refreshAppState()
+          }
+
+          throw error
+        }
+      }
+
+      return perform('approval.view', { requestId })
+    }
+
+    load()
       .then((loaded) => {
-        if (current) view.value = loaded
+        if (current && loaded) view.value = loaded
       })
       .catch((error) => {
         // A lock brings the unlock screen back by itself.
@@ -95,7 +122,7 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
     return () => {
       current = false
     }
-  }, [unlocked])
+  }, [unlocked, state === null])
 
   if (failure.value) {
     return (

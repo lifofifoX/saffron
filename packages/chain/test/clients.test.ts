@@ -411,6 +411,36 @@ describe('Esplora client', () => {
     expect(error).toBeInstanceOf(ChainRequestError)
     expect(error).not.toBeInstanceOf(TooManyUtxosError)
   })
+
+  it('reads a transaction confirmation status and rejects incomplete status answers', async () => {
+    const hash = 'bb'.repeat(32)
+    const statusUrl = `http://esplora/tx/${txid}/status`
+    const read = (body: string | object) =>
+      createEsploraClient(
+        'http://esplora',
+        fakeFetcher({ [statusUrl]: { body } }),
+      ).transactionStatus(txid)
+
+    expect(await read({ confirmed: true, block_height: 840_000, block_hash: hash })).toEqual({
+      confirmed: true,
+      blockHeight: 840_000,
+      blockHash: hash,
+    })
+    expect(await read({ confirmed: false })).toEqual({
+      confirmed: false,
+      blockHeight: null,
+      blockHash: null,
+    })
+
+    for (const bad of [
+      'null',
+      {},
+      { confirmed: true, block_hash: hash },
+      { confirmed: true, block_height: 840_000 },
+    ]) {
+      await expect(read(bad)).rejects.toBeInstanceOf(ChainError)
+    }
+  })
 })
 
 describe('ord client', () => {
@@ -450,6 +480,65 @@ describe('ord client', () => {
       { ...output, indexed: false },
     ])
       await expect(ask(status, row)).rejects.toThrow()
+  })
+
+  it('reads ord status and market outputs in parallel while keeping status errors first', async () => {
+    const outpoint = `${txid}:0`
+    let releaseStatus!: () => void
+    const statusGate = new Promise<void>((resolve) => {
+      releaseStatus = resolve
+    })
+    const seen: string[] = []
+    let outputsStarted!: () => void
+    const waitedForOutputs = new Promise<void>((resolve) => {
+      outputsStarted = resolve
+    })
+    const fetcher = async (url: string) => {
+      seen.push(url)
+
+      if (url === 'http://ord/status') {
+        await statusGate
+        return new Response(
+          JSON.stringify({ chain: 'regtest', inscription_index: true, rune_index: true }),
+        )
+      }
+
+      outputsStarted()
+      return new Response(
+        JSON.stringify([{ outpoint, indexed: true, spent: false, inscriptions: [], runes: {} }]),
+      )
+    }
+
+    const pending = createOrdClient('http://ord', fetcher).outputs([outpoint], 'regtest')
+    await waitedForOutputs
+    expect(seen).toEqual(['http://ord/status', 'http://ord/outputs'])
+    releaseStatus()
+    expect(await pending).toEqual([{ outpoint, indexed: true, inscriptions: [], hasRunes: false }])
+
+    // Status errors fail fast without waiting for a slow /outputs request.
+    let releaseOutputs!: () => void
+    const heldOutputs = new Promise<Response>((resolve) => {
+      releaseOutputs = () => resolve(new Response('[]'))
+    })
+    const fastFailFetcher = (url: string) => {
+      if (url === 'http://ord/status') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ chain: 'mainnet', inscription_index: false })),
+        )
+      }
+
+      return heldOutputs
+    }
+    try {
+      await expect(
+        createOrdClient('http://ord', fastFailFetcher).marketFundingOutpoints(
+          [outpoint],
+          'regtest',
+        ),
+      ).rejects.toThrow('inscription indexing')
+    } finally {
+      releaseOutputs()
+    }
   })
 
   it('parses the status fields Saffron relies on', async () => {

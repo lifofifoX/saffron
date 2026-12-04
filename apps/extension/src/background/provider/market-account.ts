@@ -63,8 +63,13 @@ export async function marketFundingPage(
   origin: string,
   { cursor, size }: { cursor: number; size: number },
 ) {
-  const account = await marketAccount(wallet, origin)
-  const sync = await siteSync(wallet.record, wallet.network, browsingSyncMilliseconds)
+  requireMarketSeed(wallet.record)
+  await readSiteAccount(wallet, origin)
+
+  const [account, sync] = await Promise.all([
+    marketAccount(wallet, origin),
+    siteSync(wallet.record, wallet.network, browsingSyncMilliseconds),
+  ])
   const candidates = (await spendableCoins(sync, minimumFeeRate, null))
     .filter(
       (coin) =>
@@ -125,9 +130,13 @@ export async function previewDestinations(
   purpose: 'payout' | 'change',
   count: number,
 ) {
-  const account = await marketAccount(wallet, origin)
+  requireMarketSeed(wallet.record)
+  await readSiteAccount(wallet, origin)
 
-  await siteSync(wallet.record, wallet.network, browsingSyncMilliseconds)
+  const [account] = await Promise.all([
+    marketAccount(wallet, origin),
+    siteSync(wallet.record, wallet.network, browsingSyncMilliseconds),
+  ])
 
   const state = await readSiteAccount(wallet, origin, account.ordinals.address)
   const candidates = marketReceiveWindow(state, account.addresses)
@@ -144,16 +153,24 @@ export async function commitDestinations(
   shown: string,
   destinations: readonly string[],
   outpoints: string[],
+  verifiedAddresses?: WalletAddresses,
 ) {
-  const { ordinals, addresses } = await marketAccount(wallet, origin)
+  let addresses = verifiedAddresses
 
-  requireShownAccount(shown, ordinals.address)
+  if (!addresses) {
+    const account = await marketAccount(wallet, origin)
+
+    requireShownAccount(shown, account.ordinals.address)
+    addresses = account.addresses
+  }
+
+  const resolvedAddresses = addresses
 
   await updateAddresses(wallet.record.id, wallet.network, (current, state) => {
     authorizedSiteAccount(wallet, state, origin)
-    requireShownAccount(shown, primaryOrdinalsAddress(addresses, current).address)
+    requireShownAccount(shown, primaryOrdinalsAddress(resolvedAddresses, current).address)
     requireUnlockedCoins(current, outpoints)
-    requireFreshMarketDestinations(destinations, marketReceiveWindow(current, addresses))
+    requireFreshMarketDestinations(destinations, marketReceiveWindow(current, resolvedAddresses))
 
     const first = firstAvailable(current)
 

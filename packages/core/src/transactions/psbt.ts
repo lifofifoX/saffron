@@ -154,35 +154,51 @@ export function needsPreviousTransaction(utxo: WalletUtxo): boolean {
   return spend.kind === 'key' ? spend.scriptType !== 'p2tr' : spend.outputType === 'p2wsh'
 }
 
+export type VerifiedPreviousOutput = { amount: bigint; scriptPubKey: string }
+
+export function outputsOfTransaction(transaction: Transaction): VerifiedPreviousOutput[] {
+  return Array.from({ length: transaction.outputsLength }, (_, index) => {
+    const output = transaction.getOutput(index)
+
+    return {
+      amount: output.amount ?? 0n,
+      scriptPubKey: hex.encode(output.script ?? new Uint8Array()),
+    }
+  })
+}
+
 // The amount check once for each funding transaction rather than once for each input, for a PSBT
 // that stays with Saffron's own signing and so needn't carry a copy in each input. Each must hash
 // to its txid and pay each of its coins the script and amount the coin claims.
 export function checkPreviousTransactions(
   inputs: readonly WalletUtxo[],
   previousTransactions: ReadonlyMap<string, string>,
-): void {
-  const read = new Map<string, Transaction>()
+  verifiedOutputs?: ReadonlyMap<string, readonly VerifiedPreviousOutput[]>,
+): Map<string, readonly VerifiedPreviousOutput[]> {
+  const verified = new Map<string, readonly VerifiedPreviousOutput[]>()
 
   for (const [inputIndex, utxo] of inputs.entries()) {
     if (!needsPreviousTransaction(utxo)) continue
 
-    const transaction =
-      read.get(utxo.txid) ?? readPreviousTransaction(inputIndex, utxo, previousTransactions)
-    const output =
-      utxo.vout < transaction.outputsLength ? transaction.getOutput(utxo.vout) : undefined
+    let outputs = verified.get(utxo.txid) ?? verifiedOutputs?.get(utxo.txid)
 
-    read.set(utxo.txid, transaction)
+    if (!outputs) {
+      outputs = outputsOfTransaction(
+        readPreviousTransaction(inputIndex, utxo, previousTransactions),
+      )
+      verified.set(utxo.txid, outputs)
+    }
 
-    if (
-      output?.amount !== utxo.value ||
-      !output.script ||
-      hex.encode(output.script) !== utxo.scriptPubKey
-    ) {
+    const output = outputs[utxo.vout]
+
+    if (output?.amount !== utxo.value || output.scriptPubKey !== utxo.scriptPubKey) {
       throw new Error(
         `Input ${inputIndex} (${outpointOf(utxo)}) isn't what its previous transaction pays`,
       )
     }
   }
+
+  return verified
 }
 
 function readPreviousTransaction(

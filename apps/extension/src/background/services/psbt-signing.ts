@@ -1,15 +1,21 @@
 import {
   ChainRequestError,
+  type EsploraClient,
+  type EsploraTransactionStatus,
   mapWithConcurrency,
   readCoinAssets,
   requestConcurrency,
+  statsConcurrency,
 } from '@saffron/chain'
 import {
   type ChainCoin,
   committedSiteOutputs,
   type InputSignature,
+  needsPreviousTransaction,
+  needsPreviousTransactionToBuild,
   networks,
   outpointOf,
+  outputsOfTransaction,
   type PreviousOutput,
   readSitePsbt,
   reviewSitePsbt,
@@ -19,6 +25,7 @@ import {
   signSitePsbt,
   signSitePsbtWithSignatures,
   type ToSignInput,
+  type VerifiedPreviousOutput,
   type WalletUtxo,
 } from '@saffron/core'
 import { hex } from '@scure/base'
@@ -35,9 +42,10 @@ import { ledgerPsbtSignatures } from './ledger-signing'
 import { reserveLocalPayouts } from './local-payouts'
 import { pendingOutpoints, spentElsewhere } from './pending-spends'
 import {
-  checkCoinPreviousTransactions,
-  withDevicePreviousTransactions,
-  withLegacyPreviousTransactions,
+  cachedTransactionOutputs,
+  prepareSiteCoinPreviousTransactions,
+  rememberTransactionOutputs,
+  verifiedOutputsGeneration,
 } from './previous-transactions'
 import { spentMeanwhileMessage } from './send'
 import { watchForLock } from './session'
@@ -76,10 +84,11 @@ export async function reviewSitePsbts(
   maximumAgeMilliseconds = maximumSyncAgeMilliseconds,
 ): Promise<ReviewedPsbt[]> {
   const sync = await siteSync(record, network, maximumAgeMilliseconds)
-
-  const state = await loadWalletState()
+  const [state, pending] = await Promise.all([
+    loadWalletState(),
+    pendingOutpoints({ walletId: record.id, network }),
+  ])
   const accountState = accountStateFor(state, record.id, network)
-  const pending = await pendingOutpoints({ walletId: record.id, network })
   const coins = sync.utxos.filter((coin) => !pending.has(outpointOf(coin)))
   const ownAddress = ownAddressesForAccount(sync.addresses, accountState)
   const context = {
@@ -87,16 +96,9 @@ export async function reviewSitePsbts(
     tipHeight: sync.tipHeight,
     tipMedianTime: sync.tipMedianTime,
   }
-  const reviewed: Omit<ReviewedPsbt, 'named'>[] = []
-  const spenders = new Map<string, number[]>()
-  let otherWallets: OtherWallets | null = null
 
-  for (const [position, request] of requests.entries()) {
-    const site = await withFundingTransactions(
-      readSitePsbt({ psbt: request.psbt, toSign: request.toSign, coins }),
-      network,
-      record.kind === 'ledger' ? withDevicePreviousTransactions : withLegacyPreviousTransactions,
-    )
+  const parsed = requests.map((request) => {
+    const site = readSitePsbt({ psbt: request.psbt, toSign: request.toSign, coins })
     const needsInputCoins = site.signsTaproot || record.kind === 'ledger'
     const readOutpoints = site.otherInputs
       .filter(
@@ -104,12 +106,84 @@ export async function reviewSitePsbts(
           site.requiresPreviousOutputs || (needsInputCoins && !hasPreviousOutput),
       )
       .map(({ outpoint }) => outpoint)
-    const previousOutputs = await readPreviousOutputs(readOutpoints, network, {
-      suppliedParents: site.suppliedParents,
-    })
-    const committedInputs = site.signing.map(({ coin }) => outpointOf(coin))
-    if (site.requiresPreviousOutputs) {
-      for (const { outpoint } of site.otherInputs) committedInputs.push(outpoint)
+
+    if (outpointsByTransaction(readOutpoints).size > maximumOtherTransactions) {
+      throw new Error(
+        `This PSBT spends coins Saffron doesn't sign from more than ${maximumOtherTransactions} transactions.`,
+      )
+    }
+
+    return { request, site, readOutpoints }
+  })
+
+  const allSigningCoins = parsed.flatMap(({ site }) => site.signing.map(({ coin }) => coin))
+  const allReadOutpoints = [...new Set(parsed.flatMap(({ readOutpoints }) => readOutpoints))]
+  const suppliedParents = new Map<
+    string,
+    SitePsbt['suppliedParents'] extends ReadonlyMap<string, infer Value> ? Value : never
+  >()
+
+  for (const { site } of parsed) {
+    for (const [txid, outputs] of site.suppliedParents) {
+      if (!suppliedParents.has(txid)) suppliedParents.set(txid, outputs)
+    }
+  }
+
+  const needsOtherWallets = parsed.some(
+    ({ site }) => site.requiresPreviousOutputs && site.otherInputs.length > 0,
+  )
+  const [coinFundingHexes, allPreviousOutputs, otherWallets, { ord }] = await Promise.all([
+    prepareSiteCoinPreviousTransactions(allSigningCoins, network, record.kind === 'ledger').catch(
+      rethrowAsChainRead,
+    ),
+    readPreviousOutputs(allReadOutpoints, network, {
+      suppliedParents,
+      skipTransactionLimit: true,
+    }),
+    needsOtherWallets ? otherWalletsOf(state, record, network) : null,
+    chainClients(network),
+  ])
+
+  const attach =
+    record.kind === 'ledger' ? needsPreviousTransaction : needsPreviousTransactionToBuild
+  const reviewed: Omit<ReviewedPsbt, 'named'>[] = []
+  const spenders = new Map<string, number[]>()
+
+  for (const [position, { request, site, readOutpoints }] of parsed.entries()) {
+    const siteWithFunding: SitePsbt = {
+      ...site,
+      signing: site.signing.map((entry) => {
+        const previousTransactionHex =
+          attach(entry.coin) && !entry.coin.previousTransactionHex
+            ? coinFundingHexes.get(entry.coin.txid)
+            : undefined
+
+        return previousTransactionHex
+          ? { ...entry, coin: { ...entry.coin, previousTransactionHex } }
+          : entry
+      }),
+    }
+    const previousOutputs = new Map<string, PreviousOutput>()
+
+    for (const outpoint of readOutpoints) {
+      const output = allPreviousOutputs.get(outpoint)
+
+      if (!output) continue
+
+      const [txid = ''] = outpoint.split(':')
+
+      if (output.unpublished && !site.suppliedParents.has(txid)) {
+        throw new Error(
+          `This PSBT spends a coin of ${txid}, which isn't on the network yet, so Saffron can't check it.`,
+        )
+      }
+
+      previousOutputs.set(outpoint, output)
+    }
+
+    const committedInputs = siteWithFunding.signing.map(({ coin }) => outpointOf(coin))
+    if (siteWithFunding.requiresPreviousOutputs) {
+      for (const { outpoint } of siteWithFunding.otherInputs) committedInputs.push(outpoint)
     }
     for (const outpoint of committedInputs) {
       const numbers = spenders.get(outpoint)
@@ -117,21 +191,12 @@ export async function reviewSitePsbts(
       else spenders.set(outpoint, [position + 1])
     }
 
-    if (site.requiresPreviousOutputs && site.otherInputs.length > 0) {
-      otherWallets ??= await otherWalletsOf(state, record, network)
-    }
-
-    await checkCoinPreviousTransactions(
-      site.signing.map(({ coin }) => coin),
-      network,
-    ).catch(rethrowAsChainRead)
-
     reviewed.push({
       request,
-      site,
+      site: siteWithFunding,
       committedInputs,
       sharesInput: false,
-      review: reviewSitePsbt(site, {
+      review: reviewSitePsbt(siteWithFunding, {
         previousOutputs,
         context,
         network: networks[network],
@@ -155,7 +220,6 @@ export async function reviewSitePsbts(
   }
 
   // Optional inputs and the destinations traced from them use the names in the snapshot.
-  const { ord } = await chainClients(network)
   const named = await readInscriptionNamer(
     reviewed.flatMap(({ review, previousOutputs }) => {
       const verified = review.inputs.filter(
@@ -278,28 +342,6 @@ function signedWithLedger(
   )
 }
 
-// A Legacy coin goes into a PSBT only with its funding transaction, which the sync doesn't keep.
-// A Legacy coin can't be written without its funding transaction; a Ledger checks SegWit v0
-// amounts with theirs.
-async function withFundingTransactions(
-  site: SitePsbt,
-  network: WalletNetwork,
-  attach: typeof withLegacyPreviousTransactions,
-): Promise<SitePsbt> {
-  const coins = await attach(
-    site.signing.map(({ coin }) => coin),
-    network,
-  ).catch(rethrowAsChainRead)
-
-  return {
-    ...site,
-    signing: site.signing.map((entry, position) => ({
-      ...entry,
-      coin: coins[position] as WalletUtxo,
-    })),
-  }
-}
-
 function outpointsByTransaction(outpoints: readonly string[]) {
   const byTransaction = new Map<string, { outpoint: string; vout: number; position: number }[]>()
 
@@ -341,6 +383,73 @@ export async function readPreviousValues(
   return values
 }
 
+type SuppliedParentOutputs =
+  SitePsbt['suppliedParents'] extends ReadonlyMap<string, infer Value> ? Value : never
+
+async function readTransactionOutputs(
+  esplora: EsploraClient,
+  txid: string,
+  cached: readonly VerifiedPreviousOutput[] | undefined,
+  supplied: SuppliedParentOutputs | undefined,
+  startedGeneration: number,
+): Promise<{
+  outputs: readonly VerifiedPreviousOutput[]
+  blockHeight: number | null
+  unpublished: boolean
+}> {
+  const readDecoded = () =>
+    esplora.decodedTransaction(txid).catch((error: unknown) => {
+      if (error instanceof ChainRequestError && error.status === 404) return null
+      return rethrowAsChainRead(error)
+    })
+
+  let status: EsploraTransactionStatus
+  let decoded: Awaited<ReturnType<typeof readDecoded>> = null
+
+  if (cached) {
+    status = await esplora.transactionStatus(txid).catch(rethrowAsChainRead)
+
+    if (status.confirmed) {
+      return { outputs: cached, blockHeight: status.blockHeight, unpublished: false }
+    }
+
+    // tx/<txid>/status returns confirmed: false even for unknown txids, so unconfirmed reads still
+    // confirm existence through tx/<txid>/hex.
+    decoded = await readDecoded()
+  } else {
+    ;[status, decoded] = await Promise.all([
+      esplora.transactionStatus(txid).catch(rethrowAsChainRead),
+      readDecoded(),
+    ])
+  }
+
+  if (!decoded) {
+    if (status.confirmed) {
+      rethrowAsChainRead(new Error(`Esplora confirmed ${txid} but returned no transaction hex`))
+    }
+    if (supplied) {
+      return {
+        outputs: supplied.map(({ amount, script }) => ({
+          amount,
+          scriptPubKey: hex.encode(script),
+        })),
+        blockHeight: null,
+        unpublished: true,
+      }
+    }
+
+    throw new Error(
+      `This PSBT spends a coin of ${txid}, which isn't on the network yet, so Saffron can't check it.`,
+    )
+  }
+
+  const outputs = outputsOfTransaction(decoded)
+
+  rememberTransactionOutputs(txid, outputs, startedGeneration)
+
+  return { outputs, blockHeight: status.blockHeight, unpublished: false }
+}
+
 // The coin of every input Saffron doesn't sign, the wallet's own included, from its funding
 // transaction, which must hash to its txid.
 export async function readPreviousOutputs(
@@ -349,74 +458,83 @@ export async function readPreviousOutputs(
   {
     marketRoots,
     suppliedParents,
+    skipTransactionLimit,
   }: {
     marketRoots?: boolean
     suppliedParents?: SitePsbt['suppliedParents']
+    skipTransactionLimit?: boolean
   } = {},
 ): Promise<Map<string, PreviousOutput>> {
   if (outpoints.length === 0) return new Map()
 
   const byTransaction = outpointsByTransaction(outpoints)
-  if (!marketRoots && byTransaction.size > maximumOtherTransactions) {
+  if (!marketRoots && !skipTransactionLimit && byTransaction.size > maximumOtherTransactions) {
     throw new Error(
       `This PSBT spends coins Saffron doesn't sign from more than ${maximumOtherTransactions} transactions.`,
     )
   }
 
+  const startedGeneration = verifiedOutputsGeneration()
   const { esplora, ord } = await chainClients(network)
-  const groups = await mapWithConcurrency(
-    [...byTransaction],
-    requestConcurrency,
-    async ([txid, inputs]) => {
-      const transaction = await esplora.transaction(txid).catch(rethrowAsChainRead)
-      const supplied = !transaction && !marketRoots ? suppliedParents?.get(txid) : undefined
+  type GroupedEntry = {
+    txid: string
+    inputs: { outpoint: string; vout: number; position: number }[]
+    cached: readonly VerifiedPreviousOutput[] | undefined
+  }
+  const cachedEntries: GroupedEntry[] = []
+  const uncachedEntries: GroupedEntry[] = []
 
-      if (!transaction && !supplied) {
-        throw new Error(
-          `This PSBT spends a coin of ${txid}, which isn't on the network yet, so Saffron can't check it.`,
-        )
-      }
+  for (const [txid, inputs] of byTransaction) {
+    const cached = cachedTransactionOutputs(txid)
 
-      return { txid, inputs, blockHeight: transaction?.blockHeight ?? null, supplied }
-    },
-  )
+    if (cached) cachedEntries.push({ txid, inputs, cached })
+    else uncachedEntries.push({ txid, inputs, cached: undefined })
+  }
 
-  if (marketRoots) {
-    const spenders = await esplora.outputSpenders(outpoints).catch(rethrowAsChainRead)
+  const readGroup = async ({ txid, inputs, cached }: GroupedEntry) => ({
+    txid,
+    inputs,
+    ...(await readTransactionOutputs(
+      esplora,
+      txid,
+      cached,
+      marketRoots ? undefined : suppliedParents?.get(txid),
+      startedGeneration,
+    )),
+  })
+  // Cached entries only ask tx/<txid>/status while confirmed, a small answer like address stats,
+  // so more of them can run side by side than full transaction hex reads.
+  const [cachedGroups, uncachedGroups, spenders] = await Promise.all([
+    mapWithConcurrency(cachedEntries, statsConcurrency, readGroup),
+    mapWithConcurrency(uncachedEntries, requestConcurrency, readGroup),
+    marketRoots ? esplora.outputSpenders(outpoints).catch(rethrowAsChainRead) : null,
+  ])
+  const groups = [...cachedGroups, ...uncachedGroups]
 
-    if (outpoints.some((outpoint) => spenders.get(outpoint) !== null)) {
-      throw new Error('A market package root is already spent.')
-    }
+  if (spenders && outpoints.some((outpoint) => spenders.get(outpoint) !== null)) {
+    throw new Error('A market package root is already spent.')
   }
 
   const coins: (ChainCoin & { outpoint: string; scriptPubKey: string; unpublished: boolean })[] = []
-  await mapWithConcurrency(
-    groups,
-    requestConcurrency,
-    async ({ txid, inputs, blockHeight, supplied }) => {
-      const transaction = supplied
-        ? null
-        : await esplora.decodedTransaction(txid).catch(rethrowAsChainRead)
 
-      for (const { outpoint, vout, position } of inputs) {
-        const output =
-          transaction && vout < transaction.outputsLength
-            ? transaction.getOutput(vout)
-            : supplied?.[vout]
-        if (!output) throw new Error(`${outpoint} doesn't exist`)
+  for (const { txid, inputs, outputs, blockHeight, unpublished } of groups) {
+    for (const { outpoint, vout, position } of inputs) {
+      const output = outputs[vout]
 
-        coins[position] = {
-          txid,
-          vout,
-          outpoint,
-          value: output.amount ?? 0n,
-          scriptPubKey: hex.encode(output.script ?? new Uint8Array()),
-          blockHeight,
-          unpublished: supplied !== undefined,
-        }
+      if (!output) throw new Error(`${outpoint} doesn't exist`)
+
+      coins[position] = {
+        txid,
+        vout,
+        outpoint,
+        value: output.amount,
+        scriptPubKey: output.scriptPubKey,
+        blockHeight,
+        unpublished,
       }
-    },
-  )
+    }
+  }
+
   const assets = await readCoinAssets(ord, coins, marketRoots ? network : undefined).catch(
     rethrowAsChainRead,
   )

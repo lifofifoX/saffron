@@ -72,6 +72,7 @@ export {
   type EsploraClient,
   type EsploraStats,
   type EsploraTransaction,
+  type EsploraTransactionStatus,
   type EsploraUtxo,
   historyLength,
   historyPageSize,

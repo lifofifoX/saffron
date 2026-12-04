@@ -165,7 +165,13 @@ describe('miniscript spends', () => {
     const second = { ...first, vout: 0, value: 1_000n }
     const funding = new Map([[first.txid, first.previousTransactionHex ?? '']])
 
-    expect(() => checkPreviousTransactions([first, second], funding)).not.toThrow()
+    const verified = checkPreviousTransactions([first, second], funding)
+
+    expect(verified.get(first.txid)).toHaveLength(2)
+    expect(checkPreviousTransactions([first, second], new Map(), verified).size).toBe(0)
+    expect(() =>
+      checkPreviousTransactions([{ ...first, value: 60_000n }], new Map(), verified),
+    ).toThrow("isn't what its previous transaction pays")
     expect(() => checkPreviousTransactions([{ ...first, value: 60_000n }], funding)).toThrow(
       "isn't what its previous transaction pays",
     )

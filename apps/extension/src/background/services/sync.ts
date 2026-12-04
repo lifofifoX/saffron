@@ -229,8 +229,7 @@ async function syncWallet(
   syncGeneration: number,
   read: ProtectedWindowRead,
 ): Promise<SyncResult> {
-  const clients = await chainClients(network)
-  const state = await loadWalletState()
+  const [clients, state] = await Promise.all([chainClients(network), loadWalletState()])
   const { result, used } = await readWallet(record, network, state, clients).catch(
     (error: unknown) => {
       throw syncError(error, clients.endpoints)
@@ -290,8 +289,7 @@ export async function readWalletCoins(
   record: WalletRecord,
   network: WalletNetwork,
 ): Promise<WalletCoins> {
-  const clients = await chainClients(network)
-  const state = await loadWalletState()
+  const [clients, state] = await Promise.all([chainClients(network), loadWalletState()])
   const { addresses, used, tipHeight, tipMedianTime, utxos, accept } = await readCoins(
     record,
     network,
@@ -530,14 +528,15 @@ async function readWallet(
 ): Promise<{ result: SyncResult; used: UsedIndexes }> {
   const { endpoints, ord } = clients
   const accountState = accountStateFor(state, record.id, networkName)
-  const previous = await readStorage<WalletSnapshot>(
-    'session',
-    sessionKeys.snapshot(record.id, networkName),
-  )
-  const { addresses, used, histories, walletAddressList, tipHeight, tipMedianTime, utxos, accept } =
-    await readCoins(record, networkName, state, clients)
+  const [
+    previous,
+    { addresses, used, histories, walletAddressList, tipHeight, tipMedianTime, utxos, accept },
+  ] = await Promise.all([
+    readStorage<WalletSnapshot>('session', sessionKeys.snapshot(record.id, networkName)),
+    readCoins(record, networkName, state, clients),
+  ])
   const context: ProtectionContext = { lockedOutpoints: new Set(accountState.lockedOutpoints) }
-  const [openings, details, bumps] = await Promise.all([
+  const [openings, details, bumps, miniscriptPolicy] = await Promise.all([
     readOpenings(record, utxos, context, { tipHeight, tipMedianTime }),
     loadInscriptionDetails(
       utxos.flatMap((utxo) => utxo.inscriptions),
@@ -545,9 +544,9 @@ async function readWallet(
       ord,
     ),
     bumpCoins(record, utxos, context, { tipHeight, tipMedianTime }),
+    miniscriptPolicyOf(record),
   ])
   const ownAddresses = new Set(walletAddressList.map((walletAddress) => walletAddress.address))
-  const miniscriptPolicy = await miniscriptPolicyOf(record)
 
   await accept()
 
@@ -612,19 +611,20 @@ async function readCoins(
   state: WalletState,
   { network, endpoints, esplora, ord }: ChainClients,
 ): Promise<CoinRead> {
-  const cache = await historyCache(
-    `${accountStateKey(record.id, networkName)} ${endpoints.esploraUrl}`,
-  )
   const accountState = accountStateFor(state, record.id, networkName)
-  const addresses = await walletAddresses(record, network)
+  const [cache, addresses] = await Promise.all([
+    historyCache(`${accountStateKey(record.id, networkName)} ${endpoints.esploraUrl}`),
+    walletAddresses(record, network),
+  ])
   const storedUsed = storedUsedIndexes(accountState)
+  const knownAddresses = usedWalletAddresses(addresses, storedUsed)
   const readStartedAt = performance.now()
-  const [scan, earlyRead] = await Promise.all([
+  const [earlyRead, scan] = await Promise.all([
+    loadHistories(cache, knownAddresses, esplora),
     discoverUsedIndexes(addresses, accountState, esplora).then((found) => ({
       used: found,
       endedAt: performance.now(),
     })),
-    loadHistories(cache, usedWalletAddresses(addresses, storedUsed), esplora),
   ])
   const { used } = scan
   const walletAddressList = usedWalletAddresses(addresses, used)
