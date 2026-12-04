@@ -73,8 +73,7 @@ export type CosignedTransaction = {
   leaving: string // SATS, fee included
 }
 
-// A listing signature Saffron gave a site: anyone can take the coin by paying the output, until
-// the coin moves.
+// A coin included in a signed listing and the payout for that listing, including a whole lot.
 export type SignedListing = {
   outpoint: string
   address: string | null // that the payment goes to
@@ -100,7 +99,8 @@ export type AccountState = {
   // A sync has read this account's addresses at least once.
   scanned: boolean
   issuedReceiveIndex: number
-  reservedReceiveIndex: number // Highest Bitcoin receive index a local payout committed to.
+  reservedReceiveIndex: number // Older wallets recorded only the highest payout index.
+  reservedReceiveIndexes: number[] // Exact receive indexes committed to payouts, in order.
   confirmedReceiveIndex: number // Last confirmed receive address a seed restore can reach.
   confirmedOrdinalsIndex: number // The same for its protected addresses.
   reservedChangeIndex: number
@@ -146,6 +146,7 @@ export function emptyAccountState(): AccountState {
     scanned: false,
     issuedReceiveIndex: -1,
     reservedReceiveIndex: -1,
+    reservedReceiveIndexes: [],
     confirmedReceiveIndex: -1,
     confirmedOrdinalsIndex: -1,
     reservedChangeIndex: -1,

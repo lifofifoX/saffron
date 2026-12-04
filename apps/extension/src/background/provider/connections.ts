@@ -64,12 +64,9 @@ export function scriptWalletError(): ProviderError {
 // While Saffron is unlocked, a site that isn't connected, or is connected to a miniscript wallet,
 // hears so at once; while it is locked, the window unlocks it first, then checks.
 export async function requireKeyWalletUnlessLocked(origin: string): Promise<void> {
-  if (!(await isUnlocked())) return
-
-  const { record, sites } = await activeSite()
-
-  if (!sites.includes(origin)) throw notConnectedError()
-  if (record?.kind === 'miniscript') throw scriptWalletError()
+  await requireConnectionUnlessLocked(origin, (record) => {
+    if (record.kind === 'miniscript') throw scriptWalletError()
+  })
 }
 
 export async function isUnlocked(): Promise<boolean> {
@@ -91,10 +88,6 @@ export async function activeSite(): Promise<ActiveSite> {
   const sites = record ? accountStateFor(state, record.id, network).connectedSites : []
 
   return { record, network, sites }
-}
-
-export async function isConnected(origin: string): Promise<boolean> {
-  return (await activeSite()).sites.includes(origin)
 }
 
 // What a connected site's calls act on: the active wallet, on Saffron's network.
@@ -219,8 +212,16 @@ export function notConnectedError(): ProviderError {
 
 // While Saffron is unlocked, a site that isn't connected hears so at once; while it is locked,
 // the window unlocks it first, then checks.
-export async function requireConnectionUnlessLocked(origin: string): Promise<void> {
-  if ((await isUnlocked()) && !(await isConnected(origin))) throw notConnectedError()
+export async function requireConnectionUnlessLocked(
+  origin: string,
+  checkWallet?: (record: WalletRecord) => void,
+): Promise<void> {
+  if (!(await isUnlocked())) return
+
+  const { record, sites } = await activeSite()
+
+  if (!record || !sites.includes(origin)) throw notConnectedError()
+  checkWallet?.(record)
 }
 
 export const switchedMessage = `Saffron switched wallets while this window was open. ${askSiteAgain}`

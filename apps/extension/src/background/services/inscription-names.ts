@@ -1,6 +1,7 @@
 import type { OrdClient } from '@saffron/chain'
 import type { InscriptionName, WalletSnapshot } from '../../shared/wallet-types'
 import { loadInscriptionDetails } from './inscription-details'
+import { rethrowAsChainRead } from './site-sync'
 
 export type InscriptionNamer = (id: string) => InscriptionName
 
@@ -30,7 +31,7 @@ export async function readInscriptionNamer(
   ord: OrdClient,
 ): Promise<InscriptionNamer> {
   const asked = [...new Set(ids)]
-  const details = await loadInscriptionDetails(asked, snapshot, ord)
+  const details = await loadInscriptionDetails(asked, snapshot, ord).catch(rethrowAsChainRead)
 
   if (asked.some((id) => !details.has(id))) throw new UnnamedInscriptionsError()
 

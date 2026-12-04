@@ -878,7 +878,7 @@ describe('coins', () => {
     expect(addresses.ordinalsChain).toBe(false)
     expect(addresses.ordinals(0).address).toBe(receiveAddress(record.descriptor, 0))
     expect(() => addresses.ordinals(1)).toThrow('no ordinals address at index 1')
-    expect(used).toEqual({ receive: [0], change: [], ordinals: [] })
+    expect(used).toMatchObject({ receive: [0], change: [], ordinals: [] })
     expect(snapshot.utxos).toMatchObject([{ role: 'receive', protectionReasons: [] }])
   })
 })

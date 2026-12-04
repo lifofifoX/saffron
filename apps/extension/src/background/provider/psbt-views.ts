@@ -1,4 +1,4 @@
-import type { SpentInscriptions } from '@saffron/core'
+import { feeRateOf, type SpentInscriptions } from '@saffron/core'
 import type {
   ApprovalPsbt,
   ApprovalView,
@@ -9,6 +9,8 @@ import type { WalletNetwork } from '../../shared/wallet-types'
 import { psbtLedgerApproval } from '../services/ledger-signing'
 import { type ReviewedPsbt, reviewSitePsbts, type SitePsbtRequest } from '../services/psbt-signing'
 import { type BroadcastReview, reviewBroadcast } from '../services/site-broadcast'
+import { siteWindow } from '../services/site-window'
+import { staleError } from '../services/stale-review'
 import { walletLayout } from '../services/wallet-addresses'
 import type { WalletRecord } from '../state/wallet-state'
 import { siteProblemOf } from './site-problems'
@@ -21,10 +23,43 @@ export async function reviewedOrRefused(
   record: WalletRecord,
   network: WalletNetwork,
   requests: readonly SitePsbtRequest[],
+  forBroadcast: boolean,
+  maximumAgeMilliseconds?: number,
 ): Promise<ReviewedPsbt[]> {
-  return reviewSitePsbts(record, network, requests).catch((error: unknown) => {
-    throw siteProblemOf(error)
-  })
+  return reviewSitePsbts(record, network, requests, forBroadcast, maximumAgeMilliseconds).catch(
+    (error: unknown) => {
+      throw siteProblemOf(error)
+    },
+  )
+}
+
+// An input that ord had not indexed when the window opened may now have known inscriptions.
+export async function recheckIncompleteAssets(
+  record: WalletRecord,
+  reviewed: ReviewedPsbt[],
+  shown: PsbtView,
+): Promise<ReviewedPsbt[]> {
+  const pendingOwn = reviewed.some(
+    ({ site }) =>
+      site.signing.some(({ coin }) => !coin.indexed) ||
+      site.otherInputs.some(({ coin }) => coin?.indexed === false),
+  )
+  const pendingOther = reviewed.some(({ previousOutputs }) =>
+    [...previousOutputs.values()].some(({ inscriptions }) => inscriptions === null),
+  )
+  if (!pendingOwn && !pendingOther) return reviewed
+
+  const current = await reviewedOrRefused(
+    record,
+    shown.network,
+    reviewed.map(({ request }) => request),
+    shown.broadcasts,
+    pendingOwn ? 0 : undefined,
+  )
+  if (JSON.stringify(current.map(approvalPsbt)) !== JSON.stringify(shown.psbts)) {
+    throw staleError('The PSBT review changed while this window was open.', siteWindow)
+  }
+  return current
 }
 
 // So does a transaction Saffron can't review for broadcasting.
@@ -85,11 +120,14 @@ export function broadcastView(
     txid: review.txid,
     outputs: review.outputs.map((output) => ({ ...output, value: output.value.toString() })),
     spendsOwn: review.ownOutpoints.length > 0,
+    fee: review.paid ? { amount: review.paid.fee.toString(), rate: feeRateOf(review.paid) } : null,
+    inscriptionWarnings: review.inscriptionWarnings,
+    inscriptionTransfers: review.inscriptionTransfers,
     problem: null,
   }
 }
 
-function approvalPsbt({ review, earlierListings, named }: ReviewedPsbt): ApprovalPsbt {
+function approvalPsbt({ review, sharesInput, earlierListings, named }: ReviewedPsbt): ApprovalPsbt {
   const namedCoin = (spent: SpentInscriptions): SpentInscriptionNames => ({
     ...spent,
     inscriptions: spent.inscriptions.map(named),
@@ -98,6 +136,7 @@ function approvalPsbt({ review, earlierListings, named }: ReviewedPsbt): Approva
   return {
     txid: review.txid,
     commitment: review.commitment,
+    sharesInput,
     inputs: review.inputs.map((input) => ({ ...input, value: input.value?.toString() ?? null })),
     outputs: review.outputs.map((output) => ({
       ...output,
@@ -116,6 +155,7 @@ function approvalPsbt({ review, earlierListings, named }: ReviewedPsbt): Approva
     fee: review.fee?.toString() ?? null,
     feeRate: review.feeRate,
     leaving: review.leaving?.toString() ?? null,
+    atRiskInscriptions: review.atRiskInscriptions.map(namedCoin),
     leavingInscriptions: review.leavingInscriptions.map(namedCoin),
     possibleParents: review.possibleParents.map(namedCoin),
     unprotectedInscriptions: review.unprotectedInscriptions.map(namedCoin),

@@ -1,4 +1,6 @@
 import {
+  gapLimit,
+  maximumInscriptionsPerCoin,
   mayHaveGoneOutMessage,
   networks,
   outpointOf,
@@ -26,7 +28,6 @@ import { recordPendingSpends } from '../src/background/services/pending-spends'
 import * as psbtSigning from '../src/background/services/psbt-signing'
 import {
   reviewSitePsbts,
-  sameCoinMessage,
   signReviewedPsbts,
   takeSignedForSite,
 } from '../src/background/services/psbt-signing'
@@ -130,34 +131,12 @@ function lockDuringNextRead(): void {
   })
 }
 
-// The next read of the chain, or of a URL the test names, waits until the test lets it go on.
-function holdNextRead(matching: (url: string) => boolean = () => true) {
-  const answerRequest = chain.fetch.getMockImplementation()
-
-  if (!answerRequest) throw new Error('The fake chain answers every request')
-
-  const reached = Promise.withResolvers<void>()
-  const finished = Promise.withResolvers<void>()
-
-  chain.fetch.mockImplementation(async (url, init) => {
-    if (!matching(String(url))) return answerRequest(url, init)
-
-    chain.fetch.mockImplementation(answerRequest)
-    reached.resolve()
-    await finished.promise
-
-    return answerRequest(url, init)
-  })
-
-  return { reached: reached.promise, finish: () => finished.resolve() }
-}
-
 function completedTxid(psbt: unknown): string {
   return Transaction.fromRaw(Transaction.fromPSBT(hex.decode(psbt as string)).extract()).id
 }
 
-async function foreignTransactionHex(): Promise<string> {
-  const [txid = ''] = chain.fund(externalAddress, 5_000n).split(':')
+async function foreignTransactionHex(recipient = externalAddress): Promise<string> {
+  const [txid = ''] = chain.fund(recipient, 5_000n).split(':')
 
   return (await fetch(`${esploraUrl}tx/${txid}/hex`)).text()
 }
@@ -175,6 +154,141 @@ beforeEach(async () => {
 })
 
 afterEach(stopWatching)
+
+it('withholds signatures if ord identifies an inscription after the window opens', async () => {
+  const point = chain.fund(await paymentAddress('receive', 0), 10_000n, { confirmed: false })
+  chain.inscribe(point, fakeInscriptionId('indexed during approval'))
+  const pending = await coin(point)
+  const psbt = psbtHex((transaction) => {
+    transaction.addInput(inputOf(pending))
+    transaction.addOutput({ script: Script.encode(['RETURN']), amount: 10_000n })
+  })
+  const answer = failureOf(call('signPsbt', { psbt }))
+  const id = await waitingRequest(page.requests.length + 1)
+  expect(await approvalView(id)).toMatchObject({
+    kind: 'sign-psbt',
+    psbts: [{ ownNotices: expect.arrayContaining([expect.stringMatching(/pending/i)]) }],
+  })
+
+  chain.mine()
+  await expect(approve(id, { walletId: (await requireActiveWallet()).id })).rejects.toThrow(
+    /changed.*ask the site again/i,
+  )
+  await rejectApproval(id)
+  expect(await answer).toMatchObject({ code: providerErrorCodes.userRejected })
+  expect((await approved('signPsbt', { psbt })).view).toMatchObject({
+    psbts: [
+      { ownNotices: expect.arrayContaining([expect.stringMatching(/output with no address/)]) },
+    ],
+  })
+})
+
+it('warns before broadcasting when ord identifies an inscription after signing', async () => {
+  const payment = await paymentAddress('receive', 0)
+  const sentPoint = chain.fund(payment, 50_000n, { confirmed: false })
+  const sentId = fakeInscriptionId('identified at the recipient')
+  chain.inscribe(sentPoint, sentId)
+  const first = await coin(sentPoint)
+  const change = await paymentAddress('change', 0)
+  const ownPoint = chain.fund(await ordinalsAddress(), 5_000n, { confirmed: false })
+  const ownId = fakeInscriptionId('moved to change')
+  chain.inscribe(ownPoint, ownId)
+  const own = await coin(ownPoint)
+  const point = chain.fund(payment, 10_000n, { confirmed: false })
+  const lostIds = Array.from({ length: maximumInscriptionsPerCoin + 1 }, (_, i) =>
+    fakeInscriptionId(`indexed before push ${i}`),
+  )
+  for (const id of lostIds) chain.inscribe(point, id)
+  const pending = await coin(point)
+  const psbt = psbtHex((transaction) => {
+    transaction.addInput(inputOf(first))
+    transaction.addInput(inputOf(own))
+    transaction.addInput(inputOf(pending))
+    pay(transaction, externalAddress, first.value)
+    pay(transaction, change, own.value)
+  })
+  const signed = await approved('signPsbt', { psbt })
+  expect(signed.view).toMatchObject({
+    psbts: [{ ownNotices: expect.arrayContaining([expect.stringMatching(/pending/i)]) }],
+  })
+
+  await recentSyncResult(0)
+  chain.mine()
+  const pushed = await approved('pushPsbt', { psbt: signed.answer })
+  expect(pushed.view).toMatchObject({
+    kind: 'broadcast',
+    inscriptionWarnings: [],
+    inscriptionTransfers: [
+      {
+        input: 2,
+        address: null,
+        message: "Input 2's inscriptions would be lost to the fee",
+        inscriptions: lostIds
+          .slice(0, maximumInscriptionsPerCoin)
+          .map((id, i) => ({ id, number: i + 2 })),
+        inscriptionCount: lostIds.length,
+      },
+      {
+        input: 0,
+        address: externalAddress,
+        message: 'Your inscription on input 0 goes to someone else',
+        inscriptions: [{ id: sentId, number: 0 }],
+        inscriptionCount: 1,
+      },
+      {
+        input: 1,
+        address: change,
+        inscriptions: [{ id: ownId, number: 1 }],
+        inscriptionCount: 1,
+        message:
+          'Your inscription on input 1 goes to one of your payment addresses, where it can go out with a payment',
+      },
+    ],
+  })
+  expect(pushed.answer).toBe(completedTxid(signed.answer))
+})
+
+it('refreshes an inscription’s broadcast destination when a missing earlier parent appears', async () => {
+  const funding = chain.fund(externalAddress, 2_000n)
+  const parent = chain.payInMempool(funding, externalAddress)
+  chain.drop(parent)
+  const point = chain.fund(await ordinalsAddress(), 10_000n)
+  const id = fakeInscriptionId('unknown destination')
+  chain.inscribe(point, id)
+  const transaction = new Transaction()
+  transaction.addInput({ txid: parent, index: 0 })
+  transaction.addInput(inputOf(await coin(point)))
+  pay(transaction, externalAddress, 10_000n)
+
+  const params = { options: { rawtx: hex.encode(transaction.unsignedTx) } }
+  const answer = failureOf(call('pushTx', params))
+  const requestId = await waitingRequest(page.requests.length + 1)
+  expect(await approvalView(requestId)).toMatchObject({
+    kind: 'broadcast',
+    fee: null,
+    inscriptionTransfers: [
+      {
+        input: 1,
+        address: null,
+        message: expect.stringContaining("couldn't trace"),
+        inscriptions: [{ id, number: 0 }],
+        inscriptionCount: 1,
+      },
+    ],
+  })
+  chain.payInMempool(funding, externalAddress)
+  chain.mine()
+  await expect(approve(requestId, { walletId: (await requireActiveWallet()).id })).rejects.toThrow(
+    /changed.*ask the site again/i,
+  )
+  expect(chain.requests).not.toContain(`${esploraUrl}tx`)
+  await rejectApproval(requestId)
+  await answer
+  expect((await approved('pushTx', params)).view).toMatchObject({
+    fee: { amount: '1000' },
+    inscriptionTransfers: [{ input: 1, message: expect.stringContaining('lost to the fee') }],
+  })
+})
 
 describe('signing a listing', () => {
   it('shows the inscription and price, signs it alone and remembers it', async () => {
@@ -216,7 +330,7 @@ describe('signing a listing', () => {
 
     expect(signed.getInput(0).finalScriptWitness?.[0]?.at(-1)).toBe(listingSighash)
     const account = await activeAccountState()
-    expect(account.reservedReceiveIndex).toBe(0)
+    expect(account.reservedReceiveIndexes).toEqual([0])
     expect(account.listings).toEqual([
       expect.objectContaining({ outpoint, address: price, value: '50000' }),
     ])
@@ -227,6 +341,67 @@ describe('signing a listing', () => {
     expect(
       Transaction.fromPSBT(hex.decode(again.answer as string)).getInput(0).tapKeySig,
     ).toBeDefined()
+  })
+
+  it('rechecks a previously signed wallet inscription before approving an ANYONECANPAY payment', async () => {
+    const payment = await paymentAddress('receive', 0)
+    const point = chain.fund(await ordinalsAddress(), 10_000n, { confirmed: false })
+    const inscription = fakeInscriptionId('earlier listing')
+    chain.inscribe(point, inscription)
+    const listed = await coin(point)
+    const funding = await coin(chain.fund(payment, 50_000n))
+    const listing = psbtHex((transaction) => {
+      transaction.addInput(inputOf(listed, { sighashType: listingSighash }))
+      pay(transaction, payment, 45_000n)
+    })
+    const sale = await approved('signPsbt', { psbt: listing })
+    const signedListing = Transaction.fromPSBT(hex.decode(sale.answer as string))
+    expect(signedListing.getInput(0).finalScriptWitness?.[0]?.at(-1)).toBe(listingSighash)
+    const proposed = psbtHex((transaction) => {
+      transaction.addInput(inputOf(funding, { sighashType: SigHash.ALL_ANYONECANPAY }))
+      pay(transaction, payment, 5_000n)
+      transaction.addOutput(signedListing.getOutput(0))
+      pay(transaction, externalAddress, 10_000n)
+      transaction.addInput(signedListing.getInput(0))
+    })
+    const request = { psbt: proposed, options: { toSignInputs: [{ index: 0 }] } }
+    const pending = failureOf(call('signPsbt', request))
+    const id = await waitingRequest(page.requests.length + 1)
+    expect(await approvalView(id)).toMatchObject({
+      kind: 'sign-psbt',
+      psbts: [{ inputs: [{ signs: true }, { own: true, signs: false, inscriptions: null }] }],
+    })
+    chain.mine()
+    await expect(approve(id, { walletId: (await requireActiveWallet()).id })).rejects.toThrow(
+      /changed.*ask the site again/i,
+    )
+    await rejectApproval(id)
+    expect(await pending).toMatchObject({ code: providerErrorCodes.userRejected })
+
+    chain.fetch.mockClear()
+    const { view, answer } = await approved('signPsbt', request)
+    const named = [{ id: inscription, number: 0 }]
+    expect(view).toMatchObject({
+      kind: 'sign-psbt',
+      psbts: [
+        {
+          commitment: 'partial',
+          inputs: [{ signs: true }, { own: true, signs: false, inscriptions: [inscription] }],
+          outputs: [{}, {}, { address: externalAddress, inscriptions: named }],
+          leavingInscriptions: [
+            { input: 1, proposedOutput: 2, inscriptions: named, inscriptionCount: 1 },
+          ],
+        },
+      ],
+    })
+    const signed = Transaction.fromPSBT(hex.decode(answer as string))
+    expect(signed.getInput(0).finalScriptWitness?.[0]?.at(-1)).toBe(SigHash.ALL_ANYONECANPAY)
+    expect(signed.getInput(1).finalScriptWitness).toEqual(
+      signedListing.getInput(0).finalScriptWitness,
+    )
+    expect(chain.fetch.mock.calls.map(([url]) => String(url))).not.toContain(
+      `${esploraUrl}tx/${listed.txid}/hex`,
+    )
   })
 
   it('signs a listing of an inscription on a later protected address', async () => {
@@ -249,29 +424,42 @@ describe('signing a listing', () => {
     ).toBeDefined()
   })
 
-  it('keeps the read it has, since a listing goes out only once someone buys it', async () => {
+  it('keeps the coin read and recognizes the next payout after a listing reserves an address', async () => {
     const outpoint = chain.fund(await ordinalsAddress(), 10_000n)
 
     chain.inscribe(outpoint, fakeInscriptionId('listed'))
 
     const inscribed = await coin(outpoint)
-    const listing = psbtHex((transaction) => {
-      transaction.addInput(inputOf(inscribed, { sighashType: listingSighash }))
-      pay(transaction, externalAddress, 50_000n)
-    })
+    const listingFor = (payout: string) =>
+      psbtHex((transaction) => {
+        transaction.addInput(inputOf(inscribed, { sighashType: listingSighash }))
+        pay(transaction, payout, 50_000n)
+      })
 
-    await approved('signPsbt', { psbt: listing })
+    await approved('signPsbt', { psbt: listingFor(await paymentAddress('receive', gapLimit - 1)) })
 
     const reads = chain.fetch.mock.calls.length
 
     await recentSyncResult(maximumSyncAgeMilliseconds)
 
     expect(chain.fetch.mock.calls.length).toBe(reads)
+
+    const next = await paymentAddress('receive', gapLimit)
+    expect(await call('getMarketDestinations', { purpose: 'payout', count: 1 })).toEqual([next])
+    const { view } = await approved('signPsbt', { psbt: listingFor(next) })
+    expect(view).toMatchObject({
+      psbts: [{ listings: [{ payment: { address: next, own: 'receive' } }] }],
+    })
+    const broadcast = await approved('pushTx', {
+      options: { rawtx: await foreignTransactionHex(next) },
+    })
+    expect(broadcast.view).toMatchObject({
+      kind: 'broadcast',
+      outputs: [{ address: next, own: 'receive' }],
+    })
   })
 
-  // Each PSBT of a batch is reviewed alone, against the listings signed before it, so a second
-  // listing of a coin in the same batch would show no warning of the first.
-  it('refuses a batch that lists one coin twice', async () => {
+  it('identifies direct conflicts when a payment shares inputs with two separate pairs', async () => {
     const outpoint = chain.fund(await ordinalsAddress(), 10_000n)
 
     chain.inscribe(outpoint, fakeInscriptionId('listed'))
@@ -282,16 +470,42 @@ describe('signing a listing', () => {
         transaction.addInput(inputOf(inscribed, { sighashType: listingSighash }))
         pay(transaction, externalAddress, price)
       })
+    const funding = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
+    const payment = psbtHex((transaction) => {
+      transaction.addInput(inputOf(inscribed))
+      transaction.addInput(inputOf(funding))
+      pay(transaction, externalAddress, 50_000n)
+    })
+    const spendFunding = (amount: bigint) =>
+      psbtHex((transaction) => {
+        transaction.addInput(inputOf(funding))
+        pay(transaction, externalAddress, amount)
+      })
     const { view, answer } = await approved('signPsbts', {
-      psbts: [listingFor(50_000n), listingFor(600n)],
+      psbts: [
+        listingFor(50_000n),
+        listingFor(600n),
+        spendFunding(49_000n),
+        spendFunding(48_000n),
+        payment,
+      ],
+      options: [{}, {}, {}, {}, { toSignInputs: [{ index: 1 }] }],
     })
 
-    expect(view).toMatchObject({ kind: 'refused', problem: sameCoinMessage })
-    expect(await failureOf(Promise.reject(answer))).toEqual({
-      code: providerErrorCodes.invalidParams,
-      message: sameCoinMessage,
+    expect(view).toMatchObject({
+      kind: 'sign-psbt',
+      psbts: ['2, 5', '1, 5', '4, 5', '3, 5', '1, 2, 3, 4'].map((peers) => ({
+        sharesInput: true,
+        ownNotices: expect.arrayContaining([
+          expect.stringContaining(`Conflicts with PSBTs ${peers}.`),
+        ]),
+      })),
     })
-    expect((await activeAccountState()).listings).toEqual([])
+    expect(answer).toHaveLength(5)
+    expect((await activeAccountState()).listings.map(({ value }) => value)).toEqual([
+      '50000',
+      '600',
+    ])
   })
 
   // Approving checks that the wallet is still the active one before it signs, and reads the
@@ -330,6 +544,45 @@ describe('signing a listing', () => {
 })
 
 describe('signing a whole transaction', () => {
+  it('decodes a funding transaction once for two previous outputs', async () => {
+    const txid = chain.payIn(
+      [
+        { address: externalAddress, value: 2_000n },
+        { address: externalAddress, value: 3_000n },
+      ],
+      true,
+    )
+    // Start counting after the fake Esplora has computed its transaction metadata.
+    const raw = chain.hold(`/tx/${txid}/hex`)
+    const reading = psbtSigning.readPreviousOutputs([`${txid}:1`, `${txid}:0`], 'regtest')
+    await raw.held
+    const decode = vi.spyOn(Transaction, 'fromRaw')
+    raw.release()
+    try {
+      const coins = await reading
+      expect(coins.get(`${txid}:0`)?.value).toBe(2_000n)
+      expect(coins.get(`${txid}:1`)?.value).toBe(3_000n)
+      expect(decode).toHaveBeenCalledTimes(1)
+    } finally {
+      decode.mockRestore()
+    }
+    const missing = 'ff'.repeat(32)
+    chain.fetch.mockClear()
+    const values = await psbtSigning.readPreviousValues(
+      [`${txid}:1`, `${missing}:0`, `${txid}:2`, `${txid}:0`],
+      'regtest',
+    )
+    expect(values).toEqual(
+      new Map([
+        [`${txid}:1`, 3_000n],
+        [`${txid}:0`, 2_000n],
+      ]),
+    )
+    expect(chain.fetch.mock.calls.map(([url]) => String(url)).sort()).toEqual(
+      [`${esploraUrl}tx/${txid}/hex`, `${esploraUrl}tx/${missing}/hex`].sort(),
+    )
+  })
+
   it('reads the other inputs’ coins, shows where their inscriptions land, and signs its own', async () => {
     const payment = await paymentAddress('receive', 0)
     const bumps = [chain.fund(payment, 600n), chain.fund(payment, 600n)]
@@ -500,6 +753,26 @@ describe('signing a whole transaction', () => {
     await answer.catch(() => undefined)
   })
 
+  it('shows the final network fee before broadcasting a high-fee payment to this wallet', async () => {
+    const owner = await paymentAddress('receive', 0)
+    const funding = await coin(chain.fund(owner, 1_000_000n))
+    const psbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(funding))
+      pay(transaction, owner, 1_000n)
+    })
+    const signed = await approved('signPsbt', { psbt })
+    expect(signed.view).toMatchObject({
+      psbts: [{ ownNotices: expect.arrayContaining([expect.stringContaining('fee rate')]) }],
+    })
+    const final = Transaction.fromPSBT(hex.decode(signed.answer as string))
+    const pushed = await approved('pushPsbt', { psbt: signed.answer })
+    expect(pushed.view).toMatchObject({
+      kind: 'broadcast',
+      fee: { amount: '999000', rate: 999_000 / final.vsize },
+    })
+    expect(pushed.answer).toBe(final.id)
+  })
+
   it('broadcasts a transaction it completed without a window, and asks for any other', async () => {
     const funding = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
     const payout = await paymentAddress('receive', 1)
@@ -508,7 +781,7 @@ describe('signing a whole transaction', () => {
       pay(transaction, payout, 49_000n)
     })
     const { answer } = await approved('signPsbt', { psbt: spend })
-    expect((await activeAccountState()).reservedReceiveIndex).toBe(1)
+    expect((await activeAccountState()).reservedReceiveIndexes).toEqual([1])
     const windows = page.requests.length
 
     expect(await call('pushPsbt', { psbt: answer })).toMatch(/^[0-9a-f]{64}$/)
@@ -520,7 +793,7 @@ describe('signing a whole transaction', () => {
       options: { rawtx: await (await fetch(`${esploraUrl}tx/${txid}/hex`)).text() },
     })
 
-    expect(view).toMatchObject({ kind: 'broadcast', txid, spendsOwn: false })
+    expect(view).toMatchObject({ kind: 'broadcast', txid, spendsOwn: false, fee: null })
     expect(pushed).toBe(txid)
   })
 
@@ -558,13 +831,13 @@ describe('signing a whole transaction', () => {
     const pushed = failureOf(call('pushPsbt', { psbt: hex.encode(spend.toPSBT()) }))
     const requestId = await waitingRequest(page.requests.length + 1)
     expect(await approvalView(requestId)).toMatchObject({ kind: 'broadcast', spendsOwn: false })
-    expect((await activeAccountState()).reservedReceiveIndex).toBe(-1)
+    expect((await activeAccountState()).reservedReceiveIndexes).toEqual([])
     const walletId = (await requireActiveWallet()).id
     const message = `${mayHaveGoneOutMessage} ${checkActivityFirst}`
     await expect(approve(requestId, { walletId })).rejects.toThrow(message)
     await rejectApproval(requestId)
     expect(await pushed).toEqual({ code: providerErrorCodes.broadcastUnknown, message })
-    expect((await activeAccountState()).reservedReceiveIndex).toBe(1)
+    expect((await activeAccountState()).reservedReceiveIndexes).toEqual([1])
   })
 
   it('pushes each completed transaction without a window once, several at a time too', async () => {
@@ -585,10 +858,10 @@ describe('signing a whole transaction', () => {
     const signed = answer as string[]
     const windows = page.requests.length
     const broadcastUrl = `${esploraUrl}tx`
-    const firstBroadcast = holdNextRead((url) => url === broadcastUrl)
+    const firstBroadcast = chain.hold(broadcastUrl)
     const pushes = signed.map((psbt) => call('pushPsbt', { psbt }))
 
-    await firstBroadcast.reached
+    await firstBroadcast.held
     try {
       await vi.waitFor(() =>
         expect(chain.fetch.mock.calls.filter(([url]) => String(url) === broadcastUrl)).toHaveLength(
@@ -596,7 +869,7 @@ describe('signing a whole transaction', () => {
         ),
       )
     } finally {
-      firstBroadcast.finish()
+      firstBroadcast.release()
     }
 
     expect(await Promise.all(pushes)).toEqual(signed.map(completedTxid))
@@ -630,10 +903,10 @@ describe('signing a whole transaction', () => {
 
     const answer = call('signPsbt', { psbt })
     const requestId = await waitingRequest(page.requests.length + 1)
-    const read = holdNextRead((url) => url.endsWith(`tx/${foreignTxid}`))
+    const read = chain.hold(`tx/${foreignTxid}`)
     const older = approvalView(requestId).catch(() => undefined)
 
-    await read.reached
+    await read.held
     await setOutpointLocked(outpointOf(locked), false)
 
     const latest = approvalView(requestId)
@@ -644,7 +917,7 @@ describe('signing a whole transaction', () => {
     // Long enough for the latest load to finish first, were it not waiting for the older one.
     await Promise.race([latest, new Promise((resolve) => setTimeout(resolve, 500))])
 
-    read.finish()
+    read.release()
     await older
 
     expect(await older).toMatchObject({ kind: 'refused' })
@@ -668,7 +941,7 @@ describe('signing a whole transaction', () => {
     ])
   })
 
-  it('refuses a coin of the read that toSignInputs leaves out', async () => {
+  it('warns about an unsigned wallet input and signs only the requested coin', async () => {
     const payment = await paymentAddress('receive', 0)
     const [first, second] = await Promise.all(
       [chain.fund(payment, 50_000n), chain.fund(payment, 40_000n)].map(coin),
@@ -678,22 +951,33 @@ describe('signing a whole transaction', () => {
       transaction.addInput(inputOf(second as WalletUtxo))
       pay(transaction, externalAddress, 89_000n)
     })
-    const { view, failure } = await refusal('signPsbt', {
+    const { view, answer } = await approved('signPsbt', {
       psbt,
       options: { toSignInputs: [{ index: 0 }] },
     })
 
-    expect(view.kind).toBe('refused')
-    expect(failure).toEqual({
-      code: providerErrorCodes.invalidParams,
-      message: "Input 1 spends a coin of this wallet that Saffron isn't signing",
+    expect(view).toMatchObject({
+      kind: 'sign-psbt',
+      psbts: [
+        {
+          inputs: [
+            { own: true, signs: true },
+            { own: true, signs: false },
+          ],
+          ownNotices: expect.arrayContaining([expect.stringContaining('Input 1')]),
+          leaving: '90000',
+        },
+      ],
     })
+    const signed = Transaction.fromPSBT(hex.decode(answer as string))
+    expect(signed.getInput(0).finalScriptWitness).toBeDefined()
+    expect(signed.getInput(1).finalScriptWitness).toBeUndefined()
   })
 
   // A listing commits only to its coin and the output at its index. Once a mempool spend takes the
   // coin out of the read, a site could ask for a whole signature that has the wallet pay its own
   // listing's price while the coin goes to the site.
-  it('refuses a coin of the wallet a mempool spend took out of the read, with its listing', async () => {
+  it('recognizes a previously signed wallet input outside the current read and rechecks it on approval', async () => {
     const payment = await paymentAddress('receive', 0)
     const change = await paymentAddress('change', 0)
     const listedOutpoint = chain.fund(await ordinalsAddress(), 10_000n)
@@ -732,13 +1016,29 @@ describe('signing a whole transaction', () => {
       pay(transaction, externalAddress, 11_000n)
       if (finalScriptWitness) transaction.updateInput(1, { finalScriptWitness }, true)
     })
-    const { view, failure } = await refusal('signPsbt', { psbt: reuse })
-
-    expect(view.kind).toBe('refused')
-    expect(failure).toEqual({
-      code: providerErrorCodes.invalidParams,
-      message: "Input 1 spends a coin of this wallet that Saffron isn't signing",
+    const answer = call('signPsbt', { psbt: reuse })
+    const requestId = await waitingRequest(page.requests.length + 1)
+    expect(await approvalView(requestId)).toMatchObject({
+      kind: 'sign-psbt',
+      psbts: [
+        {
+          inputs: [
+            { own: true, signs: true },
+            { own: true, signs: false },
+            { own: false, signs: false },
+          ],
+          ownNotices: expect.arrayContaining([expect.stringContaining('Input 1')]),
+        },
+      ],
     })
+
+    const wallet = await requireActiveWallet()
+    await recordPendingSpends({ walletId: wallet.id, network: 'regtest' }, 'cancellation', [
+      listedOutpoint,
+    ])
+    await expect(approve(requestId, { walletId: wallet.id })).rejects.toThrow(spentMeanwhileMessage)
+    await rejectApproval(requestId)
+    await answer.catch(() => undefined)
   })
 
   it('reads afresh after signing, so the next send skips a coin the site broadcast elsewhere', async () => {
@@ -822,6 +1122,44 @@ describe('signing a whole transaction', () => {
       code: providerErrorCodes.invalidParams,
       message: `This PSBT spends a coin of ${unknown}, which isn't on the network yet, so Saffron can't check it.`,
     })
+  })
+
+  it('signs against a supplied unpublished parent and warns before broadcast', async () => {
+    const funding = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
+    const [parentTxid, parentVout] = chain.fund(externalAddress, 10_000n).split(':')
+    const parent = new Transaction()
+    parent.addInput({ txid: parentTxid as string, index: Number(parentVout) })
+    pay(parent, externalAddress, 7_000n)
+    pay(parent, externalAddress, 2_000n)
+    const psbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(funding))
+      transaction.addInput({ txid: parent.id, index: 0, nonWitnessUtxo: parent.unsignedTx })
+      transaction.addInput({ txid: parent.id, index: 1 })
+      pay(transaction, externalAddress, 58_000n)
+    })
+
+    const { view, answer } = await approved('signPsbt', { psbt, options: { autoFinalized: false } })
+    expect(view).toMatchObject({
+      kind: 'sign-psbt',
+      psbts: [
+        {
+          inputs: [
+            expect.anything(),
+            { value: '7000', inscriptions: null },
+            { value: '2000', inscriptions: null },
+          ],
+          fee: '1000',
+          ownNotices: [expect.stringMatching(/funding transaction.*network/)],
+        },
+      ],
+    })
+    const signed = Transaction.fromPSBT(hex.decode(answer as string))
+    expect(signed.getInput(0).partialSig).toHaveLength(1)
+    const wallet = await requireActiveWallet()
+    const request = { psbt: hex.decode(psbt), toSign: null, finalize: true }
+    await expect(reviewSitePsbts(wallet, 'regtest', [request], true)).rejects.toThrow(
+      /funding transaction.*network/,
+    )
   })
 
   it("refuses to broadcast a transaction spending a coin another of Saffron's sends spent", async () => {
@@ -973,6 +1311,40 @@ describe("a coin of another of Saffron's wallets", () => {
 })
 
 describe('refusing', () => {
+  it('refuses a broadcast when a wallet input amount disagrees with its funding transaction', async () => {
+    const protectedAddress = await ordinalsAddress()
+    const first = chain.fund(protectedAddress, 20_000n)
+    const carrier = chain.fund(protectedAddress, 10_000n)
+    chain.inscribe(carrier, fakeInscriptionId('lost to the fee'))
+    const transaction = new Transaction()
+    transaction.addInput(inputOf(await coin(first)))
+    transaction.addInput(inputOf(await coin(carrier)))
+    pay(transaction, protectedAddress, 20_000n)
+    const signed = await approved('signPsbt', { psbt: hex.encode(transaction.toPSBT()) })
+
+    // This claimed amount puts the carrier in the protected output. Its actual destination is the fee.
+    chain.misstateValue(first, 10_000n)
+    const { view, answer } = await approved('pushPsbt', { psbt: signed.answer })
+    expect(view.kind).toBe('refused')
+    expect(answer).toMatchObject(chainFailure)
+  })
+
+  it.each([200, 500])(
+    'refuses a broadcast when Esplora returns an invalid parent or an error (HTTP %i)',
+    async (status) => {
+      const rawtx = await foreignTransactionHex()
+      const answerRequest = chain.fetch.getMockImplementation()
+      if (!answerRequest) throw new Error('The fake chain answers every request')
+      chain.fetch.mockImplementation(async (url, init) =>
+        String(url).endsWith('/hex') ? new Response(rawtx, { status }) : answerRequest(url, init),
+      )
+
+      const { view, answer } = await approved('pushTx', { options: { rawtx } })
+      expect(view.kind).toBe('refused')
+      expect(await failureOf(Promise.reject(answer))).toEqual(chainFailure)
+    },
+  )
+
   // With no window, nothing shows the node's words, and they may be a proxy's that names itself.
   it("answers a push the node refuses in words Saffron doesn't know with Saffron's own", async () => {
     const funding = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
@@ -1053,10 +1425,10 @@ describe('refusing', () => {
       .pushTx(origin, { options: { rawtx } }, leaving.signal)
       .catch(() => undefined)
     const requestId = await waitingRequest(page.requests.length + 1)
-    const read = holdNextRead()
+    const read = chain.hold()
     const view = approvalView(requestId).catch(() => undefined)
 
-    await read.reached
+    await read.held
     leaving.abort()
     await asked
     expect(await failureOf(call('pushTx', { options: { rawtx } }))).toEqual({
@@ -1064,7 +1436,7 @@ describe('refusing', () => {
       message: "Saffron is still reading for this site's last request. Ask again in a moment.",
     })
 
-    read.finish()
+    read.release()
     await view
     expect((await approved('pushTx', { options: { rawtx } })).view.kind).toBe('broadcast')
   })
@@ -1342,11 +1714,12 @@ describe('refusing', () => {
     })
   })
 
-  it('answers -1002 for an inscription it would burn, and -1003 when it can’t read a coin', async () => {
+  it('shows inscription risks before signing and refuses an unreadable coin', async () => {
     const payment = await paymentAddress('receive', 0)
     const inscribedOutpoint = chain.fund(await ordinalsAddress(), 10_000n)
 
-    chain.inscribe(inscribedOutpoint, fakeInscriptionId('burned'))
+    const inscription = fakeInscriptionId('burned')
+    chain.inscribe(inscribedOutpoint, inscription)
 
     const [funding, inscribed] = await Promise.all(
       [chain.fund(payment, 50_000n), inscribedOutpoint].map(coin),
@@ -1356,10 +1729,25 @@ describe('refusing', () => {
       transaction.addInput(inputOf(inscribed as WalletUtxo))
       pay(transaction, externalAddress, 50_000n)
     })
-    const burned = await refusal('signPsbt', { psbt: burning })
-
-    expect(burned.view).toMatchObject({ kind: 'refused' })
-    expect(burned.failure).toMatchObject({ code: providerErrorCodes.assetAtRisk })
+    const burned = await approved('signPsbt', { psbt: burning })
+    expect(burned.view).toMatchObject({
+      kind: 'sign-psbt',
+      psbts: [
+        {
+          ownNotices: expect.arrayContaining([expect.stringContaining('lost to the fee')]),
+          atRiskInscriptions: [
+            { input: 1, inscriptions: [{ id: inscription, number: 0 }], inscriptionCount: 1 },
+          ],
+        },
+      ],
+    })
+    const wallet = await requireActiveWallet()
+    expect(
+      await takeSignedForSite(
+        { walletId: wallet.id, network: 'regtest' },
+        completedTxid(burned.answer),
+      ),
+    ).toBe(false)
 
     const unaddressed = psbtHex((transaction) => {
       transaction.addInput(inputOf(inscribed as WalletUtxo))
@@ -1368,9 +1756,16 @@ describe('refusing', () => {
       pay(transaction, payment, 49_000n)
     })
 
-    expect((await refusal('signPsbt', { psbt: unaddressed })).failure).toEqual({
-      code: providerErrorCodes.assetAtRisk,
-      message: "Input 0's inscription would land in an output with no address.",
+    expect((await approved('signPsbt', { psbt: unaddressed })).view).toMatchObject({
+      kind: 'sign-psbt',
+      psbts: [
+        {
+          ownNotices: expect.arrayContaining([expect.stringContaining('output with no address')]),
+          atRiskInscriptions: [
+            { input: 0, inscriptions: [{ id: inscription, number: 0 }], inscriptionCount: 1 },
+          ],
+        },
+      ],
     })
 
     const foreign = chain.fund(externalAddress, 10_000n)

@@ -58,53 +58,53 @@ export function traceSatFlow(
   inputs: { value: bigint }[],
   outputs: { value: bigint }[],
 ): SatRange[] {
-  const outputSpans = spansOf(outputs)
-  const totalOutput = outputSpans.at(-1)?.end ?? 0n
-  const ranges: SatRange[] = []
-  let inputStart = 0n
-
-  for (const [inputIndex, input] of inputs.entries()) {
-    const inputEnd = inputStart + input.value
-
-    for (const [outputIndex, span] of outputSpans.entries()) {
-      const start = maximum(inputStart, span.start)
-      const end = minimum(inputEnd, span.end)
-
-      if (start < end) {
-        ranges.push({ inputIndex, outputIndex, start: start - inputStart, length: end - start })
-      }
-    }
-
-    const feeStart = maximum(inputStart, totalOutput)
-
-    if (feeStart < inputEnd) {
-      ranges.push({
-        inputIndex,
-        outputIndex: null,
-        start: feeStart - inputStart,
-        length: inputEnd - feeStart,
-      })
-    }
-
-    inputStart = inputEnd
-  }
-
-  return ranges
+  return rangesByInput(inputs, outputs).flat()
 }
 
-// An output's address is null when its script has none; outputs Saffron builds always have one.
+function rangesByInput(inputs: { value: bigint }[], outputs: { value: bigint }[]): SatRange[][] {
+  let outputIndex = 0
+  let outputLeft = outputs[0]?.value ?? 0n
+
+  return inputs.map(({ value }, inputIndex) => {
+    const ranges: SatRange[] = []
+    let start = 0n
+
+    while (start < value && outputIndex < outputs.length) {
+      if (outputLeft <= 0n) {
+        outputIndex++
+        outputLeft = outputs[outputIndex]?.value ?? 0n
+        continue
+      }
+
+      const length = minimum(value - start, outputLeft)
+
+      ranges.push({ inputIndex, outputIndex, start, length })
+      start += length
+      outputLeft -= length
+    }
+
+    if (start < value) ranges.push({ inputIndex, outputIndex: null, start, length: value - start })
+    return ranges
+  })
+}
+
 export function findAssetRisks(
   inputs: SatFlowInput[],
   outputs: { value: bigint; address?: string | null }[],
 ): AssetRisk[] {
-  const ranges = traceSatFlow(inputs, outputs)
+  return reviewSatFlow(inputs, outputs).risks
+}
 
-  return inputs.flatMap<AssetRisk>((input, inputIndex) => {
+// An output's address is null when its script has none; outputs Saffron builds always have one.
+export function reviewSatFlow(
+  inputs: SatFlowInput[],
+  outputs: { value: bigint; address?: string | null }[],
+): { ranges: SatRange[][]; risks: AssetRisk[] } {
+  const ranges = rangesByInput(inputs, outputs)
+  const risks = inputs.flatMap<AssetRisk>((input, inputIndex) => {
     if (input.inscriptions.length === 0) return []
 
-    const destinations = ranges
-      .filter((range) => range.inputIndex === inputIndex)
-      .map((range) => range.outputIndex)
+    const destinations = (ranges[inputIndex] ?? []).map((range) => range.outputIndex)
     const outcome = riskOutcome(destinations, input.intendedOutputIndex, outputs)
 
     if (!outcome) return []
@@ -115,6 +115,7 @@ export function findAssetRisks(
       { inputIndex, outpoint: input.outpoint, inscriptions: input.inscriptions, outcome, severity },
     ]
   })
+  return { ranges, risks }
 }
 
 function riskOutcome(
@@ -131,7 +132,7 @@ function riskOutcome(
     return 'unintended-output'
   }
 
-  if (new Set(destinations).size > 1) return 'split-across-outputs'
+  if (destinations.length > 1) return 'split-across-outputs'
 
   if (
     destinations.some(
@@ -142,22 +143,6 @@ function riskOutcome(
   }
 
   return undefined
-}
-
-function spansOf(outputs: { value: bigint }[]): { start: bigint; end: bigint }[] {
-  let start = 0n
-
-  return outputs.map((output) => {
-    const span = { start, end: start + output.value }
-
-    start = span.end
-
-    return span
-  })
-}
-
-function maximum(first: bigint, second: bigint): bigint {
-  return first > second ? first : second
 }
 
 function minimum(first: bigint, second: bigint): bigint {

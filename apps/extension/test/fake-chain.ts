@@ -41,10 +41,13 @@ type Hold = { held: Promise<void>; release: () => void }
 type Gate = { path: string; markHeld: () => void; opened: Promise<void> }
 
 type OrdIndex = {
+  runeOutpoints: ReadonlySet<string>
   inscriptions: ReadonlyMap<string, string[]>
   inscriptionNumbers: ReadonlyMap<string, number>
   inscriptionParents: ReadonlyMap<string, string[]>
+  isSpent: (outpoint: string) => boolean
   isMined: (outpoint: string) => boolean
+  indexesRunes: boolean
   indexesInscriptions: boolean
 }
 
@@ -82,6 +85,7 @@ export function createFakeChain() {
   const requests: string[] = []
   const askedInscriptions: string[] = []
   const gates: Gate[] = []
+  const runeOutpoints = new Set<string>()
   const inscriptions = new Map<string, string[]>()
   const inscriptionNumbers = new Map<string, number>()
   const inscriptionParents = new Map<string, string[]>()
@@ -90,6 +94,7 @@ export function createFakeChain() {
   let tipHeight = 200
   let nextFundingId = 1
   let ordIndexesInscriptions = true
+  let ordIndexesRunes = true
   let esploraDown = false
   let ordDown = false
   let loseNextBroadcastResponse = false
@@ -222,20 +227,13 @@ export function createFakeChain() {
     return coin
   }
 
-  // The next request to the path waits until released.
-  function hold(path: string): Hold {
-    let markHeld = () => {}
-    let release = () => {}
-    const held = new Promise<void>((resolve) => {
-      markHeld = resolve
-    })
-    const opened = new Promise<void>((resolve) => {
-      release = resolve
-    })
+  // Hold the next request ending in this path, or the next request to any path if omitted.
+  function hold(path = ''): Hold {
+    const held = Promise.withResolvers<void>()
+    const opened = Promise.withResolvers<void>()
+    gates.push({ path, markHeld: held.resolve, opened: opened.promise })
 
-    gates.push({ path, markHeld, opened })
-
-    return { held, release }
+    return { held: held.promise, release: opened.resolve }
   }
 
   async function respond(url: string, init?: RequestInit): Promise<Response> {
@@ -255,11 +253,14 @@ export function createFakeChain() {
       if (ordDown) throw new TypeError('Failed to fetch')
 
       return ordResponse(url, init, {
+        runeOutpoints,
         inscriptions,
         inscriptionNumbers,
         inscriptionParents,
         isMined,
+        isSpent: (outpoint) => outspendOf(outpoint).spent,
         indexesInscriptions: ordIndexesInscriptions,
+        indexesRunes: ordIndexesRunes,
       })
     }
     if (esploraDown) throw new TypeError('Failed to fetch')
@@ -435,7 +436,9 @@ export function createFakeChain() {
   }
 
   return {
+    runeOutpoints,
     fund,
+    payIn,
     dust,
     spend,
     spendInMempool,
@@ -485,6 +488,9 @@ export function createFakeChain() {
     setOrdDown(down: boolean) {
       ordDown = down
     },
+    disableRuneIndex() {
+      ordIndexesRunes = false
+    },
     // Like ord started with --no-index-inscriptions.
     disableInscriptionIndex() {
       ordIndexesInscriptions = false
@@ -509,6 +515,12 @@ const newestBlockCount = 10
 
 // Like ord, which indexes only mined transactions.
 function ordResponse(url: string, init: RequestInit | undefined, index: OrdIndex): Response {
+  if (url.endsWith('/status'))
+    return Response.json({
+      chain: 'regtest',
+      inscription_index: index.indexesInscriptions,
+      rune_index: index.indexesRunes,
+    })
   if (url.endsWith('/inscriptions')) {
     const found = (JSON.parse(String(init?.body)) as string[]).map((id) => inscriptionOf(id, index))
 
@@ -527,6 +539,12 @@ function ordResponse(url: string, init: RequestInit | undefined, index: OrdIndex
       return {
         outpoint,
         indexed,
+        spent: index.isSpent(outpoint),
+        runes: !index.indexesRunes
+          ? null
+          : index.runeOutpoints.has(outpoint)
+            ? { TEST: { amount: 1 } }
+            : {},
         inscriptions: !index.indexesInscriptions
           ? null
           : indexed

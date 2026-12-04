@@ -11,13 +11,13 @@ describe('sighashCommitment', () => {
   it('signs listings with SINGLE|ANYONECANPAY only', () => {
     expect(sighashCommitment(0x83, true)).toBe('listing')
     expect(sighashCommitment(0x83, false)).toBe('listing')
-    expect(sighashCommitment(0x03, true)).toBe(sighashMessages.single)
+    expect(sighashCommitment(0x03, true)).toBe('partial')
   })
 
-  it('refuses NONE, ALL|ANYONECANPAY, DEFAULT outside Taproot and unknown types', () => {
-    expect(sighashCommitment(0x02, true)).toBe(sighashMessages.none)
-    expect(sighashCommitment(0x82, false)).toBe(sighashMessages.none)
-    expect(sighashCommitment(0x81, true)).toBe(sighashMessages.allAnyoneCanPay)
+  it('identifies partial commitments and rejects undefined hash types', () => {
+    expect(sighashCommitment(0x02, true)).toBe('partial')
+    expect(sighashCommitment(0x82, false)).toBe('partial')
+    expect(sighashCommitment(0x81, true)).toBe('partial')
     expect(sighashCommitment(0x00, false)).toBe(sighashMessages.defaultOutsideTaproot)
     expect(sighashCommitment(0x04, true)).toBe(sighashMessages.unknown)
     expect(sighashCommitment(0x84, true)).toBe(sighashMessages.unknown)

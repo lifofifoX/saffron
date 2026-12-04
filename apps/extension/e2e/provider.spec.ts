@@ -8,6 +8,7 @@ import {
   verifyLegacyMessage,
 } from '@saffron/core'
 import {
+  type MarketAccount,
   providerErrorCodes,
   type SaffronProvider,
   wbipErrorCodes,
@@ -19,7 +20,7 @@ import { scrollToEndMessage } from '../src/ui/hooks/review-end'
 import { callDapp, dappEvents, openDapp, outcomeOf, startCall } from './dapp-flows'
 import { expect, test } from './fixtures'
 import { approveIn, openSettings, pickAddressOption, scrollRequest, showInscription } from './flows'
-import { testDappUrl } from './local-services'
+import { marketEsploraUrl, marketOrdUrl, testDappUrl } from './local-services'
 import { approvalFor, moveWindow, startSaffron } from './portal-flows'
 import {
   esploraUrl,
@@ -31,6 +32,76 @@ import {
   ordUrl,
   randomTaprootAddress,
 } from './regtest'
+
+test('a marketplace proves both wallet addresses in one approval', async ({
+  context,
+  extensionId,
+}) => {
+  await startSaffron(context, extensionId)
+  const dapp = await openDapp(context)
+  await connectDapp(dapp)
+  const account = (await callDapp(dapp, 'getMarketAccount')).result as MarketAccount
+  expect(account.version).toBe(1)
+  expect(account.ordinals.address).not.toBe(account.payment.address)
+  const challenge = (address: string) => ({
+    address,
+    message: [
+      'ORD.NET wallet verification',
+      `Domain: ${new URL(testDappUrl).host}`,
+      `Address: ${address}`,
+      `Nonce: ${randomBytes(16).toString('hex')}`,
+      `Issued At: ${new Date().toISOString()}`,
+      `Expiration Time: ${new Date(Date.now() + 600_000).toISOString()}`,
+    ].join('\n'),
+  })
+  const pair = {
+    ordinals: challenge(account.ordinals.address),
+    payment: challenge(account.payment.address),
+  }
+  const signing = await approvalFor(dapp, () => startCall(dapp, 'signMarketMessages', [pair]))
+  await expect(signing.getByTestId('approval-message')).toHaveText([
+    pair.ordinals.message,
+    pair.payment.message,
+  ])
+  await Promise.all([signing.waitForEvent('close'), approveIn(signing, 'Sign')])
+  const signatures = (await outcomeOf(dapp, 'signMarketMessages')).result as Record<
+    keyof typeof pair,
+    string
+  >
+  for (const role of ['ordinals', 'payment'] as const)
+    expect(
+      verifyBip322Simple({ ...pair[role], signature: signatures[role], network: networks.regtest }),
+    ).toBe(true)
+})
+
+test('market funding checks a confirmed coin against the configured ord indexes', async ({
+  context,
+  extensionId,
+}) => {
+  const popup = await startSaffron(context, extensionId)
+  if (marketEsploraUrl !== esploraUrl || marketOrdUrl !== ordUrl) {
+    await openSettings(popup)
+    await popup.getByLabel('Esplora URL').fill(marketEsploraUrl)
+    await popup.getByLabel('ord URL').fill(marketOrdUrl)
+    await popup.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(popup.getByRole('button', { name: 'Use built-in servers' })).toBeVisible()
+  }
+  const dapp = await openDapp(context)
+  await connectDapp(dapp)
+  const account = (await callDapp(dapp, 'getMarketAccount')).result as MarketAccount
+  const txid = fund(account.payment.address, '0.0001')
+  await popup.reload()
+  await expect
+    .poll(() => callDapp(dapp, 'getMarketFundingUtxos', [{ cursor: 0, size: 100 }]), {
+      timeout: 20_000,
+    })
+    .toMatchObject({
+      result: {
+        utxos: [{ txid, address: account.payment.address, satoshis: 10_000 }],
+        nextCursor: null,
+      },
+    })
+})
 
 test('a site finds Saffron, connects once approved, reads the wallet and hears changes', async ({
   context,

@@ -84,9 +84,16 @@ const txid = await saffron.pushPsbt(signed)
 - The Sign PSBT window reviews the transaction.
   What it refuses, the site hears as `-32602` with the reason.
 - **Listings.** Set the seller's input's `sighashType` field to `SIGHASH_SINGLE|ANYONECANPAY` (`0x83`).
-  A PSBT can't mix listing signatures with whole-transaction ones.
+  When an input uses a different sighash from another in the same PSBT, the window explains what each signature authorizes.
 - **Broadcasting.** `pushPsbt(psbt)` and `pushTx({ rawtx })` resolve to the txid.
   After `-1005`, push the same transaction again rather than building another.
+
+## Integrate a marketplace
+
+For an Ord.net integration, detect `getMarketAccount`, `signMarketMessages`, `getMarketFundingUtxos`, `getMarketDestinations` and `signMarketPackage` on the connected provider.
+Use the stable account keys for sign-in, `getMarketFundingUtxos` pages for payment coins free of inscriptions and known rune balances, and a fresh destination for each payout or change.
+Keep the approved PSBTs partial for the marketplace to complete.
+[Marketplace package methods](provider-api.md#marketplace-packages) gives the request and response shapes.
 
 ## Sign a message
 

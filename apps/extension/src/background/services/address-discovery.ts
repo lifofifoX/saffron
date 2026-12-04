@@ -9,16 +9,22 @@ import {
 } from '@saffron/core'
 import type { WalletNetwork } from '../../shared/wallet-types'
 import type { AccountState } from '../state/wallet-state'
-import { type ProtectedWindowProof, updateAddresses } from './shown-address'
-import type { WalletAddress, WalletAddresses } from './wallet-addresses'
+import {
+  lastReservedReceiveIndex,
+  type ProtectedWindowProof,
+  updateAddresses,
+} from './shown-address'
+import { ownAddressesAtIndexes, type WalletAddress, type WalletAddresses } from './wallet-addresses'
 
 type LaneScan = {
   known: readonly number[]
+  handedOut?: number // the highest index handed out, even if a scan has yet to find it used
   addressAt: (index: number) => WalletAddress
 }
 
 // Each chain is scanned for addresses not yet known to be used, up to a full gap
-// of unused addresses past the last used one. Used indexes only ever grow. A lane of one
+// of unused addresses past the last used one, and on the receive chain past the last one handed
+// out, where a payout may be reserved past the gap. Used indexes only ever grow. A lane of one
 // ordinals address has no chain to scan.
 export async function discoverUsedIndexes(
   addresses: WalletAddresses,
@@ -28,14 +34,22 @@ export async function discoverUsedIndexes(
   if (addresses.layout === 'single-address') return { receive: [], change: [], ordinals: [] }
 
   const stored = storedUsedIndexes(accountState)
+  const { handedOutReceive } = stored
   const lanes: { receive: LaneScan; change: LaneScan; ordinals: LaneScan | null } = {
-    receive: { known: stored.receive, addressAt: (index) => addresses.payment('receive', index) },
-    change: { known: stored.change, addressAt: (index) => addresses.payment('change', index) },
+    receive: {
+      known: stored.receive,
+      handedOut: handedOutReceive,
+      addressAt: (index) => addresses.payment('receive', index),
+    },
+    change: {
+      known: stored.change,
+      addressAt: (index) => addresses.payment('change', index),
+    },
     ordinals: addresses.ordinalsChain
       ? { known: stored.ordinals, addressAt: addresses.ordinals }
       : null,
   }
-  const scan = async ({ known, addressAt }: LaneScan, firstIndex = 0) =>
+  const scan = async ({ known, handedOut = -1, addressAt }: LaneScan, firstIndex = 0) =>
     union(
       known,
       await scanAddressChain({
@@ -43,6 +57,7 @@ export async function discoverUsedIndexes(
         maximumAddressIndex,
         usedIndexes: known,
         firstIndex,
+        handedOutIndex: handedOut,
         addressesAt: (indexes) => indexes.map((index) => addressAt(index).address),
         usedAmong: (list) => esplora.usedAddresses(list),
       }),
@@ -62,7 +77,7 @@ export async function discoverUsedIndexes(
 
       return scan(
         { ...lane, known: union(lane.known, found) },
-        lastScannedIndex(lane.known, gapLimit) + 1,
+        lastScannedIndex(lane.known, gapLimit, lane.handedOut) + 1,
       )
     }
     const [receive, change, ordinals] = await Promise.all([
@@ -71,7 +86,7 @@ export async function discoverUsedIndexes(
       lanes.ordinals ? finish(lanes.ordinals, initialWindows.ordinals) : [],
     ])
 
-    return { receive, change, ordinals }
+    return { receive, change, ordinals, handedOutReceive }
   }
 
   const [receive, change, ordinals] = await Promise.all([
@@ -80,7 +95,7 @@ export async function discoverUsedIndexes(
     lanes.ordinals ? scan(lanes.ordinals) : [],
   ])
 
-  return { receive, change, ordinals }
+  return { receive, change, ordinals, handedOutReceive }
 }
 
 // The lanes' windows are sized by their indexes before any address is resolved, so windows too
@@ -114,8 +129,8 @@ function initialLaneWindows(lanes: {
 
 // The indexes of a lane's window not known to be used. Null of a window past the highest index
 // a scan reaches, which the lane's own scan refuses.
-function unusedIndexes({ known }: LaneScan): number[] | null {
-  const endIndex = lastScannedIndex(known, gapLimit)
+function unusedIndexes({ known, handedOut }: LaneScan): number[] | null {
+  const endIndex = lastScannedIndex(known, gapLimit, handedOut)
 
   if (endIndex > maximumAddressIndex) return null
 
@@ -136,13 +151,23 @@ function windowOf(
   return indexes.map((index) => ({ index, address: addressAt(index).address }))
 }
 
-// What the account's syncs found used so far, with no server asked.
-export function storedUsedIndexes(accountState: AccountState): UsedIndexes {
+// What the account's syncs found used so far and the last receive address it handed out, with no
+// server asked.
+export function storedUsedIndexes(accountState: AccountState) {
   return {
     receive: accountState.usedReceiveIndexes,
     change: accountState.usedChangeIndexes,
     ordinals: accountState.usedOrdinalsIndexes,
+    handedOutReceive: Math.max(
+      accountState.issuedReceiveIndex,
+      lastReservedReceiveIndex(accountState),
+    ),
   }
+}
+
+// Reviews include payouts reserved since the last sync.
+export function ownAddressesForAccount(addresses: WalletAddresses, account: AccountState) {
+  return ownAddressesAtIndexes(addresses, storedUsedIndexes(account))
 }
 
 // Whether a scan found an address used that the account's syncs had not.

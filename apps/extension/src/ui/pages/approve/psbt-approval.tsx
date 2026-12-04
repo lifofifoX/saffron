@@ -7,44 +7,28 @@ import {
   inscriptionNoun,
   Notice,
 } from '@saffron/ui'
-import type { ComponentChildren } from 'preact'
 import type {
   ApprovalPsbt,
   ApprovalView,
   SpentInscriptionNames,
 } from '../../../shared/approval-types'
+import { CoinAmount } from '../../components/coin-row'
 import { ledgerListingNotice, ledgerPsbtPassMessage } from '../../format/ledger'
 import { firstOutputCount, useFirstRows } from '../../hooks/first-rows'
 import { signPsbtsOnLedger } from '../../ledger/ledger-device'
 import type { ApprovalActions } from './approval-app'
 import { ApprovalLayout, Section } from './approval-layout'
 import { signOnLedgerLabel, useLedgerStep } from './ledger-step'
-import { OutputAddress } from './output-address'
+import { OutputRow, ownLabelOf } from './output-address'
 
 type PsbtView = Extract<ApprovalView, { kind: 'sign-psbt' }>
-
-type PaidOutput = Pick<ApprovalPsbt['outputs'][number], 'address' | 'value' | 'own'> &
-  Partial<Pick<ApprovalPsbt['outputs'][number], 'script'>>
-
-const ownLabels = {
-  ordinals: 'Your protected address',
-  receive: 'Your payment address',
-  change: 'Your change',
-}
-
-// A single-address wallet spends bitcoin at its one address, so it isn't a protected one.
-function ownLabelOf(own: PaidOutput['own'], layout: WalletLayout): string {
-  if (!own) return 'Someone else'
-  if (layout === 'single-address') return 'Your address'
-
-  return ownLabels[own]
-}
 
 export function PsbtApproval({ view, actions }: { view: PsbtView; actions: ApprovalActions }) {
   const ledgerStep = useLedgerStep()
   const several = view.psbts.length > 1
   const { ledger } = view
-  const listsOnLedger = ledger !== null && view.psbts.some(isListing)
+  const specialSighashOnLedger =
+    ledger !== null && view.psbts.some((psbt) => psbt.commitment !== 'whole')
 
   async function approve(walletId: string) {
     const signatures = ledger
@@ -69,15 +53,20 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
       actions={{ ...actions, approve }}
     >
       {several && <Summary psbts={view.psbts} layout={view.layout} />}
-      {listsOnLedger && <Notice tone="warning">{ledgerListingNotice}</Notice>}
+      {specialSighashOnLedger && <Notice tone="warning">{ledgerListingNotice}</Notice>}
       {view.psbts.map((psbt, position) => (
         // Two PSBTs can share a txid, and a window's PSBTs never move.
         <div key={position} class="flex flex-col gap-4" data-testid="approval-psbt">
           {several && <h2 class="text-sm font-semibold">PSBT {position + 1}</h2>}
-          {isListing(psbt) ? (
-            <ListingDetails psbt={psbt} layout={view.layout} />
+          {psbt.commitment === 'listing' ? (
+            <>
+              <Warnings warnings={ownWarningsOf(psbt)} />
+              <Warnings warnings={psbt.otherNotices} />
+              <OwnInscriptionLists psbts={[psbt]} />
+              <ListingDetails psbt={psbt} layout={view.layout} />
+            </>
           ) : (
-            <WholeDetails psbt={psbt} layout={view.layout} />
+            <TransactionDetails psbt={psbt} layout={view.layout} />
           )}
         </div>
       ))}
@@ -85,19 +74,22 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
   )
 }
 
-function isListing(psbt: ApprovalPsbt): boolean {
-  return psbt.commitment === 'listing'
-}
-
-// A site sizes each PSBT's lists, and a request holds up to 20 PSBTs, so the window opens with what
-// they take from the wallet in all, then every warning about its own coins, then each coin they
-// list, where no PSBT's lists can push them away. A PSBT that would pay the wallet does so only if
-// the site completes it, so what one would bring never offsets what another takes. A site sizes
-// the listings too, so they come after the warnings, and each says which coin and who is paid.
+// Only independent whole transactions can be summed. An incoming payment can settle separately.
 function Summary({ psbts, layout }: { psbts: ApprovalPsbt[]; layout: WalletLayout }) {
-  const taken = psbts
-    .flatMap(({ leaving }) => (leaving === null ? [] : [BigInt(leaving)]))
-    .filter((leaving) => leaving > 0n)
+  const canTotal = psbts.every(
+    ({ commitment, sharesInput, leaving }) =>
+      commitment === 'whole' && !sharesInput && leaving !== null,
+  )
+  let wholeSpend = 0n
+  const payments: { number: number; proposed: boolean; leaving: string | null }[] = []
+  for (const [position, { commitment, leaving }] of psbts.entries()) {
+    if (canTotal && leaving !== null) {
+      const amount = BigInt(leaving)
+      if (amount > 0n) wholeSpend += amount
+    } else if (commitment !== 'listing') {
+      payments.push({ number: position + 1, proposed: commitment === 'partial', leaving })
+    }
+  }
   const listed = psbts.flatMap((psbt, position) =>
     psbt.listings.map((listing) => ({ position, listing })),
   )
@@ -106,18 +98,36 @@ function Summary({ psbts, layout }: { psbts: ApprovalPsbt[]; layout: WalletLayou
   )
   const { shown, showAll } = useFirstRows(listed)
 
-  if (taken.length === 0 && listed.length === 0 && warnings.length === 0) return null
+  if (wholeSpend === 0n && !payments.length && !listed.length && !warnings.length) return null
 
   return (
     <div class="flex flex-col gap-4" data-testid="approval-summary">
-      {taken.length > 0 && (
-        <Section label="In all">
+      {wholeSpend > 0n && (
+        <Section label="Whole transactions">
           <dl class="text-sm">
-            <LeavingRow
-              leaving={taken.reduce((total, leaving) => total + leaving, 0n)}
-              testId="approval-summary-leaving"
-            />
+            <LeavingRow leaving={wholeSpend} testId="approval-summary-leaving" />
           </dl>
+        </Section>
+      )}
+      {payments.length > 0 && (
+        <Section label="Payments">
+          <ul class="text-sm">
+            {payments.map(({ number, proposed, leaving }) => (
+              <li key={number} class="flex justify-between gap-3">
+                <span>
+                  PSBT {number}
+                  {proposed && ' (proposed)'}
+                </span>
+                {leaving === null ? (
+                  'Spend unknown'
+                ) : (
+                  <span>
+                    <CoinAmount sats={-BigInt(leaving)} signed /> BTC
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
         </Section>
       )}
       <Warnings warnings={warnings} />
@@ -187,8 +197,6 @@ function listedTitle(inscriptionCount: number): string {
 function ListingDetails({ psbt, layout }: DetailsProps) {
   return (
     <>
-      <Warnings warnings={ownWarningsOf(psbt)} />
-      <Warnings warnings={psbt.otherNotices} />
       {psbt.listings.map((listing) => (
         <div key={listing.outpoint} class="flex flex-col gap-4">
           <Section label="Lists">
@@ -216,6 +224,8 @@ function ListingDetails({ psbt, layout }: DetailsProps) {
             </ul>
             <p class="text-xs text-content-muted">
               Anyone can take it by paying this, until it moves.
+              {psbt.commitment === 'partial' &&
+                ' The sale can go through even if the other proposed payments never happen.'}
             </p>
           </Section>
         </div>
@@ -224,43 +234,70 @@ function ListingDetails({ psbt, layout }: DetailsProps) {
   )
 }
 
-function WholeDetails({ psbt, layout }: DetailsProps) {
+function TransactionDetails({ psbt, layout }: DetailsProps) {
+  const partial = psbt.commitment === 'partial'
   const signing = psbt.inputs.filter(({ signs }) => signs)
+  const signingRows = useFirstRows(signing, psbt.txid, firstOutputCount)
   const { shown, showAll } = useFirstRows(psbt.outputs, psbt.txid, firstOutputCount)
 
   return (
     <>
+      {partial && <Warnings warnings={ownWarningsOf(psbt)} />}
       <Section label="You sign">
         <p class="text-sm" data-testid="approval-signing">
           {signing.length} of {psbt.inputs.length} inputs,{' '}
           {formatBitcoin(signing.reduce((total, input) => total + BigInt(input.value ?? 0), 0n))}{' '}
           BTC
         </p>
+        {partial && (
+          <>
+            <ul class={`flex flex-col divide-y divide-line ${groupClass}`}>
+              {signingRows.shown.map((input) => (
+                <li key={input.index} class="flex flex-col gap-1 px-3 py-2.5 text-xs">
+                  <span>
+                    Input {input.index} · {formatBitcoin(BigInt(input.value ?? 0))} BTC
+                  </span>
+                  <span class="break-all font-mono">{input.outpoint}</span>
+                  {input.inscriptions?.map((id) => (
+                    <span key={id} class="break-all font-mono">
+                      Inscription {id}
+                    </span>
+                  ))}
+                </li>
+              ))}
+            </ul>
+            {signingRows.showAll}
+          </>
+        )}
       </Section>
-      <Section label="Cost">
-        <dl class="flex flex-col gap-1.5 text-sm">
-          <div class="flex justify-between gap-3">
-            <dt class="text-content-muted">Fee</dt>
-            <dd class="tabular-nums">
-              {formatBitcoin(BigInt(psbt.fee ?? 0))} BTC
-              {psbt.feeRate !== null && `, about ${formatFeeRate(psbt.feeRate)}`}
-            </dd>
-          </div>
-          {psbt.leaving !== null && (
-            <LeavingRow leaving={BigInt(psbt.leaving)} testId="approval-leaving" />
-          )}
-        </dl>
-      </Section>
-      <Warnings warnings={ownWarningsOf(psbt)} />
+      {psbt.fee !== null && (
+        <Section label={partial ? 'Proposed cost' : 'Cost'}>
+          <dl class="flex flex-col gap-1.5 text-sm">
+            <div class="flex justify-between gap-3">
+              <dt class="text-content-muted">Fee</dt>
+              <dd class="tabular-nums">
+                {formatBitcoin(BigInt(psbt.fee))} BTC
+                {psbt.feeRate !== null && `, about ${formatFeeRate(psbt.feeRate)}`}
+              </dd>
+            </div>
+            {psbt.leaving !== null && (
+              <LeavingRow leaving={BigInt(psbt.leaving)} testId="approval-leaving" />
+            )}
+          </dl>
+        </Section>
+      )}
+      {!partial && <Warnings warnings={ownWarningsOf(psbt)} />}
       <OwnInscriptionLists psbts={[psbt]} />
       <Warnings warnings={psbt.otherNotices} />
-      <Section label="Sends">
+      {psbt.listings.length > 0 && <ListingDetails psbt={psbt} layout={layout} />}
+      <Section label={partial ? 'Proposed outputs' : 'Sends'}>
         <ul
           class={`flex flex-col divide-y divide-line ${groupClass}`}
           data-testid="approval-outputs"
         >
           {shown.map((output) => (
             <OutputRow key={output.index} output={output} layout={layout}>
+              {partial && <span class="text-xs text-content-muted">Output {output.index}</span>}
               {output.inscriptions.length > 0 && (
                 <div class="flex flex-col gap-1 text-xs" data-testid="approval-output-inscriptions">
                   <span class="text-content-muted">With</span>
@@ -296,7 +333,7 @@ function ownWarningsOf(psbt: ApprovalPsbt): string[] {
     ...psbt.ownNotices,
     ...psbt.earlierListings.map(
       ({ price, signedAt }) =>
-        `You listed this coin for ${formatBitcoin(BigInt(price))} BTC on ${new Date(signedAt).toLocaleDateString()}. That listing holds until it moves.`,
+        `You signed a listing containing this coin with a payout of ${formatBitcoin(BigInt(price))} BTC on ${new Date(signedAt).toLocaleDateString()}.`,
     ),
   ]
 }
@@ -319,22 +356,28 @@ type OwnInscriptionListsProps = {
   numbered?: boolean // by PSBT as well as by input, where several are named together
 }
 
-// The wallet's own inscriptions a PSBT sends to someone else, then those it sends to one of the
-// wallet's payment addresses, then those that stay but that the inputs it doesn't sign can give
-// children, named beside its warnings. An output lists only the first 20 that land on it, a site
-// orders the inputs and the outputs fold past their first 10, so its output's row could leave one
-// of the wallet's own named by nothing but its input.
+// Name the wallet's inscriptions beside their warnings. A carrier can go to fees, and the
+// site controls which inputs land first in an output's list of at most 20 inscriptions.
 function OwnInscriptionLists({ psbts, numbered = false }: OwnInscriptionListsProps) {
   const labelled = (spentBy: (psbt: ApprovalPsbt) => SpentInscriptionNames[]) =>
     psbts.flatMap((psbt, position) =>
-      spentBy(psbt).map((coin) => ({
-        ...coin,
-        label: numbered ? `PSBT ${position + 1}, input ${coin.input}` : `Input ${coin.input}`,
-      })),
+      spentBy(psbt).map((coin) => {
+        const input = numbered ? `PSBT ${position + 1}, input ${coin.input}` : `Input ${coin.input}`
+        const label =
+          coin.proposedOutput === undefined
+            ? input
+            : `${input} → proposed output ${coin.proposedOutput}`
+        return { ...coin, label }
+      }),
     )
 
   return (
     <>
+      <InscriptionList
+        title="Your inscriptions at risk"
+        coins={labelled(({ atRiskInscriptions }) => atRiskInscriptions)}
+        testId="approval-at-risk-inscriptions"
+      />
       <InscriptionList
         title="Yours, going to someone else"
         coins={labelled(({ leavingInscriptions }) => leavingInscriptions)}
@@ -374,20 +417,5 @@ function InscriptionList({ title, coins, testId }: InscriptionListProps) {
         ))}
       </ul>
     </Section>
-  )
-}
-
-type OutputRowProps = { output: PaidOutput; layout: WalletLayout; children?: ComponentChildren }
-
-function OutputRow({ output, layout, children }: OutputRowProps) {
-  return (
-    <li class="flex flex-col gap-1 px-3 py-2.5">
-      <span class="flex justify-between gap-3 text-xs">
-        <span class="font-medium">{ownLabelOf(output.own, layout)}</span>
-        <span class="tabular-nums">{formatBitcoin(BigInt(output.value))} BTC</span>
-      </span>
-      <OutputAddress address={output.address} script={output.script ?? null} />
-      {children}
-    </li>
   )
 }

@@ -1,5 +1,6 @@
 import {
   commonParameters,
+  type MarketAccount,
   ProviderError,
   type ProviderEventName,
   type ProviderEvents,
@@ -24,6 +25,10 @@ type Listener = (...values: never[]) => void
 
 // Saffron's own methods, for its portal, each taking one options object.
 const optionMethods = [
+  'signMarketMessages',
+  'getMarketDestinations',
+  'getMarketFundingUtxos',
+  'signMarketPackage',
   'getMiniscriptKey',
   'addMiniscriptWallet',
   'openMiniscriptWallet',
@@ -112,6 +117,7 @@ export function installProvider(): void {
   const provider: SaffronProvider = Object.freeze({
     ...(common as Pick<SaffronRequests, keyof typeof commonParameters>),
     ...(optionCalls as Pick<SaffronRequests, (typeof optionMethods)[number]>),
+    getMarketAccount: () => request('getMarketAccount', null) as Promise<MarketAccount>,
     getWalletInfo: () => request('getWalletInfo', null) as Promise<WalletInfo>,
     ...wbipInterface({ call: request, listen, unlisten }),
     isSaffron: true as const,

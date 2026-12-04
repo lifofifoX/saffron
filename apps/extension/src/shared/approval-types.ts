@@ -5,6 +5,7 @@ import type {
   OwnReceiveOutput,
   PlannedOutput,
   SignatureCommitment,
+  SpentInscriptions,
   WalletLayout,
 } from '@saffron/core'
 import type { StandardLane } from '@saffron/ledger'
@@ -87,10 +88,13 @@ export type ApprovalTransaction = {
 }
 
 // The inscriptions of one of the wallet's coins that a PSBT spends, by the input that carries them.
-export type SpentInscriptionNames = {
-  input: number
+export type SpentInscriptionNames = Omit<SpentInscriptions, 'inscriptions'> & {
   inscriptions: InscriptionName[]
-  inscriptionCount: number
+}
+
+export type BroadcastInscriptionTransfer = SpentInscriptionNames & {
+  address: string | null // no single recipient address for a carrier at risk
+  message: string
 }
 
 // A site's PSBT as Saffron reviewed it, SATS as text. listing: each coin anyone can take by paying
@@ -98,6 +102,7 @@ export type SpentInscriptionNames = {
 export type ApprovalPsbt = {
   txid: string
   commitment: SignatureCommitment
+  sharesInput: boolean // another PSBT in the batch commits to a spend of the same coin
   inputs: {
     index: number
     outpoint: string
@@ -126,6 +131,7 @@ export type ApprovalPsbt = {
   fee: string | null
   feeRate: number | null
   leaving: string | null
+  atRiskInscriptions: SpentInscriptionNames[]
   leavingInscriptions: SpentInscriptionNames[] // the wallet's own that go to someone else
   // the wallet's own that stay in it, which the inputs Saffron doesn't sign can give children
   possibleParents: SpentInscriptionNames[]
@@ -201,9 +207,37 @@ export type ApprovalView =
       network: WalletNetwork
       walletId: string
       walletName: string
-      address: string // the ordinals address, whose key signs
-      messages: { text: string; type: MessageType }[]
+      address: string // the primary address
+      messages: {
+        text: string
+        type: MessageType
+        signer?: { address: string; purpose: 'ordinals' | 'payment' }
+      }[]
       ledger: LedgerMessageApproval | null
+      problem: null
+    }
+  | {
+      kind: 'market-package'
+      operation: 'listing' | 'purchase'
+      warnings: string[]
+      origin: string
+      network: WalletNetwork
+      walletId: string
+      walletName: string
+      assets: {
+        sellingWallet: string | null
+        outpoint: string
+        address: string
+        value: string
+        inscriptions: InscriptionName[]
+      }[]
+      payouts: { address: string; value: string }[]
+      outputs: Pick<ApprovalPsbt['outputs'][number], 'address' | 'script' | 'value' | 'own'>[]
+      walletsPastRestoreWindow: { id: string; name: string }[]
+      fee: string
+      feeRate: number
+      leaving: string
+      earlierListings: { outpoint: string; value: string }[]
       problem: null
     }
   | {
@@ -232,6 +266,9 @@ export type ApprovalView =
         own: OwnAddress['role'] | null
       }[]
       spendsOwn: boolean // spends coins of this wallet
+      fee: { amount: string; rate: number } | null
+      inscriptionWarnings: string[]
+      inscriptionTransfers: BroadcastInscriptionTransfer[]
       problem: null
     }
   | {

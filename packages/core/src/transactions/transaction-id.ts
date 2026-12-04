@@ -23,6 +23,10 @@ export function unsignedTransactionOf(psbtBase64: string): string {
   return hex.encode(Transaction.fromPSBT(base64.decode(psbtBase64)).unsignedTx)
 }
 
+export function hasFinalScript(input: ReturnType<Transaction['getInput']>): boolean {
+  return input.finalScriptSig !== undefined || input.finalScriptWitness !== undefined
+}
+
 // A wallet that finalized a PSBT moved its signatures into each input's witness, where they no
 // longer sit by key.
 export function hasFinalizedInputs(psbtBase64: string): boolean {
@@ -33,7 +37,7 @@ export function hasFinalizedInputs(psbtBase64: string): boolean {
 
   return Array.from({ length: transaction.inputsLength }, (_, position) =>
     transaction.getInput(position),
-  ).some((input) => input.finalScriptWitness !== undefined || input.finalScriptSig !== undefined)
+  ).some(hasFinalScript)
 }
 
 export function readRawTransaction(transactionHex: string): Transaction {

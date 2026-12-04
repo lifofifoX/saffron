@@ -34,6 +34,8 @@ afterEach(async () => {
 // what the transaction costs and every warning.
 describe('a window listing outputs a site sized', () => {
   it("says a broadcast spends the wallet's coins before the outputs, and draws the first", async () => {
+    const lostId = `${'cd'.repeat(32)}i0`
+    const sentId = `${'ab'.repeat(32)}i0`
     const view: Extract<ApprovalView, { kind: 'broadcast' }> = {
       kind: 'broadcast',
       origin: 'https://site.example',
@@ -45,19 +47,60 @@ describe('a window listing outputs a site sized', () => {
         address: recipient,
         script: null,
         value: '546',
-        own: null,
+        own: 'change',
       })),
       spendsOwn: true,
+      fee: { amount: '999000', rate: 9000.5 },
+      inscriptionWarnings: [],
+      inscriptionTransfers: [
+        {
+          input: 0,
+          address: null,
+          message: "Input 0's inscriptions would be lost to the fee",
+          inscriptions: [{ id: lostId, number: 41 }],
+          inscriptionCount: 2,
+        },
+        {
+          input: 1,
+          address: recipient,
+          message:
+            'Your inscription on input 1 goes to one of your payment addresses, where it can go out with a payment',
+          inscriptions: [{ id: sentId, number: 42 }],
+          inscriptionCount: 1,
+        },
+      ],
       problem: null,
     }
 
+    view.outputs[1] = {
+      address: null,
+      script: { hex: '6a01ab', data: true },
+      value: '0',
+      own: null,
+    }
     await show(h(BroadcastApproval, { view, actions }))
 
-    const [warning] = noticesIn(screen())
+    const [warning, inscriptionWarning, sentWarning] = noticesIn(screen())
 
+    const fee = screen().querySelector('[data-testid="approval-broadcast-fee"]')
+    expect(fee?.textContent).toBe('0.00999 BTC, 9,000.5 sat/vB')
+    expect(positionOf(fee)).toBeLessThan(positionOf(outputRows()[0]))
     expect(warning?.textContent).toBe('It spends coins of first.')
     expect(positionOf(warning)).toBeLessThan(positionOf(outputRows()[0]))
+    expect(inscriptionWarning?.textContent).toContain(
+      "Input 0's inscriptions would be lost to the fee",
+    )
+    expect(inscriptionWarning?.textContent).toContain('2 inscriptions')
+    expect(inscriptionWarning?.textContent).toContain(`Inscription #41${lostId}`)
+    expect(inscriptionWarning?.textContent).toContain('1 more inscription not shown')
+    expect(positionOf(inscriptionWarning)).toBeLessThan(positionOf(outputRows()[0]))
+    expect(sentWarning?.textContent).toContain('where it can go out with a payment')
+    expect(sentWarning?.textContent).toContain(recipient)
+    expect(sentWarning?.textContent).toContain(`Inscription #42${sentId}`)
+    expect(positionOf(sentWarning)).toBeLessThan(positionOf(outputRows()[0]))
     expect(outputRows()).toHaveLength(firstOutputCount)
+    expect(outputRows()[0]?.textContent).toContain('This wallet')
+    expect(outputRows()[1]?.textContent).toContain('6a01ab')
 
     await click(buttonNamed(`Show all ${outputCount}`))
 

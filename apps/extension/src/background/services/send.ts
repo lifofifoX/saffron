@@ -465,7 +465,7 @@ export async function pendingPlanOf(
   const exactRecipients = new Set<string>()
   const recipientSources: RecipientSources = {
     addresses: sync.addresses,
-    used: sync.used,
+    account: accountState,
     listedOrdinals: ordinalsIndexes(accountState),
     pastRecipients: sync.pastRecipients,
     matchContact: (recipient) => contactRecipient(recipient, contacts, exactRecipients),

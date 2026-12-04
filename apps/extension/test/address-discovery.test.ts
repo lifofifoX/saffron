@@ -1,5 +1,5 @@
 import { createEsploraClient } from '@saffron/chain'
-import { firstOrdinalsOnly } from '@saffron/core'
+import { firstOrdinalsOnly, gapLimit } from '@saffron/core'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { historyResponse } from '../../../packages/chain/test/fake-history'
 import { discoverUsedIndexes } from '../src/background/services/address-discovery'
@@ -116,12 +116,26 @@ describe('address discovery', () => {
     expect(server.queried).not.toContain('receive-6')
   })
 
+  it('finds a payment to a payout address reserved past the gap', async () => {
+    const reserved = 3 * gapLimit
+    const server = usedAt(`receive-${reserved}`)
+    const used = await discoverUsedIndexes(
+      addresses,
+      stateWith({ scanned: true, reservedReceiveIndex: reserved }),
+      server.esplora,
+    )
+
+    expect(used.receive).toEqual([reserved])
+    expect(server.queried).toContain(`receive-${reserved + gapLimit}`)
+    expect(server.queried).not.toContain(`receive-${reserved + gapLimit + 1}`)
+  })
+
   it('scans each chain until twenty unused addresses in a row', async () => {
     const server = usedAt('receive-0', 'receive-19', 'receive-40', 'change-3')
     const used = await discoverUsedIndexes(addresses, emptyAccountState(), server.esplora)
     const asked = new Set(server.queried)
 
-    expect(used).toEqual({ receive: [0, 19], change: [3], ordinals: [] })
+    expect(used).toMatchObject({ receive: [0, 19], change: [3], ordinals: [] })
     expect([...asked].filter((address) => address.startsWith('receive-'))).toHaveLength(40)
     expect([...asked].filter((address) => address.startsWith('change-'))).toHaveLength(24)
     // On each chain: the first window, its unused addresses again, then the window past them.
@@ -132,7 +146,7 @@ describe('address discovery', () => {
     const server = usedAt('receive-0', 'receive-19', 'receive-40', 'change-3')
     const used = await discoverUsedIndexes(addresses, stateWith({ scanned: true }), server.esplora)
 
-    expect(used).toEqual({ receive: [0, 19], change: [3], ordinals: [] })
+    expect(used).toMatchObject({ receive: [0, 19], change: [3], ordinals: [] })
     // One combined first window, its unused addresses again, then only the window past them on each
     // chain.
     expect(server.requests.map((asked) => asked.length)).toEqual([40, 37, 20, 4])
@@ -151,7 +165,11 @@ describe('address discovery', () => {
 
     await vi.runAllTimersAsync()
 
-    expect(await discovery).toEqual({ receive: firstTen, change: firstTen, ordinals: firstTen })
+    expect(await discovery).toMatchObject({
+      receive: firstTen,
+      change: firstTen,
+      ordinals: firstTen,
+    })
     // A chain takes two pages of five used addresses, an empty one and the window past them. One
     // request for the three would page through all thirty before any chain went on.
     expect(Date.now() - startedAt).toBe(4 * roundTripMilliseconds)
@@ -163,11 +181,13 @@ describe('address discovery', () => {
       mempool: address === 'receive-0' ? 1 : 0,
     }))
 
-    expect(await discoverUsedIndexes(addresses, emptyAccountState(), server.esplora)).toEqual({
-      receive: [0],
-      change: [],
-      ordinals: [],
-    })
+    expect(await discoverUsedIndexes(addresses, emptyAccountState(), server.esplora)).toMatchObject(
+      {
+        receive: [0],
+        change: [],
+        ordinals: [],
+      },
+    )
   })
 
   it('starts after the last used index it recorded and keeps every recorded index', async () => {
@@ -178,7 +198,7 @@ describe('address discovery', () => {
       server.esplora,
     )
 
-    expect(used).toEqual({ receive: [2, 10, 12], change: [0], ordinals: [] })
+    expect(used).toMatchObject({ receive: [2, 10, 12], change: [0], ordinals: [] })
     expect(server.queried).not.toContain('receive-10')
     expect(server.queried).toContain('receive-11')
   })
@@ -276,7 +296,7 @@ describe('address discovery', () => {
     const used = await discoverUsedIndexes(chainAddresses, emptyAccountState(), server.esplora)
     const asked = server.queried.filter((address) => address.startsWith('ordinals-'))
 
-    expect(used).toEqual({ receive: [], change: [], ordinals: [2, 21] })
+    expect(used).toMatchObject({ receive: [], change: [], ordinals: [2, 21] })
     expect(new Set(asked).size).toBe(42)
     expect(asked).toContain('ordinals-41')
     expect(asked).not.toContain('ordinals-42')

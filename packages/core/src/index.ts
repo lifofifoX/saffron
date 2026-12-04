@@ -140,6 +140,7 @@ export {
   gapLimit,
   highestIndex,
   isScannedIndex,
+  lastIssuableIndex,
   lastRecoverableIndex,
   lastScannedIndex,
   maximumAddressIndex,
@@ -204,6 +205,15 @@ export {
 export { buildInscriptionSend, type InscriptionSendOptions } from './transactions/inscription-send'
 export { hardwareScriptTypesMessage, withKeyOrigins } from './transactions/key-origins'
 export {
+  type MarketPackage,
+  type MarketPackageContext,
+  type MarketPackageReview,
+  type PreparedMarketPackage,
+  prepareMarketPackage,
+  reviewMarketPackage,
+  signMarketPackage,
+} from './transactions/market-package'
+export {
   assertPlacements,
   misplacedSatsMessage,
   type PlacedSats,
@@ -260,6 +270,7 @@ export {
   signScriptHashes,
 } from './transactions/sign'
 export {
+  committedSiteOutputs,
   completesTransaction,
   nothingToSignMessage,
   type PreviousOutput,
@@ -268,6 +279,7 @@ export {
   type ReviewedOutput,
   readPsbt,
   readSitePsbt,
+  reviewInscriptionDestinations,
   reviewSitePsbt,
   type SignedSitePsbt,
   type SigningInput,
@@ -291,6 +303,7 @@ export {
   leastVirtualSize,
   maximumFeeRate,
   minimumFeeRate,
+  rawTransactionVirtualSize,
   type SizeEstimate,
   virtualSizeOf,
 } from './transactions/size'

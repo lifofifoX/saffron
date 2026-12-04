@@ -1,10 +1,11 @@
-import type { WalletLayout } from '@saffron/core'
+import { maximumInscriptionsPerCoin, type WalletLayout } from '@saffron/core'
 import { h } from 'preact'
 import { act } from 'preact/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import type {
   ApprovalPsbt,
+  ApprovalView,
   LedgerPsbtApproval,
   LedgerSignatures,
 } from '../src/shared/approval-types'
@@ -12,7 +13,7 @@ import { firstOutputCount } from '../src/ui/hooks/first-rows'
 import { settleMilliseconds } from '../src/ui/hooks/settled-window'
 import { signPsbtsOnLedger } from '../src/ui/ledger/ledger-device'
 import type { ApprovalActions } from '../src/ui/pages/approve/approval-app'
-import { BroadcastApproval } from '../src/ui/pages/approve/broadcast-approval'
+import { MarketApproval } from '../src/ui/pages/approve/market-approval'
 import { PsbtApproval } from '../src/ui/pages/approve/psbt-approval'
 import { buttonNamed, click, noticesIn, positionOf, screen, serve, show } from './popup-render'
 
@@ -52,12 +53,14 @@ function listingPsbt(
   return {
     txid: 'cd'.repeat(32),
     commitment: 'listing',
+    sharesInput: false,
     inputs: [],
     outputs: [],
     listings,
     fee: null,
     feeRate: null,
     leaving: null,
+    atRiskInscriptions: [],
     leavingInscriptions: [],
     possibleParents: [],
     unprotectedInscriptions: [],
@@ -71,6 +74,7 @@ function wholePsbt(txid: string, outputCount: number): ApprovalPsbt {
   return {
     txid,
     commitment: 'whole',
+    sharesInput: false,
     inputs: [
       {
         index: 0,
@@ -104,6 +108,7 @@ function wholePsbt(txid: string, outputCount: number): ApprovalPsbt {
     fee: '1000',
     feeRate: 2,
     leaving: '50000',
+    atRiskInscriptions: [],
     leavingInscriptions: [],
     possibleParents: [],
     unprotectedInscriptions: [],
@@ -196,6 +201,34 @@ describe('a listing’s window', () => {
     expect(textOf('approval-wallet')).toBe('first')
   })
 
+  it('shows the independently payable listing alongside a mixed PSBT’s proposed payment', async () => {
+    const payment = wholePsbt('cd'.repeat(32), 2)
+    await showPsbts([
+      {
+        ...payment,
+        commitment: 'partial',
+        inputs: payment.inputs.map((input) => ({
+          ...input,
+          signs: true,
+          own: true,
+          inscriptions: input.index === 0 ? [listed] : [],
+        })),
+        listings: [
+          listing({
+            value: '100000',
+            inscriptions: [{ id: listed, number: 512 }],
+            inscriptionCount: 1,
+          }),
+        ],
+      },
+    ])
+
+    expect(textOf('approval-listing')).toContain(`Inscription #512${listed}`)
+    expect(textOf('approval-listing-payment')).toContain(`Someone else0.00000546 BTC${buyer}`)
+    expect(screen().textContent).toContain('even if the other proposed payments never happen')
+    expect(textOf('approval-outputs')).toContain('Output 1')
+  })
+
   // An inscription sent to the wallet can be made so its ID starts as a valuable one's does, and a
   // site that asks to list the first can hand over a PSBT that lists the second.
   it('names a listed inscription by its number and its whole ID, not by how the ID starts', async () => {
@@ -240,7 +273,7 @@ describe('a listing’s window', () => {
 
     expect(warnings.map((warning) => warning.textContent)).toEqual([
       'The payment for input 0 goes to someone else',
-      expect.stringContaining('You listed this coin for 0.0005 BTC'),
+      `You signed a listing containing this coin with a payout of 0.0005 BTC on ${new Date(earlierListing.signedAt).toLocaleDateString()}.`,
     ])
     for (const warning of warnings) expect(positionOf(warning)).toBeLessThan(positionOf(listed))
     expect(screen().querySelector('[data-testid="approval-summary"]')).toBeNull()
@@ -267,6 +300,25 @@ describe('a listing’s window', () => {
   })
 })
 
+it('shows mutable outputs as proposed and leaves an unknown fee unquoted', async () => {
+  const warning = 'Input 0 (NONE). Its recipient and amount can change.'
+  await showPsbts([
+    {
+      ...wholePsbt('ef'.repeat(32), 1),
+      commitment: 'partial',
+      ownNotices: [warning],
+      fee: null,
+      feeRate: null,
+      leaving: null,
+    },
+  ])
+  expect(noticesIn(screen())[0]?.textContent).toContain(warning)
+  expect(screen().textContent).toContain('Input 0 · 0.001 BTC')
+  expect(screen().textContent).toContain('Proposed outputs')
+  expect(screen().textContent).toContain('Output 0')
+  expect(screen().textContent).not.toContain('Fee')
+})
+
 describe('a whole transaction’s window', () => {
   // A site sizes a PSBT's outputs, up to thousands, and a request holds up to 20 PSBTs: a long list
   // must not push a PSBT's cost and warnings, or the next PSBT's, out of reach of Approve.
@@ -288,7 +340,7 @@ describe('a whole transaction’s window', () => {
       )
       expect(warnings.map((warning) => warning.textContent)).toEqual([
         leavingWarning,
-        expect.stringContaining('You listed this coin'),
+        expect.stringContaining('You signed a listing containing this coin'),
         unindexedNotice,
       ])
       for (const warning of warnings) expect(positionOf(warning)).toBeLessThan(outputs)
@@ -322,18 +374,31 @@ describe("the wallet's own inscriptions going to someone else", () => {
     )
   })
 
-  it('names them before the first of several PSBTs too, by their PSBT', async () => {
+  it('names outgoing inscriptions and inscriptions at risk before a batch and by input', async () => {
     await showPsbts([
-      harmlessPsbt('ef'.repeat(32), firstOutputCount, '1000'),
-      { ...wholePsbt('fe'.repeat(32), 2), leavingInscriptions: leaving },
+      {
+        ...harmlessPsbt('ef'.repeat(32), firstOutputCount, '1000'),
+        ownNotices: ["Input 1's inscription would be split across outputs"],
+        atRiskInscriptions: leaving,
+      },
+      {
+        ...wholePsbt('fe'.repeat(32), 2),
+        commitment: 'partial',
+        leavingInscriptions: leaving.map((coin) => ({ ...coin, proposedOutput: 0 })),
+      },
     ])
 
+    const [riskInAll, riskInPsbt] = screen().querySelectorAll(
+      '[data-testid="approval-at-risk-inscriptions"]',
+    )
+    expect(riskInAll?.textContent).toBe(`PSBT 1, input 1${named}`)
+    expect(riskInPsbt?.textContent).toBe(`Input 1${named}`)
     const [inAll, ofItsPsbt] = screen().querySelectorAll(
       '[data-testid="approval-leaving-inscriptions"]',
     )
 
-    expect(inAll?.textContent).toBe(`PSBT 2, input 1${named}`)
-    expect(ofItsPsbt?.textContent).toBe(`Input 1${named}`)
+    expect(inAll?.textContent).toBe(`PSBT 2, input 1 → proposed output 0${named}`)
+    expect(ofItsPsbt?.textContent).toBe(`Input 1 → proposed output 0${named}`)
     expect(positionOf(inAll)).toBeLessThan(
       positionOf(screen().querySelector('[data-testid="approval-outputs"] li')),
     )
@@ -458,44 +523,14 @@ describe('an output with no address', () => {
       'Writes this data on chain (OP_RETURN)6a03010203 | Pays this script51',
     )
   })
-
-  // A transaction a site pushes carries scripts as a PSBT does, and the chain keeps them alike.
-  it('reads the same in the Broadcast window', async () => {
-    await show(
-      h(BroadcastApproval, {
-        view: {
-          kind: 'broadcast',
-          origin: 'https://site.example',
-          network: 'regtest',
-          walletId: 'first',
-          walletName: 'first',
-          txid: 'ef'.repeat(32),
-          outputs: [
-            { address: buyer, script: null, value: '1000', own: null },
-            { address: null, script: { hex: '6a03010203', data: true }, value: '0', own: null },
-            { address: null, script: { hex: '51', data: false }, value: '546', own: null },
-          ],
-          spendsOwn: false,
-          problem: null,
-        },
-        actions: { approve: noAction, reject: noAction, rejectAndPause: null },
-      }),
-    )
-
-    const rows = [...screen().querySelectorAll('ul li')].map((row) => row.textContent)
-
-    expect(rows[0]).not.toContain('No address')
-    expect(rows[1]).toContain('No addressWrites this data on chain (OP_RETURN)6a03010203')
-    expect(rows[2]).toContain('No addressPays this script51')
-  })
 })
 
 describe('a window of several PSBTs', () => {
   // A request holds up to 20 PSBTs, each sending up to the outputs drawn first, so harmless ones
   // ahead of one that drains the wallet would keep its cost and warning far from Approve.
   it('shows what leaves in all and every warning about the wallet’s coins before the first PSBT', async () => {
-    const harmless = Array.from({ length: 19 }, () =>
-      harmlessPsbt('ef'.repeat(32), firstOutputCount, '1000'),
+    const harmless = Array.from({ length: 19 }, (_, position) =>
+      harmlessPsbt('ef'.repeat(32), firstOutputCount, position === 0 ? '-50000' : '1000'),
     )
 
     await showPsbts([...harmless, wholePsbt('fe'.repeat(32), 2)])
@@ -505,9 +540,9 @@ describe('a window of several PSBTs', () => {
 
     expect(before.map((notice) => notice.textContent)).toEqual([
       `PSBT 20: ${leavingWarning}`,
-      expect.stringContaining('PSBT 20: You listed this coin'),
+      expect.stringContaining('PSBT 20: You signed a listing containing this coin'),
     ])
-    expect(textOf('approval-summary-leaving')).toBe('0.00069 BTC')
+    expect(textOf('approval-summary-leaving')).toBe('0.00068 BTC')
     expect(
       positionOf(screen().querySelector('[data-testid="approval-summary-leaving"]')),
     ).toBeLessThan(firstOutput)
@@ -530,19 +565,52 @@ describe('a window of several PSBTs', () => {
     expect(positionOf(first)).toBeLessThan(firstOutput)
   })
 
-  // A PSBT that would pay the wallet does so only if the site completes it, and one that takes
-  // from it needs nothing more than this signature, so a gain never offsets a loss.
-  it('adds up what the PSBTs take from the wallet, never what one would bring it', async () => {
+  it('shows numbered amounts when a batch includes partial signatures', async () => {
+    const partial = {
+      ...harmlessPsbt('ab'.repeat(32), 2, '250000'),
+      commitment: 'partial' as const,
+    }
     await showPsbts([
-      harmlessPsbt('ef'.repeat(32), 2, '-5000000000'),
-      harmlessPsbt('fe'.repeat(32), 2, '100000'),
+      harmlessPsbt('ef'.repeat(32), 2, '100000'),
+      partial,
+      { ...partial, txid: 'cd'.repeat(32), leaving: '-200000' },
+      { ...partial, txid: 'ba'.repeat(32), fee: null, feeRate: null, leaving: null },
     ])
 
     const summary = screen().querySelector('[data-testid="approval-summary"]')
+    expect(summary?.querySelector('[data-testid="approval-summary-leaving"]')).toBeNull()
+    const rows = summary?.querySelectorAll('li')
+    expect(Array.from(rows ?? [], (row) => row.textContent)).toEqual([
+      'PSBT 1−0.001 BTC',
+      'PSBT 2 (proposed)−0.0025 BTC',
+      'PSBT 3 (proposed)+0.002 BTC',
+      'PSBT 4 (proposed)Spend unknown',
+    ])
+  })
 
-    expect(summary?.textContent).toContain('Leaves this wallet')
-    expect(summary?.textContent).not.toContain('This wallet gets')
-    expect(textOf('approval-summary-leaving')).toBe('0.001 BTC')
+  it('shows each conflicting whole payment with its amount and peer warning', async () => {
+    const whole = { ...harmlessPsbt('ca'.repeat(32), 1, '50000'), sharesInput: true }
+    await showPsbts([
+      { ...whole, ownNotices: ['Conflicts with PSBT 2. Each shared coin can be spent only once.'] },
+      {
+        ...whole,
+        txid: 'ac'.repeat(32),
+        ownNotices: ['Conflicts with PSBT 1. Each shared coin can be spent only once.'],
+      },
+    ])
+
+    const summary = screen().querySelector('[data-testid="approval-summary"]')
+    expect(summary?.querySelector('[data-testid="approval-summary-leaving"]')).toBeNull()
+    expect(Array.from(summary?.querySelectorAll('li') ?? [], (row) => row.textContent)).toEqual([
+      'PSBT 1−0.0005 BTC',
+      'PSBT 2−0.0005 BTC',
+    ])
+    expect(summary?.textContent).toContain(
+      'PSBT 1: Conflicts with PSBT 2. Each shared coin can be spent only once.',
+    )
+    expect(summary?.textContent).toContain(
+      'PSBT 2: Conflicts with PSBT 1. Each shared coin can be spent only once.',
+    )
   })
 
   // A listing that pays the wallet's own address warns of nothing, however little it asks.
@@ -667,5 +735,110 @@ describe('a Ledger wallet’s window', () => {
     })
     await clickSign()
     expect(signPsbtsOnLedger).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('market package reviews', () => {
+  const inscriptions = Array.from({ length: maximumInscriptionsPerCoin + 1 }, (_, index) => ({
+    id: `${'ab'.repeat(32)}i${index}`,
+    number: index,
+  }))
+  const asset = { ...listing(), inscriptions, address: buyer, sellingWallet: 'Other wallet' }
+  const outputs = wholePsbt('txid', firstOutputCount + 1).outputs
+  const view: Extract<ApprovalView, { kind: 'market-package' }> = {
+    kind: 'market-package',
+    operation: 'purchase',
+    warnings: ['Settlement has a high fee.'],
+    origin: 'https://market.example',
+    network: 'regtest',
+    walletId: 'first',
+    walletName: 'first',
+    assets: [asset],
+    outputs,
+    payouts: [{ address: buyer, value: '50000' }],
+    fee: '1000',
+    feeRate: 2,
+    leaving: '50000',
+    earlierListings: [{ outpoint: asset.outpoint, value: '30000' }],
+    walletsPastRestoreWindow: [
+      { id: 'first', name: 'Buyer' },
+      { id: 'second', name: 'Royalties' },
+    ],
+    problem: null,
+  }
+  const showMarket = (changes: Partial<typeof view> = {}) =>
+    show(
+      h(MarketApproval, {
+        view: { ...view, ...changes },
+        actions: { approve: noAction, reject: noAction, rejectAndPause: null },
+      }),
+    )
+  const section = (name: string) =>
+    [...screen().querySelectorAll('h2')].find((h) => h.textContent === name)?.parentElement
+
+  it('puts cost and warnings first and keeps every inscription and output available', async () => {
+    const first = outputs[0] as (typeof outputs)[number]
+    await showMarket({
+      outputs: [
+        { ...first, address: null, script: { hex: '6a01ab', data: true } },
+        { ...first, own: 'ordinals' },
+        ...outputs.slice(2),
+      ],
+    })
+    const assets = section('Inscriptions to receive')
+    const payments = section('Purchase outputs')
+    const notices = noticesIn(screen())
+    for (const warning of [
+      'Settlement has a high fee.',
+      'Restoring Buyer may miss a payment',
+      'Restoring Royalties may miss a payment',
+      'Other wallet',
+      'signed a listing',
+    ]) {
+      expect(
+        positionOf(notices.find((notice) => notice.textContent?.includes(warning))),
+      ).toBeLessThan(positionOf(assets))
+    }
+    expect(positionOf(section('Wallet spend'))).toBeLessThan(positionOf(assets))
+    expect(positionOf(section('Network fee'))).toBeLessThan(positionOf(payments))
+    const lastId = inscriptions.at(-1)?.id as string
+    expect(assets?.textContent).not.toContain(lastId)
+    await click(buttonNamed(`Show all ${inscriptions.length}`))
+    expect(assets?.textContent).toContain(lastId)
+    const rows = () => [...(payments?.querySelectorAll('li') ?? [])]
+    expect(rows()).toHaveLength(firstOutputCount)
+    expect(rows()[0]?.textContent).toContain('6a01ab')
+    expect(rows()[1]?.textContent).toContain('Your protected address')
+    await click(buttonNamed(`Show all ${outputs.length}`))
+    expect(rows()).toHaveLength(outputs.length)
+  })
+
+  it('shows the lot payout first and warns when separately priced items share a recovery', async () => {
+    const coins = [asset, { ...asset, outpoint: `${'cd'.repeat(32)}:0` }].map((coin) => ({
+      ...coin,
+      sellingWallet: null,
+    }))
+    await showMarket({ operation: 'listing', assets: coins })
+    const assets = section('Inscriptions to list')
+    expect(noticesIn(screen()).map((notice) => notice.textContent)).toContain(
+      `You signed a listing containing ${asset.outpoint} with a payout of 0.0003 BTC.`,
+    )
+    expect(positionOf(section('Payout for the whole lot'))).toBeLessThan(positionOf(assets))
+    const custody = noticesIn(screen()).find((notice) =>
+      notice.textContent?.includes('recovery phrase alone'),
+    )
+    expect(positionOf(custody)).toBeLessThan(positionOf(assets))
+    expect(custody?.textContent).not.toContain('share one recovery')
+    await showMarket({
+      operation: 'listing',
+      assets: coins,
+      payouts: [
+        ...view.payouts,
+        { address: 'bcrt1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq', value: '40000' },
+      ],
+    })
+    expect(
+      noticesIn(screen()).some((notice) => notice.textContent?.includes('share one recovery')),
+    ).toBe(true)
   })
 })

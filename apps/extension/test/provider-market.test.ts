@@ -1,0 +1,378 @@
+import { gapLimit, networks, parseAddress, verifyBip322Simple } from '@saffron/core'
+import { type MarketAccount, type ProviderUtxo, providerErrorCodes } from '@saffron/provider'
+import { base64, hex } from '@scure/base'
+import { p2tr, p2tr_ms, p2wpkh, SigHash, Transaction } from '@scure/btc-signer'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { approvalView, approve, rejectApproval } from '../src/background/provider/approvals'
+import { connectedRecord } from '../src/background/provider/connections'
+import { commitDestinations } from '../src/background/provider/market-account'
+import { setOutpointLocked } from '../src/background/services/coin-control'
+import { currentReceiveAddresses } from '../src/background/services/receive'
+import { syncActiveWallet } from '../src/background/services/sync'
+import {
+  addLedgerWallet,
+  addMnemonicWallet,
+  addPrivateKeyWallet,
+  requireActiveWallet,
+  selectWallet,
+} from '../src/background/services/wallets'
+import { updateAccountState } from '../src/background/state/state-store'
+import { externalAddress, type FakeChain, fakeInscriptionId } from './fake-chain'
+import {
+  call,
+  connect,
+  failureOf,
+  origin,
+  page,
+  stopWatching,
+  waitingRequest,
+  watchApprovalWindows,
+} from './provider-harness'
+import {
+  activeAccountState,
+  mnemonic,
+  ordinalsAddress,
+  paymentAddress,
+  startWallet,
+} from './service-setup'
+import { ledgerOf } from './software-ledger'
+
+let chain: FakeChain
+beforeEach(async () => {
+  chain = await startWallet()
+  watchApprovalWindows()
+})
+afterEach(stopWatching)
+
+function challenge(address: string, domain = new URL(origin).host) {
+  return {
+    address,
+    message: [
+      'ORD.NET wallet verification',
+      `Domain: ${domain}`,
+      `Address: ${address}`,
+      `Nonce: ${'ab'.repeat(16)}`,
+      'Issued At: 2026-01-01T00:00:00.000Z',
+      'Expiration Time: 2026-01-01T00:10:00.000Z',
+    ].join('\n'),
+  }
+}
+const payouts = (count: number) =>
+  call('getMarketDestinations', { purpose: 'payout', count }) as Promise<string[]>
+const read = () => call('getMarketAccount', {}) as Promise<MarketAccount>
+
+describe('market account', () => {
+  it('keeps both proof keys stable when an ordinary receive rotates and signs both exact challenges in one approval', async () => {
+    await connect()
+    const first = await read()
+    chain.fund(first.payment.address, 20_000n)
+    await syncActiveWallet()
+    expect((await currentReceiveAddresses())?.payment).not.toBe(first.payment.address)
+    expect(await read()).toEqual(first)
+    const pair = {
+      ordinals: challenge(first.ordinals.address),
+      payment: challenge(first.payment.address),
+    }
+    const answer = call('signMarketMessages', pair)
+    const id = await waitingRequest(page.requests.length + 1)
+    expect(await approvalView(id)).toMatchObject({
+      kind: 'sign-message',
+      messages: Object.entries(pair).map(([purpose, proof]) => ({
+        text: proof.message,
+        signer: { address: proof.address, purpose },
+      })),
+    })
+    await approve(id, { walletId: (await requireActiveWallet()).id })
+    const signatures = (await answer) as { ordinals: string; payment: string }
+    for (const role of ['ordinals', 'payment'] as const) {
+      const { address, message } = pair[role]
+      expect(
+        verifyBip322Simple({
+          address,
+          message,
+          signature: signatures[role],
+          network: networks.regtest,
+        }),
+      ).toBe(true)
+    }
+    await expect(
+      call('signMarketMessages', {
+        ...pair,
+        payment: challenge(first.payment.address, 'elsewhere.example'),
+      }),
+    ).rejects.toMatchObject({ code: providerErrorCodes.invalidParams })
+  })
+  it('requires a connection and a recovery phrase', async () => {
+    expect((await failureOf(read())).code).toBe(providerErrorCodes.unauthorized)
+    await addPrivateKeyWallet({ name: 'Private', privateKey: '01'.repeat(32), scriptType: 'p2tr' })
+    await connect()
+    for (const method of [
+      'getMarketAccount',
+      'getMarketFundingUtxos',
+      'signMarketMessages',
+      'signMarketPackage',
+    ] as const) {
+      expect((await failureOf(call(method, {}))).code).toBe(providerErrorCodes.unsupported)
+    }
+    expect(page.requests).toHaveLength(1)
+  })
+  it('scans past rune-bearing coins and quotes the native SegWit key of each clean receive and change output', async () => {
+    const page = (cursor: number, size: number) =>
+      call('getMarketFundingUtxos', { cursor, size }) as Promise<{
+        utxos: ProviderUtxo[]
+        nextCursor: number | null
+      }>
+    expect((await failureOf(page(0, 100))).code).toBe(providerErrorCodes.unauthorized)
+    await connect()
+    const receive = await paymentAddress('receive', 1)
+    const change = await paymentAddress('change', 1)
+    const spendable = [receive, change, receive, change]
+      .map((address) => chain.fund(address, 20_000n))
+      .sort()
+    const rune = spendable.shift() as string
+    chain.runeOutpoints.add(rune)
+    chain.fund(change, 100_000n, { confirmed: false })
+    const locked = chain.fund(receive, 200_000n)
+    const inscribed = chain.fund(change, 300_000n)
+    chain.inscribe(inscribed, fakeInscriptionId('asset on payment address'))
+    await syncActiveWallet()
+    await setOutpointLocked(locked, true)
+    expect(await page(0, 1)).toEqual({ utxos: [], nextCursor: 1 })
+    const start = chain.requests.length
+    const rest = await page(1, 100)
+    expect(rest.nextCursor).toBeNull()
+    expect(rest.utxos.map((coin) => `${coin.txid}:${coin.vout}`)).toEqual(spendable)
+    expect(new Set(rest.utxos.map((coin) => coin.address))).toEqual(new Set([receive, change]))
+    for (const coin of rest.utxos) {
+      const key = p2wpkh(hex.decode(coin.pubkey), networks.regtest.addressFormat)
+      expect(coin).toMatchObject({
+        address: key.address,
+        scriptPk: hex.encode(key.script),
+        satoshis: 20_000,
+      })
+    }
+    expect(chain.requests.slice(start).filter((url) => url.endsWith('/outputs'))).toHaveLength(1)
+    chain.disableRuneIndex()
+    const unchecked = await page(0, 100)
+    expect(unchecked.utxos.map((coin) => `${coin.txid}:${coin.vout}`)).toEqual([rune, ...spendable])
+    await expect(page(500, 100)).resolves.toEqual({ utxos: [], nextCursor: null })
+  })
+  it('previews the same unused addresses until one signing reserves them, then refuses a stale quote', async () => {
+    await connect()
+    const wallet = await connectedRecord(origin)
+    const shown = await ordinalsAddress()
+    const quotes = await payouts(2)
+    expect(await payouts(2)).toEqual(quotes)
+    expect(quotes).toEqual([await paymentAddress('receive', 0), await paymentAddress('receive', 1)])
+    await commitDestinations(wallet, origin, shown, quotes, [], [], new Set())
+    await expect(
+      commitDestinations(wallet, origin, shown, quotes, [], [], new Set()),
+    ).rejects.toThrow('no longer fresh')
+    expect(await payouts(1)).toEqual([await paymentAddress('receive', 2)])
+    const rest = await payouts(gapLimit - 2)
+    await commitDestinations(wallet, origin, shown, rest, [], [], new Set())
+
+    const pastGap = [await paymentAddress('receive', gapLimit)]
+
+    expect(await call('getMarketDestinations', { purpose: 'change', count: 1 })).toEqual(pastGap)
+    expect(await payouts(1)).toEqual(pastGap)
+  })
+})
+
+const chainNetwork = networks.regtest
+const scriptOf = (address: string) => parseAddress(address, chainNetwork).scriptPubKey
+const encode = (transaction: Transaction) => base64.encode(transaction.toPSBT(0))
+function input(point: string, script: Uint8Array, amount: bigint) {
+  const [txid = '', vout] = point.split(':')
+  return { txid, index: Number(vout), sequence: 0xfffffffd, witnessUtxo: { script, amount } }
+}
+async function signPackage(request: unknown) {
+  const answer = call('signMarketPackage', request)
+  const id = await waitingRequest(page.requests.length + 1)
+  const view = await approvalView(id)
+  expect(view.kind, JSON.stringify(view)).toBe('market-package')
+  await approve(id, { walletId: (await requireActiveWallet()).id })
+  return {
+    view,
+    signed: ((await answer) as string[]).map((psbt) => Transaction.fromPSBT(base64.decode(psbt))),
+  }
+}
+
+it('signs a reviewed listing and its purchase with a different recovery phrase, before the parent is published', async () => {
+  await connect()
+  const seller = await read()
+  const carrier = chain.fund(seller.ordinals.address, 777n)
+  chain.inscribe(carrier, fakeInscriptionId('market asset'))
+  // The marketplace can collect signatures before its coinbase anchor matures for broadcast.
+  const anchor = chain.fund(externalAddress, 500n, { coinbase: true })
+  const anchorScript = scriptOf(externalAddress)
+
+  // Twenty payouts reserved first put this listing's past the gap a seed restore scans.
+  await commitDestinations(
+    await connectedRecord(origin),
+    origin,
+    seller.ordinals.address,
+    await payouts(gapLimit),
+    [],
+    [],
+    new Set(),
+  )
+
+  const [payout] = await payouts(1)
+
+  expect(payout).toBe(await paymentAddress('receive', gapLimit))
+  const internal = hex.decode(seller.ordinals.publicKey).slice(1)
+  const sellerOutput = p2tr(internal).tweakedPubkey
+  const cosigner = hex.decode('79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798')
+  const pass = p2tr(
+    sellerOutput,
+    { script: p2tr_ms(2, [sellerOutput, cosigner]).script },
+    chainNetwork.addressFormat,
+    true,
+  )
+  const transfer = new Transaction()
+  transfer.addInput({
+    ...input(carrier, scriptOf(seller.ordinals.address), 777n),
+    tapInternalKey: internal,
+  })
+  transfer.addInput(input(anchor, anchorScript, 500n))
+  transfer.addOutput({ script: pass.script, amount: 777n })
+  transfer.addOutput({ script: anchorScript, amount: 470n })
+  const passthrough = input(`${transfer.id}:0`, pass.script, 777n)
+  const sale = new Transaction()
+  sale.addInput({
+    ...passthrough,
+    tapLeafScript: pass.tapLeafScript ?? [],
+    sighashType: SigHash.SINGLE_ANYONECANPAY,
+  })
+  sale.addOutput({ script: scriptOf(payout ?? ''), amount: 10_777n })
+  const recovery = new Transaction()
+  recovery.addInput({
+    ...passthrough,
+    tapInternalKey: sellerOutput,
+    tapMerkleRoot: pass.tapMerkleRoot,
+    sighashType: SigHash.ALL_ANYONECANPAY,
+  })
+  recovery.addOutput({ script: scriptOf(seller.ordinals.address), amount: 777n })
+  const listingRequest = {
+    version: 1,
+    kind: 'listing',
+    parents: [],
+    psbts: [transfer, sale, recovery].map(encode),
+  }
+  const beforeRunes = failureOf(call('signMarketPackage', listingRequest))
+  const pending = await waitingRequest(page.requests.length + 1)
+  expect(await approvalView(pending)).toMatchObject({ kind: 'market-package', warnings: [] })
+  chain.runeOutpoints.add(anchor)
+  await expect(approve(pending, { walletId: (await requireActiveWallet()).id })).rejects.toThrow(
+    'changed while this window was open',
+  )
+  expect(await approvalView(pending)).toMatchObject({ warnings: [expect.stringContaining(anchor)] })
+  await rejectApproval(pending)
+  expect(await beforeRunes).toMatchObject({ code: providerErrorCodes.userRejected })
+  expect(await payouts(1)).toEqual([payout])
+  chain.disableRuneIndex()
+  const listed = await signPackage(listingRequest)
+  const { id: sellerId, name: sellerName } = await requireActiveWallet()
+  const sellerWallet = { id: sellerId, name: sellerName }
+  expect(listed.view).toMatchObject({
+    warnings: [expect.stringContaining('rune balances are unknown')],
+    payouts: [{ address: payout, value: '10777' }],
+    walletsPastRestoreWindow: [sellerWallet],
+  })
+  expect(listed.signed[1]?.getInput(0).tapScriptSig).toHaveLength(1)
+  expect(listed.signed[2]?.getInput(0).tapKeySig).toBeDefined()
+
+  const [royaltyAddress] = await payouts(1)
+  expect(royaltyAddress).toBe(await paymentAddress('receive', gapLimit + 1))
+  // A restore now reaches the signed payout at 20, but misses the royalty at 21.
+  chain.fund(await paymentAddress('receive', 0), 5_000n)
+  await syncActiveWallet()
+
+  const ledger = await addLedgerWallet({
+    name: 'Nano',
+    network: 'regtest',
+    keys: (await ledgerOf()).keys,
+  })
+  await updateAccountState(ledger.id, 'regtest', (account) => ({
+    ...account,
+    issuedReceiveIndex: gapLimit - 1,
+  }))
+  const ledgerRoyalty = await paymentAddress('receive', gapLimit)
+
+  await addMnemonicWallet({ name: 'Buyer', mnemonic, passphrase: 'test buyer' })
+  await connect()
+  const buyer = await read()
+  const funding = chain.fund(buyer.payment.address, 100_000n, { coinbase: true })
+  const protectedFunding = chain.fund(buyer.ordinals.address, 2_000n)
+  const fundingInscription = fakeInscriptionId('buyer funding')
+  chain.inscribe(protectedFunding, fundingInscription)
+  // A restore of the buyer reaches both royalty indexes.
+  chain.fund(await paymentAddress('receive', 1), 5_000n)
+  chain.runeOutpoints.add(funding)
+  const pendingFunding = chain.fund(buyer.payment.address, 1_000n, { confirmed: false })
+  const purchaseAnchor = chain.fund(externalAddress, 330n, { confirmed: false })
+  await syncActiveWallet()
+  const [change] = (await call('getMarketDestinations', {
+    purpose: 'change',
+    count: 1,
+  })) as string[]
+  const settle = new Transaction()
+  settle.addInput(input(`${transfer.id}:1`, anchorScript, 470n))
+  settle.addInput(input(purchaseAnchor, anchorScript, 330n))
+  settle.addInput(sale.getInput(0))
+  settle.addInput(input(funding, scriptOf(buyer.payment.address), 100_000n))
+  settle.addInput(input(protectedFunding, scriptOf(buyer.ordinals.address), 2_000n))
+  settle.addInput(input(pendingFunding, scriptOf(buyer.payment.address), 1_000n))
+  settle.addOutput({ script: anchorScript, amount: 800n })
+  settle.addOutput({ script: scriptOf(buyer.ordinals.address), amount: 777n })
+  settle.addOutput(sale.getOutput(0))
+  settle.addOutput({ script: scriptOf(royaltyAddress ?? ''), amount: 100n })
+  settle.addOutput({ script: scriptOf(ledgerRoyalty), amount: 100n })
+  settle.addOutput({ script: scriptOf(await paymentAddress('change', 0)), amount: 100n })
+  settle.addOutput({ script: scriptOf(change ?? ''), amount: 100n })
+  const changeValue = settle.fee - 1_000n
+  settle.addOutput({ script: scriptOf(change ?? ''), amount: changeValue })
+  const purchaseRequest = {
+    version: 1,
+    kind: 'purchase',
+    expectedSpendSats: Number(103_000n - changeValue),
+    psbts: [encode(settle)],
+    parents: [hex.encode(transfer.unsignedTx)],
+  }
+  const purchased = await signPackage(purchaseRequest)
+  expect(purchased.view).toMatchObject({
+    assets: [{ sellingWallet: expect.any(String) }],
+    leaving: purchaseRequest.expectedSpendSats.toString(),
+    warnings: expect.arrayContaining([
+      expect.stringContaining('coinbase maturity'),
+      expect.stringContaining(`Input ${purchaseAnchor} is unconfirmed`),
+      expect.stringContaining(`Input ${pendingFunding} is unconfirmed`),
+      expect.stringContaining('rune balances are unknown'),
+      expect.stringContaining(fundingInscription),
+    ]),
+    walletsPastRestoreWindow: [sellerWallet, { id: ledger.id, name: ledger.name }],
+  })
+  expect(
+    purchased.view.kind === 'market-package' && purchased.view.outputs.map(({ own }) => own),
+  ).toEqual([null, 'ordinals', null, null, null, 'receive', 'receive', 'change'])
+  expect(purchased.signed[0]?.getInput(3).partialSig).toHaveLength(1)
+  expect(purchased.signed[0]?.getInput(3).finalScriptWitness).toBeUndefined()
+  expect(purchased.signed[0]?.getInput(4).tapKeySig).toBeDefined()
+  expect(purchased.signed[0]?.getInput(5).partialSig).toHaveLength(1)
+  expect(await call('getMarketDestinations', { purpose: 'change', count: 1 })).not.toContain(change)
+  await selectWallet(ledger.id)
+  expect((await activeAccountState()).reservedReceiveIndexes).toEqual([gapLimit])
+  await selectWallet(sellerId)
+  expect(await payouts(1)).toEqual([await paymentAddress('receive', gapLimit + 2)])
+
+  // A checkout quoted in the buyer's account was reopened with the seller's account selected.
+  const before = chain.requests.length
+  const stale = failureOf(call('signMarketPackage', purchaseRequest))
+  const requestId = await waitingRequest(page.requests.length + 1)
+  const refusal = await approvalView(requestId)
+  expect(chain.requests.slice(before).some((url) => url.includes(funding.slice(0, 64)))).toBe(false)
+  expect(refusal).toMatchObject({ kind: 'refused', problem: expect.stringMatching(/funding/i) })
+  await rejectApproval(requestId)
+  expect(await stale).toMatchObject({ code: providerErrorCodes.invalidParams })
+})

@@ -14,7 +14,7 @@ export type PsbtEncoding = 'hex' | 'base64'
 export type SitePsbtCall = SitePsbtRequest & { encoding: PsbtEncoding }
 
 export const maximumPsbts = 20
-// A transaction nodes relay (100,000 vB) has fewer inputs, at 41 vB or more each.
+// Bound the input options a page can ask the provider to read in one request.
 export const maximumToSignInputs = 2_500
 export const maximumSighashTypes = 16
 

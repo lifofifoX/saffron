@@ -50,6 +50,12 @@ export const usedAddressNote =
 export const usedAddressesNote =
   'A used address still receives. A fresh one for each payment keeps them apart.'
 
+export function payoutAddressLabel({ unavailable }: ListedPaymentAddress): string | null {
+  if (unavailable === 'payout') return 'Reserved for payout'
+  if (unavailable === 'legacy-reservation') return 'Previously reserved range'
+  return null
+}
+
 // What tells a payment address apart in the list of them: coins on it now, a payment that has
 // since left it, or no payment yet.
 export type PaymentAddressState = 'holding' | 'used' | 'unused'

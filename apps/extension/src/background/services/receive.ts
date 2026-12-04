@@ -181,17 +181,21 @@ export function listedPaymentAddresses(
   limit = lastRecoverableIndex(accountState.confirmedReceiveIndex),
 ): ListedPaymentAddress[] {
   const used = new Set(accountState.usedReceiveIndexes)
+  const reserved = new Set(accountState.reservedReceiveIndexes)
+  const listingPayouts = new Set(accountState.listings.map(({ address }) => address))
   const last = Math.max(
     accountState.issuedReceiveIndex,
     Math.min(shownPaymentIndex(accountState), limit),
   )
   const indexes = Array.from({ length: last + 1 }, (_, index) => index)
   return [...indexes, ...[...used].filter((index) => index > last).sort((a, b) => a - b)].map(
-    (index) => ({
-      index,
-      address: addresses.payment('receive', index).address,
-      used: used.has(index),
-      ...(index > limit && { unavailable: true }),
-    }),
+    (index) => {
+      const address = addresses.payment('receive', index).address
+      const entry: ListedPaymentAddress = { index, address, used: used.has(index) }
+      if (reserved.has(index) || listingPayouts.has(address)) entry.unavailable = 'payout'
+      else if (index <= accountState.reservedReceiveIndex) entry.unavailable = 'legacy-reservation'
+      else if (index > limit) entry.unavailable = true
+      return entry
+    },
   )
 }

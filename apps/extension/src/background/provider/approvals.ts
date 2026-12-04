@@ -40,6 +40,7 @@ type Pending = {
   hidesReads: boolean // its site hears no reasons, so nothing of how long its views read either
   problem: string | null // what the window last showed as blocking the request
   problemCode: ProviderErrorCode // what the site hears of that problem
+  actionProblem: RequestProblem | null // the last approval attempt's refusal, shown in the footer
   mayHaveGoneOut: ProviderFailure | null // once an approval's broadcast may have gone out
   loads: Promise<unknown> // the view's loads, one after another
   loading: number
@@ -89,6 +90,7 @@ export async function requestApproval<Result>(
       hidesReads,
       problem: null,
       problemCode: providerErrorCodes.invalidParams,
+      actionProblem: null,
       mayHaveGoneOut: null,
       loads: Promise.resolve(),
       loading: 0,
@@ -121,16 +123,11 @@ export async function requestApproval<Result>(
   return settled.result as Result
 }
 
-// What a site sent that Saffron refuses once the window can read the wallet, with nothing else to
-// show. The window shows it with the usual way to pause the site, and the site gets it, with its
-// code, when the window closes, if it may hear why (reasonsFor); any other failure of a view stays
-// in the window.
-export class RequestProblem extends Error {
-  readonly code: ProviderErrorCode
-
+// A refusal the site may hear with its code (reasonsFor). It can come from the view or from
+// checking the same request again when the user approves.
+export class RequestProblem extends ProviderError {
   constructor(message: string, code: ProviderErrorCode = providerErrorCodes.invalidParams) {
-    super(message)
-    this.code = code
+    super({ code, message })
   }
 }
 
@@ -164,6 +161,7 @@ export async function approvalView(requestId: string): Promise<ApprovalWindowVie
   entry.loads = load.catch(() => undefined)
   entry.loading += 1
   entry.problem = null
+  entry.actionProblem = null
   entry.problemCode = providerErrorCodes.invalidParams
 
   const view: ApprovalView = await load
@@ -195,6 +193,7 @@ export async function approve(requestId: string, choice: ApprovalChoice): Promis
   if (entry.problem) throw new Error(entry.problem)
 
   entry.performing = true
+  entry.actionProblem = null
 
   const performing = entry.approval.perform(choice)
 
@@ -210,6 +209,7 @@ export async function approve(requestId: string, choice: ApprovalChoice): Promis
   } catch (error) {
     const unanswered = entry.mayHaveGoneOut
 
+    if (error instanceof RequestProblem && entry.loading === 0) entry.actionProblem = error
     entry.mayHaveGoneOut ??= broadcastUnknownOf(error)
 
     // With its window or its site gone, nobody can act on the failure here, so the request ends.
@@ -352,6 +352,7 @@ function afterHiddenReads<Result>(origin: string, view: () => Promise<Result>): 
 // site may hear it. One whose broadcast may have gone out says so, whoever asked.
 function refusal(entry: Pending, hearsWhy: boolean): ProviderFailure {
   if (entry.mayHaveGoneOut) return entry.mayHaveGoneOut
+  if (entry.actionProblem && hearsWhy) return failureOf(entry.actionProblem)
   if (!entry.problem || !hearsWhy) return rejected
 
   return heardFailure(entry.problemCode, entry.problem)

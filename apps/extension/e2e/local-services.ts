@@ -1,3 +1,4 @@
+import { defaultEndpoints } from '@saffron/chain'
 import { localFakesPort } from '../../api/test/fakes'
 import { testDappPort } from '../dev/test-dapp-port'
 import { localCollectionsApiUrl } from '../src/config/collections'
@@ -26,3 +27,21 @@ export const collectionFakesControlUrl = `http://127.0.0.1:${localFakesPort}/con
 
 // Esplora through a proxy on another port, a custom server on a host the manifest already grants.
 export const proxiedEsploraUrl = 'http://127.0.0.1:3092'
+
+// Marketplace tests can also use a separate Compose project with rune and address indexing.
+function withRegtestPort(address: string, port: string | undefined): string {
+  const url = new URL(address)
+
+  if (port) url.port = port
+
+  return url.origin
+}
+
+export const marketEsploraUrl = withRegtestPort(
+  defaultEndpoints.regtest.esploraUrl,
+  process.env.REGTEST_ESPLORA_PORT,
+)
+export const marketOrdUrl = withRegtestPort(
+  defaultEndpoints.regtest.ordUrl,
+  process.env.REGTEST_ORD_PORT,
+)

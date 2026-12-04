@@ -6,20 +6,28 @@ import {
   inputOutpoints,
   networks,
   outpointOf,
+  type PaidFee,
+  rawTransactionVirtualSize,
   readRawTransaction,
+  reviewInscriptionDestinations,
+  type WalletUtxo,
 } from '@saffron/core'
+import type { BroadcastInscriptionTransfer } from '../../shared/approval-types'
 import { browsingSyncMilliseconds } from '../../shared/sync-age'
 import type { WalletNetwork } from '../../shared/wallet-types'
 import { requireActiveSite } from '../provider/connections'
-import type { WalletRecord } from '../state/wallet-state'
+import { loadWalletState } from '../state/state-store'
+import { accountStateFor, type WalletRecord } from '../state/wallet-state'
+import { ownAddressesForAccount } from './address-discovery'
 import { chainClients } from './chain-clients'
+import { type InscriptionNamer, inscriptionNamer } from './inscription-names'
 import { reserveLocalPayouts } from './local-payouts'
 import { recordPendingSpends, type SpendScope, spentElsewhere } from './pending-spends'
+import { readPreviousValues } from './psbt-signing'
 import { checkActivityFirst } from './send'
 import { requireSameSession } from './session'
-import { rethrowAsChainRead, siteSync } from './site-sync'
+import { ChainReadError, rethrowAsChainRead, siteSync } from './site-sync'
 import { invalidateSync } from './sync'
-import { ownAddressesOf } from './wallet-addresses'
 
 export type BroadcastReview = {
   transactionHex: string
@@ -32,22 +40,26 @@ export type BroadcastReview = {
   }[]
   inputs: string[]
   ownOutpoints: string[] // the wallet's coins it spends
+  paid: PaidFee | null
+  inscriptionWarnings: string[]
+  inscriptionTransfers: BroadcastInscriptionTransfer[]
 }
 
 const spentAlreadyMessage = 'A coin this spends already went out in another transaction.'
 
-// What a site's transaction pays and which of the wallet's coins it spends, from a read at most
-// as old as Home's.
+// The Broadcast window takes a fresh read so ord can identify inscriptions since signing.
 export async function reviewBroadcast(
   record: WalletRecord,
   network: WalletNetwork,
   transactionHex: string,
+  showWarnings = true,
 ): Promise<BroadcastReview> {
   const scope = { walletId: record.id, network }
-  const sync = await siteSync(record, network, browsingSyncMilliseconds)
+  const sync = await siteSync(record, network, showWarnings ? 0 : browsingSyncMilliseconds)
   const transaction = readRawTransaction(transactionHex)
-  const coins = new Set(sync.utxos.map(outpointOf))
-  const ownAddress = ownAddressesOf(sync)
+  const coins = new Map(sync.utxos.map((coin) => [outpointOf(coin), coin]))
+  const account = accountStateFor(await loadWalletState(), record.id, network)
+  const ownAddress = ownAddressesForAccount(sync.addresses, account)
   const inputs = inputOutpoints(transactionHex)
   const outputs = Array.from({ length: transaction.outputsLength }, (_, position) => {
     const output = transaction.getOutput(position)
@@ -62,17 +74,99 @@ export async function reviewBroadcast(
     }
   })
 
-  const review = {
+  const review: BroadcastReview = {
     transactionHex,
     txid: transaction.id,
     outputs,
     inputs,
     ownOutpoints: inputs.filter((outpoint) => coins.has(outpoint)),
+    paid: null,
+    inscriptionWarnings: [],
+    inscriptionTransfers: [],
   }
 
   if (await spentByAnother(scope, review)) throw new Error(spentAlreadyMessage)
+  if (showWarnings) {
+    const values = await readPreviousValues(inputs, network)
+    for (const [outpoint, value] of values) {
+      const coin = coins.get(outpoint)
+      if (coin && coin.value !== value) {
+        throw new ChainReadError(
+          `The wallet amount for ${outpoint} disagrees with its funding transaction.`,
+        )
+      }
+    }
+    Object.assign(
+      review,
+      inscriptionWarnings(
+        review,
+        coins,
+        values,
+        inscriptionNamer(sync.snapshot),
+        record.kind === 'miniscript',
+      ),
+    )
+
+    let fee = -outputs.reduce((sum, output) => sum + output.value, 0n)
+    for (const point of inputs) {
+      const value = values.get(point)
+      if (value === undefined) return review
+      fee += value
+    }
+    if (fee >= 0n) {
+      review.paid = {
+        fee,
+        virtualSize: rawTransactionVirtualSize(transaction, transactionHex.length / 2),
+      }
+    }
+  }
 
   return review
+}
+
+function inscriptionWarnings(
+  { inputs, outputs }: BroadcastReview,
+  coins: ReadonlyMap<string, WalletUtxo>,
+  values: ReadonlyMap<string, bigint>,
+  named: InscriptionNamer,
+  protectsPaymentAddresses: boolean,
+) {
+  const lastCarrier = inputs.findLastIndex((point) => (coins.get(point)?.inscriptionCount ?? 0) > 0)
+  const carriers = inputs.slice(0, lastCarrier + 1).map((outpoint, index) => {
+    const coin = coins.get(outpoint)
+    return {
+      index,
+      outpoint,
+      value: values.get(outpoint) ?? null,
+      own: !!coin,
+      inscriptions: coin?.inscriptions ?? [],
+      inscriptionCount: coin?.inscriptionCount ?? 0,
+    }
+  })
+  const { wallet } = reviewInscriptionDestinations(carriers, outputs, protectsPaymentAddresses)
+  const inscriptionTransfers: BroadcastInscriptionTransfer[] = wallet.flatMap(
+    ({ spent, message, output }) =>
+      message
+        ? [
+            {
+              ...spent,
+              message,
+              address: output === null ? null : (outputs[output]?.address ?? null),
+              inscriptions: spent.inscriptions.map(named),
+            },
+          ]
+        : [],
+  )
+  const warnings: string[] = []
+  if (inputs.some((point) => coins.get(point)?.indexed === false)) {
+    warnings.push(
+      'ord has not indexed every wallet input. This transaction could spend unknown inscriptions.',
+    )
+  }
+  return {
+    inscriptionWarnings: warnings,
+    inscriptionTransfers,
+  }
 }
 
 // The transaction is out once Esplora takes it, so recording its spends can't fail the request.

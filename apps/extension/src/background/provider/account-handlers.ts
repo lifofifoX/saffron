@@ -1,5 +1,10 @@
 import { createOrdClient, defaultEndpoints } from '@saffron/chain'
-import { carriesInscriptions, minimumFeeRate, receiveWindowFullMessage } from '@saffron/core'
+import {
+  carriesInscriptions,
+  minimumFeeRate,
+  receiveWindowFullMessage,
+  type WalletUtxo,
+} from '@saffron/core'
 import {
   type Balance,
   type BalanceV2,
@@ -136,16 +141,20 @@ export const accountHandlers: Record<AccountMethod, ProviderHandler> = {
     )
 
     await readSiteAccount(wallet, origin)
-    return coins.slice(cursor, cursor + size).map((coin) => ({
-      txid: coin.txid,
-      vout: coin.vout,
-      satoshis: Number(coin.value),
-      scriptPk: coin.scriptPubKey,
-      address: coin.address,
-      pubkey: coin.spend.kind === 'key' ? coin.spend.publicKey : '',
-    }))
+    return coins.slice(cursor, cursor + size).map(providerUtxoOf)
   },
   getVersion: async () => browser.runtime.getManifest().version,
+}
+
+export function providerUtxoOf(coin: WalletUtxo): ProviderUtxo {
+  return {
+    txid: coin.txid,
+    vout: coin.vout,
+    satoshis: Number(coin.value),
+    scriptPk: coin.scriptPubKey,
+    address: coin.address,
+    pubkey: publicKeyOf(coin),
+  }
 }
 
 // Resolve the addresses the site asked for before granting it access. A WBIP payment read can
@@ -266,6 +275,6 @@ async function syncForWallet(wallet: ConnectedWallet): Promise<SyncResult> {
 }
 
 // A miniscript address has no single key, so it gets none.
-function publicKeyOf(address: WalletAddress): string {
-  return address.spend.kind === 'key' ? address.spend.publicKey : ''
+export function publicKeyOf({ spend }: Pick<WalletAddress, 'spend'>): string {
+  return spend.kind === 'key' ? spend.publicKey : ''
 }

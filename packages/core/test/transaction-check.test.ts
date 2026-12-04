@@ -341,6 +341,22 @@ describe('ownAddressLookup', () => {
     expect(lookup(`change-${gapLimit}`)).toBeNull()
   })
 
+  it('knows the receive lane a full gap past the last address handed out', () => {
+    const handedOut = 3 * gapLimit
+    const lookup = ownAddressLookup(
+      { ordinalsChain: true, ordinals: (index) => `ordinals-${index}`, payment },
+      { receive: [3], change: [], ordinals: [], handedOutReceive: handedOut },
+    )
+
+    expect(lookup(`receive-${handedOut + gapLimit}`)).toEqual({
+      role: 'receive',
+      index: handedOut + gapLimit,
+      used: false,
+    })
+    expect(lookup(`receive-${handedOut + gapLimit + 1}`)).toBeNull()
+    expect(lookup(`change-${gapLimit}`)).toBeNull()
+  })
+
   it('knows only the first ordinals address where the lane is one address', () => {
     const lookup = ownAddressLookup(
       { ordinalsChain: false, ordinals: firstOrdinalsOnly('ordinals'), payment },
