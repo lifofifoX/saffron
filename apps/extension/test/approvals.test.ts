@@ -113,21 +113,15 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('a site that keeps asking', () => {
+describe('pausing a site', () => {
   afterEach(() => {
     vi.useRealTimers()
   })
 
-  it('can be paused for a minute once it asks again after being turned away', async () => {
+  it('pauses a site for a minute from its first request, refusal included', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: 1_000_000 })
 
-    const first = slowRequest(deferred())
-
-    expect(await approvalView(await waitingRequest())).toMatchObject({ askedAgain: false })
-    await fakeBrowser.windows.remove((await fakeBrowser.windows.getAll()).at(-1)?.id ?? -1)
-    expect(await failureOf(first)).toMatchObject({ code: providerErrorCodes.userRejected })
-
-    const second = requestApproval(
+    const first = requestApproval(
       {
         origin: 'https://portal.example',
         reasonsFor: 'any site',
@@ -136,16 +130,15 @@ describe('a site that keeps asking', () => {
       },
       site.signal,
     )
-    const secondId = await waitingRequest(2)
-    const askedAtOnce = second.catch(() => slowRequest(deferred()))
+    const firstId = await waitingRequest()
+    const askedAtOnce = first.catch(() => slowRequest(deferred()))
 
-    expect(await approvalView(secondId)).toMatchObject({
+    expect(await approvalView(firstId)).toMatchObject({
       kind: 'refused',
       problem: localContactMessage,
-      askedAgain: true,
     })
-    await rejectApproval(secondId, true)
-    expect(await failureOf(second)).toEqual(rejectedInSaffron)
+    await rejectApproval(firstId, true)
+    expect(await failureOf(first)).toEqual(rejectedInSaffron)
 
     // vi.waitFor moves the fake clock on as it polls.
     const pausedAt = Date.now()
@@ -154,13 +147,13 @@ describe('a site that keeps asking', () => {
       code: providerErrorCodes.userRejected,
       message: pausedSiteMessage,
     })
-    expect(requests).toHaveLength(2)
+    expect(requests).toHaveLength(1)
 
     vi.setSystemTime(pausedAt + sitePauseMilliseconds)
 
     const later = slowRequest(deferred())
 
-    expect(await approvalView(await waitingRequest(3))).toMatchObject({ askedAgain: false })
+    expect(await approvalView(await waitingRequest(2))).toMatchObject({ kind: 'miniscript-key' })
     site.abort()
     await later.catch(() => undefined)
   })

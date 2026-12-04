@@ -112,7 +112,6 @@ describe('getMiniscriptKey', () => {
       hasLedger: false,
       proof: null,
       problem: null,
-      askedAgain: false,
     })
 
     await approve(requestId, { walletId: parentWalletId })
@@ -559,12 +558,10 @@ describe('addMiniscriptWallet', () => {
     })
     const misnamedId = await waitingRequest(2)
 
-    // Turned away a moment ago, the site can be paused from the refusal too.
     expect(await approvalView(misnamedId)).toEqual({
       kind: 'refused',
       origin,
       problem: "Name each of the wallet's 2 keys",
-      askedAgain: true,
     })
     await rejectApproval(misnamedId)
     expect(await failureOf(misnamed)).toEqual(rejectedInSaffron)
@@ -975,7 +972,6 @@ describe('opening a wallet in the portal', () => {
       origin: portalUrl,
       wallet: { walletId, name: 'Vault', network: 'regtest' },
       problem: null,
-      askedAgain: false,
     })
 
     await approve(requestId, { walletId })

@@ -14,7 +14,6 @@ const outputCount = firstOutputCount + 40
 const actions: ApprovalActions = {
   approve: async () => undefined,
   reject: async () => undefined,
-  rejectAndPause: null,
 }
 
 function outputRows(): Element[] {

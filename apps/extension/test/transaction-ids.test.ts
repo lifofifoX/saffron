@@ -320,7 +320,6 @@ describe('transaction IDs and outpoints', () => {
     const actions = {
       approve: async () => undefined,
       reject: async () => undefined,
-      rejectAndPause: null,
     }
 
     await show(h(TransactionApproval, { view, actions }))

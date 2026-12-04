@@ -311,6 +311,3 @@ export type ApprovalOptions = {
 export type LedgerSignatures =
   | { kind: 'psbts'; psbts: InputSignature[][] }
   | { kind: 'messages'; messages: string[]; vaultSession: number }
-
-// The window also offers to pause a site that asks again within a minute of being turned away.
-export type ApprovalWindowView = ApprovalView & { askedAgain: boolean }

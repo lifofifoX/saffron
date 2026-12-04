@@ -53,7 +53,6 @@ async function showWindow(seeds: KeyView['seeds']): Promise<ReturnType<typeof vi
   const actions: ApprovalActions = {
     approve: approved,
     reject: async () => undefined,
-    rejectAndPause: null,
   }
 
   await show(h(KeyApproval, { view: viewOf(seeds), actions }))

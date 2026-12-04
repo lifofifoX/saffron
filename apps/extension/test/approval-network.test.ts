@@ -11,7 +11,6 @@ import { screen, show } from './popup-render'
 const actions: ApprovalActions = {
   approve: async () => undefined,
   reject: async () => undefined,
-  rejectAndPause: null,
 }
 const address = 'bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080'
 

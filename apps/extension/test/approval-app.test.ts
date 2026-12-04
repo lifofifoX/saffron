@@ -6,7 +6,15 @@ import type { RemoteAppState } from '../src/shared/wallet-types'
 import { ApprovalApp } from '../src/ui/pages/approve/approval-app'
 import { askForApprovalView, cancelAskedApprovalView } from '../src/ui/pages/approve/early-view'
 import { appState } from '../src/ui/stores/app'
-import { remoteWalletState, screen, serve, settle, show, walletSnapshot } from './popup-render'
+import {
+  menuItemNamed,
+  remoteWalletState,
+  screen,
+  serve,
+  settle,
+  show,
+  walletSnapshot,
+} from './popup-render'
 
 function lockedState(): RemoteAppState {
   const state = remoteWalletState()
@@ -66,6 +74,30 @@ describe('an approval window loading its view', () => {
       expect.objectContaining({
         operation: 'approval.reject',
         payload: { requestId: 'request', pauseSite: false },
+      }),
+    )
+  })
+
+  it('can reject and pause the site while loading', async () => {
+    const state = remoteWalletState()
+    const { requests } = serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+      if (request.operation === 'approval.reject') return { ok: true, result: null }
+
+      return 'hold'
+    })
+
+    appState.value = { ...state, snapshot: null }
+    await show(h(ApprovalApp, { requestId: 'request', origin: 'https://site.example' }))
+    await settle()
+
+    menuItemNamed('More reject options', 'Reject, and pause this site for a minute')?.click()
+    await settle()
+
+    expect(requests).toContainEqual(
+      expect.objectContaining({
+        operation: 'approval.reject',
+        payload: { requestId: 'request', pauseSite: true },
       }),
     )
   })
@@ -147,7 +179,6 @@ describe('prefetched approval views', () => {
     walletId: 'first',
     walletName: 'Main',
     account: 'bcrt1qaccount',
-    askedAgain: false,
     problem: null,
   }
 
@@ -167,6 +198,31 @@ describe('prefetched approval views', () => {
 
     expect(requests.filter(({ operation }) => operation === 'approval.view')).toHaveLength(1)
     expect(screen().textContent).toContain('Address the site gets')
+  })
+
+  it('rejects and pauses from a loaded view through the Reject menu', async () => {
+    const state = remoteWalletState()
+    const { requests } = serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+      if (request.operation === 'approval.view') return { ok: true, result: connectView }
+      if (request.operation === 'approval.reject') return { ok: true, result: null }
+
+      return 'hold'
+    })
+
+    appState.value = { ...state, snapshot: null }
+    await show(h(ApprovalApp, { requestId: 'request', origin: 'https://site.example' }))
+    await settle()
+
+    menuItemNamed('More reject options', 'Reject, and pause this site for a minute')?.click()
+    await settle()
+
+    expect(requests).toContainEqual(
+      expect.objectContaining({
+        operation: 'approval.reject',
+        payload: { requestId: 'request', pauseSite: true },
+      }),
+    )
   })
 
   it('discards a prefetched view when Saffron opens locked and reloads after unlock', async () => {

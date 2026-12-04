@@ -66,7 +66,7 @@ describe("a miniscript wallet's send window", () => {
           ledger: null,
           problem: null,
         },
-        actions: { approve, reject: noAction, rejectAndPause: null },
+        actions: { approve, reject: noAction },
       }),
     )
 

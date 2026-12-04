@@ -9,7 +9,6 @@ import { screen, serve, show } from './popup-render'
 const actions: ApprovalActions = {
   approve: async () => undefined,
   reject: async () => undefined,
-  rejectAndPause: null,
 }
 
 const ordinalsAddress = 'bcrt1p7d86ep54kqwzyke26cz6uux398tmweaf0valsqtc3aukp22wvzsq7aanpq'

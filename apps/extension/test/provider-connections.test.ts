@@ -84,19 +84,6 @@ beforeEach(async () => {
 afterEach(stopWatching)
 
 describe('connecting', () => {
-  it('offers the pause to a page that reloads itself to open its window again', async () => {
-    call('requestAccounts', {}).catch(() => undefined)
-    expect((await approvalView(await waitingRequest(1))).askedAgain).toBe(false)
-
-    // The page reloads: its port closes, and Saffron drops the request and its window.
-    page.site.abort()
-    page.site = new AbortController()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-
-    call('requestAccounts', {}).catch(() => undefined)
-    expect((await approvalView(await waitingRequest(2))).askedAgain).toBe(true)
-  })
-
   it('opens no window for a page that left while Saffron read whether the site is paused', async () => {
     const read = fakeBrowser.storage.session.get.bind(fakeBrowser.storage.session)
 

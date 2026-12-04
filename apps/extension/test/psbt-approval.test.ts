@@ -140,7 +140,7 @@ async function showPsbts(
         ledger,
         problem: null,
       },
-      actions: { approve, reject: noAction, rejectAndPause: null },
+      actions: { approve, reject: noAction },
     }),
   )
 }
@@ -753,7 +753,7 @@ describe('market package reviews', () => {
     show(
       h(MarketApproval, {
         view: { ...view, ...changes },
-        actions: { approve: noAction, reject: noAction, rejectAndPause: null },
+        actions: { approve: noAction, reject: noAction },
       }),
     )
   const section = (name: string) =>

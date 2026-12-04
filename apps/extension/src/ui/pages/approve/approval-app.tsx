@@ -4,7 +4,7 @@ import { useEffect } from 'preact/hooks'
 import { browser } from 'wxt/browser'
 import { OperationError } from '../../../messaging/client'
 import { approvalPortName } from '../../../provider/provider-messages'
-import type { ApprovalOptions, ApprovalWindowView } from '../../../shared/approval-types'
+import type { ApprovalOptions, ApprovalView } from '../../../shared/approval-types'
 import { watchLock } from '../../session/lock'
 import { watchUserActivity } from '../../session/user-activity'
 import {
@@ -36,13 +36,12 @@ const stoppedMessage = 'Saffron stopped while this request waited. Close this wi
 
 export type ApprovalActions = {
   approve: (walletId: string, options?: Partial<ApprovalOptions>) => Promise<void>
-  reject: () => Promise<void>
-  rejectAndPause: (() => Promise<void>) | null // for a site that asked again within a minute
+  reject: (pauseSite?: boolean) => Promise<void>
 }
 
 // origin: the site that asked, from the service worker, shown while the view loads.
 export function ApprovalApp({ requestId, origin }: { requestId: string; origin: string }) {
-  const view = useSignal<ApprovalWindowView | null>(null)
+  const view = useSignal<ApprovalView | null>(null)
   const failure = useSignal<string | null>(null)
   const state = appState.value
   const unlocked = Boolean(state?.vault.unlocked)
@@ -147,8 +146,8 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
 
   if (!unlocked) return <UnlockScreen offersReset={false} />
 
-  const reject = async () => {
-    await perform('approval.reject', { requestId, pauseSite: false })
+  const reject = async (pauseSite = false) => {
+    await perform('approval.reject', { requestId, pauseSite })
   }
 
   if (!view.value) return <LoadingApproval origin={origin} reject={reject} />
@@ -167,11 +166,6 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
       })
     },
     reject,
-    rejectAndPause: view.value.askedAgain
-      ? async () => {
-          await perform('approval.reject', { requestId, pauseSite: true })
-        }
-      : null,
   }
 
   switch (view.value.kind) {

@@ -1,10 +1,10 @@
 import { browser } from 'wxt/browser'
 import { sendOperation } from '../../../messaging/client'
-import type { ApprovalWindowView } from '../../../shared/approval-types'
+import type { ApprovalView } from '../../../shared/approval-types'
 import { sessionKeys } from '../../../shared/storage-keys'
 
 export type AskedApprovalViewResult =
-  | { kind: 'view'; view: ApprovalWindowView }
+  | { kind: 'view'; view: ApprovalView }
   | { kind: 'locked' }
   | { kind: 'reload' }
 

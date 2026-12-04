@@ -3,7 +3,7 @@ import type { InputSignature, MnemonicWordCount, ScriptType } from '@saffron/cor
 import type { LedgerAccountKeys } from '@saffron/ledger'
 import type { BackupFile } from '@saffron/miniscript'
 import type { ProposalDraftPayment } from '@saffron/provider'
-import type { ApprovalOptions, ApprovalWindowView, ImportReview } from '../shared/approval-types'
+import type { ApprovalOptions, ApprovalView, ImportReview } from '../shared/approval-types'
 import type { AutoLock } from '../shared/auto-lock'
 import type { Surface } from '../shared/surface'
 import type {
@@ -171,7 +171,7 @@ export type OperationMap = {
   'settings.forgetPortal': Operation<{ origin: string }, null>
   'settings.setCollections': Operation<{ enabled: boolean }, null>
   'settings.setInscriptionAddresses': Operation<{ addresses: InscriptionAddresses }, null>
-  'approval.view': Operation<{ requestId: string }, ApprovalWindowView>
+  'approval.view': Operation<{ requestId: string }, ApprovalView>
   'approval.approve': Operation<
     {
       requestId: string

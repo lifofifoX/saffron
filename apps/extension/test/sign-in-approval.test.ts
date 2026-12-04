@@ -33,9 +33,7 @@ it('shows the chosen seed’s miniscript wallets and uses that seed to sign in',
     ],
   }
 
-  await show(
-    h(SignInApproval, { view, actions: { approve, reject: vi.fn(), rejectAndPause: null } }),
-  )
+  await show(h(SignInApproval, { view, actions: { approve, reject: vi.fn() } }))
 
   const picker = screen().querySelector<HTMLSelectElement>('select[aria-label="Sign in as"]')
   if (!picker) throw new Error('Missing sign-in wallet picker')

@@ -6,6 +6,7 @@ import { scrollToEndMessage, useReviewEnd } from '../../hooks/review-end'
 import { useSettledWindow } from '../../hooks/settled-window'
 import { errorMessage } from '../../stores/app'
 import type { ApprovalActions } from './approval-app'
+import { RejectButton } from './reject-button'
 
 type ApprovalLayoutProps = {
   origin: string
@@ -47,7 +48,6 @@ export function ApprovalLayout({
   const [error, setError] = useState<string | null>(null)
   const settledWindow = useSettledWindow()
   const reviewEnd = useReviewEnd()
-  const { rejectAndPause } = actions
   const asksToScroll = approveLabel !== null && problem === null && !working && !reviewEnd.shown
 
   async function run(action: () => Promise<void>) {
@@ -144,9 +144,10 @@ export function ApprovalLayout({
           </p>
         )}
         <div class={approveLabel ? 'grid grid-cols-2 gap-2' : 'grid'}>
-          <Button variant="secondary" disabled={working} onClick={() => run(actions.reject)}>
-            Reject
-          </Button>
+          <RejectButton
+            disabled={working}
+            onReject={(pauseSite) => run(() => actions.reject(pauseSite))}
+          />
           {approveLabel && (
             <Button
               loading={working}
@@ -166,11 +167,6 @@ export function ApprovalLayout({
             </Button>
           )}
         </div>
-        {rejectAndPause && (
-          <Button variant="ghost" fullWidth disabled={working} onClick={() => run(rejectAndPause)}>
-            Reject, and pause this site for a minute
-          </Button>
-        )}
       </footer>
     </div>
   )

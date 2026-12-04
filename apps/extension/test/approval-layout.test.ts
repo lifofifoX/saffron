@@ -4,7 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { scrollToEndMessage } from '../src/ui/hooks/review-end'
 import { settleMilliseconds } from '../src/ui/hooks/settled-window'
 import { ApprovalLayout } from '../src/ui/pages/approve/approval-layout'
-import { buttonNamed, frameMilliseconds, handResize, resized, screen, show } from './popup-render'
+import {
+  buttonLabelled,
+  buttonNamed,
+  focusedDuring,
+  frameMilliseconds,
+  handResize,
+  menuItemNamed,
+  resized,
+  screen,
+  show,
+  toggleMenu,
+} from './popup-render'
 
 type WindowMeasure = 'screenX' | 'screenY' | 'outerWidth' | 'outerHeight'
 
@@ -75,7 +86,7 @@ async function showLayout(
       title: 'Sign PSBT',
       approveLabel: 'Approve',
       walletId: 'first',
-      actions: { approve, reject, rejectAndPause: reject },
+      actions: { approve, reject },
     }),
   )
 }
@@ -257,7 +268,7 @@ describe('the approval window', () => {
         approveLabel: 'Send',
         walletId: 'first',
         problem: 'This send expired. Reject this request, then ask the site again.',
-        actions: { approve: noAction, reject: noAction, rejectAndPause: null },
+        actions: { approve: noAction, reject: noAction },
       }),
     )
 
@@ -280,7 +291,6 @@ describe('the approval window', () => {
         actions: {
           approve: noAction,
           reject: () => Promise.reject(new Error('This request is no longer waiting.')),
-          rejectAndPause: noAction,
         },
       }),
     )
@@ -296,7 +306,11 @@ describe('the approval window', () => {
     expect(notices?.textContent).toContain('This request is no longer waiting.')
     expect(classes).toEqual(expect.arrayContaining(['max-h-40', 'overflow-y-auto', 'break-words']))
     expect(notices?.querySelector('button')).toBeNull()
-    expect(screen().querySelectorAll('footer button')).toHaveLength(2)
+    expect(buttonNamed('Reject')).toBeDefined()
+    expect(buttonLabelled('More reject options')).toBeDefined()
+    expect(
+      menuItemNamed('More reject options', 'Reject, and pause this site for a minute'),
+    ).toBeDefined()
   })
 
   it('turns Approve on only once it has been in view a moment, and again after each blur', async () => {
@@ -542,17 +556,68 @@ describe('the approval window', () => {
   })
 
   it('rejects, and rejects and pauses the site, at any scroll', async () => {
-    for (const label of ['Reject', 'Reject, and pause this site for a minute']) {
-      const reject = vi.fn(noAction)
+    const reject = vi.fn(noAction)
 
-      await showLongRequest(noAction, reject)
-      await act(() => {
-        buttonNamed(label)?.dispatchEvent(new window.Event('click'))
-      })
-      await show(null)
+    await showLongRequest(noAction, reject)
+    await act(() => {
+      buttonNamed('Reject')?.dispatchEvent(new window.Event('click'))
+    })
+    await show(null)
 
-      expect(reject).toHaveBeenCalledTimes(1)
-    }
+    expect(reject).toHaveBeenCalledTimes(1)
+    expect(reject).toHaveBeenLastCalledWith(false)
+
+    reject.mockClear()
+    await showLongRequest(noAction, reject)
+    await act(() => {
+      menuItemNamed(
+        'More reject options',
+        'Reject, and pause this site for a minute',
+      )?.dispatchEvent(new window.Event('click'))
+    })
+    await show(null)
+
+    expect(reject).toHaveBeenCalledTimes(1)
+    expect(reject).toHaveBeenLastCalledWith(true)
+  })
+
+  it('focuses the pause item when the Reject menu opens, and closes it while working', async () => {
+    const pending = Promise.withResolvers<undefined>()
+
+    await showLayout(undefined, () => pending.promise)
+    await waitFor(settleMilliseconds)
+
+    const trigger = buttonLabelled('More reject options')
+    const pauseItem = menuItemNamed(
+      'More reject options',
+      'Reject, and pause this site for a minute',
+    )
+    const menu = screen().querySelector('[role="menu"][aria-label="More reject options"]')
+    let closes = 0
+
+    Object.assign(menu ?? {}, {
+      hidePopover() {
+        closes += 1
+      },
+    })
+
+    expect(trigger?.getAttribute('aria-expanded')).toBe('false')
+
+    const focused = await focusedDuring(() => toggleMenu('More reject options', 'open'))
+
+    expect(trigger?.getAttribute('aria-expanded')).toBe('true')
+    expect(focused).toEqual([pauseItem])
+
+    await click()
+
+    expect(closes).toBe(1)
+    expect(trigger?.disabled).toBe(true)
+    expect(pauseItem?.disabled).toBe(true)
+
+    await act(async () => {
+      pending.resolve(undefined)
+      await pending.promise
+    })
   })
 
   // A notice that comes while approving, such as a Ledger's, makes the footer taller and can push

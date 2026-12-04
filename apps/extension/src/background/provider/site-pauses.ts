@@ -1,10 +1,6 @@
 import { sessionKeys } from '../../shared/storage-keys'
 import { readStorage, updateSession } from '../storage/extension-storage'
 
-type SiteRecord = { dismissedAt: number | null; pausedUntil: number | null }
-
-const unknownSite: SiteRecord = { dismissedAt: null, pausedUntil: null }
-
 export const sitePauseMilliseconds = 60_000
 
 export const pausedSiteMessage =
@@ -12,43 +8,18 @@ export const pausedSiteMessage =
 
 // Kept in session storage: the service worker may sleep within the minute.
 export async function isPaused(origin: string): Promise<boolean> {
-  const { pausedUntil } = await siteRecord(origin)
+  const pausedUntil = (await pausedSites())[origin]
 
-  return pausedUntil !== null && Date.now() < pausedUntil
-}
-
-// A site that asks again within a minute of being turned away can be paused for a minute.
-export async function askedAgain(origin: string): Promise<boolean> {
-  const { dismissedAt } = await siteRecord(origin)
-
-  return dismissedAt !== null && Date.now() - dismissedAt < sitePauseMilliseconds
-}
-
-export async function recordDismissal(origin: string): Promise<void> {
-  await updateSite(origin, (record) => ({ ...record, dismissedAt: Date.now() }))
+  return typeof pausedUntil === 'number' && Date.now() < pausedUntil
 }
 
 export async function pauseSite(origin: string): Promise<void> {
-  await updateSite(origin, (record) => ({
-    ...record,
-    pausedUntil: Date.now() + sitePauseMilliseconds,
-  }))
-}
-
-async function siteRecord(origin: string): Promise<SiteRecord> {
-  return (await siteRecords())[origin] ?? unknownSite
-}
-
-async function updateSite(
-  origin: string,
-  update: (record: SiteRecord) => SiteRecord,
-): Promise<void> {
-  await updateSession<Record<string, SiteRecord>>(sessionKeys.sitePauses, (records) => ({
+  await updateSession<Record<string, number>>(sessionKeys.sitePauses, (records) => ({
     ...records,
-    [origin]: update(records?.[origin] ?? unknownSite),
+    [origin]: Date.now() + sitePauseMilliseconds,
   }))
 }
 
-async function siteRecords(): Promise<Record<string, SiteRecord>> {
-  return (await readStorage<Record<string, SiteRecord>>('session', sessionKeys.sitePauses)) ?? {}
+async function pausedSites(): Promise<Record<string, number>> {
+  return (await readStorage<Record<string, number>>('session', sessionKeys.sitePauses)) ?? {}
 }

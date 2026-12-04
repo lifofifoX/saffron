@@ -429,12 +429,12 @@ Saffron remembers the tab's document, not a connection, so its service worker ca
 ## Errors
 
 Saffron uses EIP-1193 style errors: `{ code, message }`.
-When Saffron refuses a recipient because of a local address book entry, its window shows the reason and offers **Reject**, with the option to pause a site that has asked again.
+When Saffron refuses a recipient because of a local address book entry, its window shows the reason and offers **Reject**, with the option to pause the site.
 Dismissing the window returns the standard `4001` rejection even to a trusted portal.
 
 | Code | Meaning |
 |---|---|
-| 4001 | The user rejected or closed the approval window, or the site is paused: after a rejection, a site that asks again within a minute can be paused for a minute, and until then every method that opens a window answers `4001` at once. A site that isn't a trusted portal also gets it when the Connect window or a portal method's window refuses, or the method fails once approved ([portal-api.md](portal-api.md)) |
+| 4001 | The user rejected or closed the approval window, or the site is paused: an approval window's **Reject** menu can pause a site for a minute, and until then every method that opens a window answers `4001` at once. A site that isn't a trusted portal also gets it when the Connect window or a portal method's window refuses, or the method fails once approved ([portal-api.md](portal-api.md)) |
 | 4100 | Unauthorized: the site isn't connected, or the page is on an ord server Saffron reads; to a trusted portal, also that the wallet can't connect yet |
 | 4200 | Unsupported: Saffron can't do this with the connected wallet |
 | 4901 | Unsupported network: the request names another network than mainnet |

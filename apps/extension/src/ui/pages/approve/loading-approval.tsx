@@ -1,7 +1,8 @@
-import { Button, Notice, SaffronMark } from '@saffron/ui'
+import { Notice, SaffronMark } from '@saffron/ui'
 import { useState } from 'preact/hooks'
 import { footerClass } from '../../components/screen'
 import { errorMessage } from '../../stores/app'
+import { RejectButton } from './reject-button'
 
 // A view can read the chain for seconds, so the window says so, and the user can still say no.
 export function LoadingApproval({
@@ -9,17 +10,17 @@ export function LoadingApproval({
   reject,
 }: {
   origin: string
-  reject: () => Promise<void>
+  reject: (pauseSite?: boolean) => Promise<void>
 }) {
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  async function rejectRequest() {
+  async function rejectRequest(pauseSite: boolean) {
     setWorking(true)
     setError(null)
 
     try {
-      await reject()
+      await reject(pauseSite)
     } catch (caught) {
       setError(errorMessage(caught))
       setWorking(false)
@@ -46,9 +47,7 @@ export function LoadingApproval({
         {error && <Notice>{error}</Notice>}
         {/* Reject's cell, where it stays once the view loads, so it never sits under Approve. */}
         <div class="grid grid-cols-2 gap-2">
-          <Button variant="secondary" loading={working} onClick={rejectRequest}>
-            Reject
-          </Button>
+          <RejectButton loading={working} onReject={rejectRequest} />
         </div>
       </footer>
     </div>

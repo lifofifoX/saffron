@@ -2084,7 +2084,7 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
   Each method checks what it can without the wallet (network, parameters, the descriptor itself, a backup's header) before a window opens.
   The engine reads the descriptor or backup only once the site holds its one waiting slot, so a site can't keep the engine busy, and nothing about a descriptor a site sent is cached.
   A backup opens with Saffron's seeds, so only once the window has unlocked Saffron.
-  The checks that need the unlocked wallet (which seed holds a key, whether it's already added) show in the window as a problem with Approve off; one that leaves nothing to show, such as a backup no seed opens, shows its reason alone, with Reject and, for a site that asks again, the pause.
+  The checks that need the unlocked wallet (which seed holds a key, whether it's already added) show in the window as a problem with Approve off; one that leaves nothing to show, such as a backup no seed opens, shows its reason alone, with Reject and its pause menu.
   A backup's descriptor the engine refuses shows Saffron's own reason, not the engine's, which repeats the site's text.
   Closing or rejecting such a window answers a trusted portal `-32602` with that problem, and any other site `4001` (section 11); only such a refusal reaches even a trusted portal (`RequestProblem` in `approvals.ts`; while a backup opens that is every error but a lock, Saffron's own, such as a damaged stored seed, included), and any other error in building the window's view, such as Saffron locking meanwhile, answers `4001`.
   Each request says who hears why it was refused, or failed once approved (`reasonsFor` on the approval in `approvals.ts`): any site, for a request about the wallet it's connected to, or only a trusted portal, for `requestAccounts`, `getMiniscriptKey`, `addMiniscriptWallet`, `signMiniscriptTransaction` and the portal's own methods.
@@ -2131,15 +2131,15 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
   They scroll in an area of their own, so however long they are, they can't push the buttons out either.
   Approving runs the action and checks the network again (and, for a key, that it's still the key the window showed), then closes the window, so a refusal shows in the window; if the user closed the window, or the site's tab went away, while it ran, the request ends with the refusal (its own code, such as `4901`, `-1003` for a failed read, or `-32603`; `4001` for a site that may not hear why) and the window closes.
   Rejecting is refused while the action runs.
-  Rejecting or closing the window answers `4001`; the site's tab closing or navigating away drops a request that isn't running and closes the window, and counts as a dismissal, so a page that reloads itself to open its window again meets the pause.
+  Rejecting or closing the window answers `4001`; the site's tab closing or navigating away drops a request that isn't running and closes the window.
   An approval whose broadcast may have gone out (**Lost broadcasts** in section 7) changes that for good (`broadcastUnknownOf` in `approvals.ts`): approving again sends the same transaction and answers its txid, and otherwise the request ends with `-1005` and Saffron's message, never `4001`, however it ends, a pause included.
   Every site hears it, whatever `reasonsFor` says: a site told the user rejected a payment that went out would ask for it again, and the message tells it nothing of the wallet, only that the user approved what it asked, as a txid would.
   A view loaded again after it, as after a lock, shows only that message, with nothing to approve, since a send's would build another transaction and pay twice.
   Approving again shows it too when the request has gone stale, where a stale request otherwise says to ask the site again (**Lost broadcasts** in section 7).
   The window holds a port of its own and sends on it every 20 seconds, so Chrome doesn't stop the service worker while the user reads.
-- **A site that keeps asking.** A site whose request comes within a minute of one the user rejected or closed gets a third button, **Reject, and pause this site for a minute**.
+- **Pausing a site.** Every approval window's **Reject** button carries a dropdown menu with **Reject, and pause this site for a minute**, while loading too (`RejectButton` in `ui/pages/approve/reject-button.tsx`).
   While paused, its requests answer `4001` without opening a window.
-  The pause and the last rejection live in session storage, since the service worker may sleep within the minute, so a lock ends them.
+  The pause lives in session storage, since the service worker may sleep within the minute, so a lock ends it.
 - **Connections** (Phase 3).
   The origins connected to a wallet on a network sit in that wallet's encrypted account state (`connectedSites`, read as none from states before Phase 3), so they lock with the vault and go with the wallet (`connections.ts`).
   Every wallet kind connects: a Ledger or miniscript wallet only on its own network, and a miniscript wallet only once its backup is saved (`connectProblem`), with a refused view (`RequestProblem` with `4100`) otherwise, whose reason only a trusted portal hears: any other site gets `4001`.

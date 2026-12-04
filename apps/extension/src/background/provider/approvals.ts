@@ -6,12 +6,12 @@ import {
   providerErrorCodes,
 } from '@saffron/provider'
 import { browser } from 'wxt/browser'
-import type { ApprovalOptions, ApprovalView, ApprovalWindowView } from '../../shared/approval-types'
+import type { ApprovalOptions, ApprovalView } from '../../shared/approval-types'
 import { approvalWindow, besideToolbar } from '../../shared/approval-window'
 import { StaleReviewError } from '../services/stale-review'
 import { isTrustedPortal } from '../services/trusted-portals'
 import { failureOf, heardFailure, rejected } from './site-failures'
-import { askedAgain, isPaused, pausedSiteMessage, pauseSite, recordDismissal } from './site-pauses'
+import { isPaused, pausedSiteMessage, pauseSite } from './site-pauses'
 
 // The wallet the window showed the request for (the seed for a miniscript request, else the
 // active wallet), and what else approving says.
@@ -143,7 +143,7 @@ export class RequestProblem extends ProviderError {
 // Until the latest loads, the window shows no problem, so a reject meanwhile is the user's. Once an
 // approval's broadcast may have gone out, a view loaded again, as after a lock, shows only that: a
 // send's would build another transaction, and approving it would pay twice.
-export async function approvalView(requestId: string): Promise<ApprovalWindowView> {
+export async function approvalView(requestId: string): Promise<ApprovalView> {
   const entry = requirePending(requestId)
   let problemCode: ProviderErrorCode = providerErrorCodes.invalidParams
   const load = entry.loads.then(() => {
@@ -185,7 +185,7 @@ export async function approvalView(requestId: string): Promise<ApprovalWindowVie
     entry.problemCode = problemCode
   }
 
-  return { ...view, askedAgain: await askedAgain(entry.approval.origin) }
+  return view
 }
 
 // The action runs before the window closes, so a refusal shows where the user approved.
@@ -243,7 +243,6 @@ export async function rejectApproval(requestId: string, pause = false): Promise<
   if (entry.performing) throw new Error('Saffron is already working on this request')
 
   // Written before the site hears, or one that asks again at once slips past the pause.
-  await recordDismissal(entry.approval.origin)
   if (pause) await pauseSite(entry.approval.origin)
 
   const hearsWhy = await hearsReasons(entry.approval)
@@ -265,11 +264,9 @@ export function approvalWindowClosed(windowId: number): void {
     }
 
     pending.delete(requestId)
-    // Recorded before the site hears, so asking again at once offers the pause.
-    Promise.all([
-      recordDismissal(entry.approval.origin).catch(() => undefined),
-      hearsReasons(entry.approval).catch(() => false),
-    ]).then(([, hearsWhy]) => entry.settle({ failure: refusal(entry, hearsWhy) }))
+    hearsReasons(entry.approval)
+      .catch(() => false)
+      .then((hearsWhy) => entry.settle({ failure: refusal(entry, hearsWhy) }))
   }
 }
 
@@ -336,8 +333,6 @@ function dropApproval(requestId: string): void {
   pending.delete(requestId)
   entry.settle({ failure: entry.mayHaveGoneOut ?? rejected })
   closeWindow(entry.windowId).catch(() => undefined)
-  // A page that reloads itself to open its window again meets the pause, as one closed does.
-  recordDismissal(entry.approval.origin).catch(() => undefined)
 }
 
 // What a site asking now hears, if its one slot is taken.

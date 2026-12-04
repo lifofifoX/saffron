@@ -153,7 +153,6 @@ describe('signInToPortal', () => {
         { walletId, name: 'Wallet 1', fingerprint: expectedFingerprint, miniscriptWallets: [] },
       ],
       problem: null,
-      askedAgain: false,
     })
 
     await approve(requestId, { walletId })
@@ -430,7 +429,6 @@ describe('proveMiniscriptKey', () => {
       statement,
       seed: { walletId, name: 'Wallet 1' },
       problem: null,
-      askedAgain: false,
     })
 
     await approve(requestId, { walletId })
