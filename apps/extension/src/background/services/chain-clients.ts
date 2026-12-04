@@ -57,7 +57,8 @@ export async function withFundingReads<T>(
   try {
     return await review(track)
   } catch (error) {
-    stopped.abort(error)
+    // Abort without reusing `error` so stopped reads never mistake it for a 404 or retryable status.
+    stopped.abort()
     await Promise.allSettled(active)
     throw error
   }

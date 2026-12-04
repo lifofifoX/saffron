@@ -698,8 +698,10 @@ interface OrdClient {      // ord server, Accept: application/json
   A read that fails in Saffron's own words alone, such as an address with more coins than the server lists, isn't a `ChainError`: where no read made for a site wraps it, a site that hears why hears those words with `-32603`.
 - **Unknown transactions.** `tx/:txid/status` answers `{"confirmed":false}` even for a txid Esplora never saw, so `transaction` reads `tx/:txid`, which answers 404.
   `readPreviousOutputs` avoids downloading full `tx/:txid` JSON by pairing `tx/:txid/status` with `tx/:txid/hex` (`decodedTransaction`), running both in parallel when uncached.
-  A review keeps only the funding outputs it uses. The session cache holds up to 100,000 characters of outpoint keys and script hex and clears on lock or endpoint change.
-  When every requested outpoint is cached, a confirmed `tx/:txid/status` reuses those outputs. An unconfirmed status still reads `/hex` to prove Esplora holds the transaction.
+  A review keeps only the funding outputs it uses.
+  The session cache holds up to 100,000 characters of outpoint keys and script hex and clears on lock or endpoint change.
+  When every requested outpoint is cached, a confirmed `tx/:txid/status` reuses those outputs.
+  An unconfirmed status still reads `/hex` to prove Esplora holds the transaction.
 - **No HTTP caching.** Esplora answers live endpoints with `cache-control: max-age`, so every chain request uses `cache: 'no-store'`.
   Otherwise a sync right after a payment reads the old balance.
 - **No redirects.** A redirect would send a request, with the addresses or outpoints in it (after a 307 or 308, a POST's body too), to whatever host it names, not one the user chose.
