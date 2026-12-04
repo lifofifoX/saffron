@@ -11,6 +11,7 @@ const tileTones: Record<TileTone, string> = {
 export const tileSizes = {
   row: { box: 'size-9', mark: 18 },
   heading: { box: 'size-11', mark: 22 },
+  preview: { box: 'size-14', mark: 24 },
 }
 
 type MarkTileProps = {

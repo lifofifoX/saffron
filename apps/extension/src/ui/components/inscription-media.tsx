@@ -18,13 +18,18 @@ import { frameGeneration, requestSvgDraw, svgShowing } from '../stores/sandbox-f
 import { clearStall } from '../stores/stalled-inscriptions'
 import { palette, theme } from '../stores/theme'
 
+export type ThumbnailInscription = Pick<
+  SnapshotInscription,
+  'id' | 'number' | 'contentType' | 'contentUrl'
+>
+
 type InscriptionMediaProps = {
   inscription: SnapshotInscription
-  variant: 'thumbnail' | 'full'
+  variant: Exclude<InscriptionVariant, 'icon'>
 }
 
 type InscriptionFrameProps = {
-  inscription: SnapshotInscription
+  inscription: ThumbnailInscription
   url: string
   rendering: SandboxContent['rendering']
   variant: InscriptionVariant
@@ -117,7 +122,7 @@ export function InscriptionMedia({ inscription, variant }: InscriptionMediaProps
 }
 
 // A coin row's square: the image itself, else what kind of content it is.
-export function InscriptionIcon({ inscription }: { inscription: SnapshotInscription }) {
+export function InscriptionIcon({ inscription }: { inscription: ThumbnailInscription }) {
   const [failed, setFailed] = useState(false)
   const rendering = contentRendering(inscription.contentType)
   const mark = (
@@ -369,7 +374,7 @@ function post(
   target.postMessage(message, '*', transfer)
 }
 
-function unshownMessage({ contentType, number }: SnapshotInscription): string {
+function unshownMessage({ contentType, number }: ThumbnailInscription): string {
   if (contentType) return "Saffron doesn't preview this kind of content."
   if (number !== null) return 'This inscription has no content type.'
 

@@ -5,31 +5,18 @@
 const emphasizedGroups = 2
 
 export function AddressText({ address, testId }: { address: string; testId?: string }) {
-  return <GroupedText text={address} emphasizesEnds testId={testId} />
-}
-
-// An inscription's ID in full, grouped the same way, but with no part standing out. Where someone
-// else chose the inscription, a few characters won't do: one can be made whose ID starts and ends
-// as another's does, and nothing behind an ID catches a lookalike as Send's check does an address.
-export function InscriptionIdText({ id, testId }: { id: string; testId?: string }) {
-  return <GroupedText text={id} emphasizesEnds={false} testId={testId} />
-}
-
-type GroupedTextProps = { text: string; emphasizesEnds: boolean; testId: string | undefined }
-
-function GroupedText({ text, emphasizesEnds, testId }: GroupedTextProps) {
-  const groups = groupsOf(text)
+  const groups = groupsOf(address)
 
   return (
     <span class="font-mono text-[13px] leading-relaxed" data-testid={testId}>
       {groups.map((group, position) => {
-        const atAnEnd = position < emphasizedGroups || position >= groups.length - emphasizedGroups
-        const emphasized = emphasizesEnds && atAnEnd
+        const emphasized =
+          position < emphasizedGroups || position >= groups.length - emphasizedGroups
 
         return (
           <span
             key={`${position}-${group}`}
-            class={`mr-[0.6ch] inline-block last:mr-0 ${groupClass(emphasized, emphasizesEnds)}`}
+            class={`mr-[0.6ch] inline-block last:mr-0 ${emphasized ? emphasizedClass : steppedBackClass}`}
           >
             {group}
           </span>
@@ -39,15 +26,24 @@ function GroupedText({ text, emphasizesEnds, testId }: GroupedTextProps) {
   )
 }
 
+// An inscription's ID in full, continuous with no spaces and with no part standing out. Where
+// someone else chose the inscription, a few characters won't do: one can be made whose ID starts
+// and ends as another's does, and nothing behind an ID catches a lookalike as Send's check does an
+// address.
+export function InscriptionIdText({ id, testId }: { id: string; testId?: string }) {
+  return (
+    <span
+      class="break-all font-mono text-xs leading-relaxed text-content-muted"
+      data-testid={testId}
+    >
+      {id}
+    </span>
+  )
+}
+
 // How the part of a value to check stands out, and how the rest steps back from it.
 export const emphasizedClass = 'font-semibold text-content'
 export const steppedBackClass = 'text-content-muted'
-
-function groupClass(emphasized: boolean, emphasizesEnds: boolean): string {
-  if (emphasized) return emphasizedClass
-
-  return emphasizesEnds ? steppedBackClass : 'text-content'
-}
 
 function groupsOf(text: string): string[] {
   return text.match(/.{1,4}/g) ?? []

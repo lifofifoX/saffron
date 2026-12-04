@@ -311,8 +311,12 @@ export type LedgerSigningRequest = LedgerWalletKeys & {
   lanes: StandardLane[]
 }
 
-// An inscription as a review names it: its ID, and its number where the wallet's read has one.
-export type InscriptionName = Pick<SnapshotInscription, 'id' | 'number'>
+// An inscription as a review names it: its ID, its number where the wallet's read has one, and its
+// thumbnail source when ord has answered its details.
+export type InscriptionName = Pick<SnapshotInscription, 'id' | 'number'> & {
+  contentType?: string | null
+  contentUrl?: string
+}
 
 export type PreviewInput = {
   outpoint: string

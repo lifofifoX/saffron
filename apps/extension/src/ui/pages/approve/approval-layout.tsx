@@ -1,4 +1,4 @@
-import { Button, groupClass, LinkIcon, Notice, SaffronMark } from '@saffron/ui'
+import { Badge, Button, groupClass, LinkIcon, Notice, SaffronMark } from '@saffron/ui'
 import type { ComponentChildren } from 'preact'
 import { useState } from 'preact/hooks'
 import { footerClass } from '../../components/screen'
@@ -11,6 +11,7 @@ type ApprovalLayoutProps = {
   origin: string
   originLabel?: string // label for the origin row when portalCard is true
   title: string
+  headerBadge?: string // quiet tag pinned at the right of the wallet bar
   portalCard?: boolean // the portal is the first row of a centered card review
   footerNote?: string // quiet one-line explanation above the footer buttons
   approveLabel: string | null // null for a request there is nothing to approve of
@@ -30,6 +31,7 @@ export function ApprovalLayout({
   origin,
   originLabel = 'Portal',
   title,
+  headerBadge,
   portalCard = false,
   footerNote,
   approveLabel,
@@ -80,6 +82,28 @@ export function ApprovalLayout({
             </dd>
           </dl>
         </header>
+      ) : walletName ? (
+        <>
+          <div class="flex h-11.5 shrink-0 items-center justify-between gap-2.5 border-b border-line px-4">
+            <div class="flex min-w-0 items-center gap-2.5">
+              <SaffronMark size={22} />
+              <span
+                class="min-w-0 truncate text-[15px] font-semibold"
+                title={walletName}
+                data-testid="approval-wallet"
+              >
+                {walletName}
+              </span>
+            </div>
+            {headerBadge && <Badge>{headerBadge}</Badge>}
+          </div>
+          <header class="shrink-0 px-4 pt-3 pb-1.5">
+            <h1 class="text-[17px] leading-snug font-semibold tracking-tight">{title}</h1>
+            <p class="mt-0.5 break-all text-xs text-content-muted" data-testid="approval-origin">
+              {origin}
+            </p>
+          </header>
+        </>
       ) : (
         <header class="flex shrink-0 items-center gap-3 px-4 pt-4 pb-2">
           <SaffronMark size={24} />
@@ -95,14 +119,7 @@ export function ApprovalLayout({
         ref={reviewEnd.area}
         class={`overflow-y-auto px-4 pb-4 ${portalCard ? 'min-h-0' : 'flex-1 pt-2'}`}
       >
-        <div ref={reviewEnd.content} class="flex flex-col gap-4 break-words">
-          {walletName && (
-            <Section label="Wallet">
-              <p class="break-words text-sm font-semibold" data-testid="approval-wallet">
-                {walletName}
-              </p>
-            </Section>
-          )}
+        <div ref={reviewEnd.content} class="flex flex-col gap-3 break-words">
           {children}
         </div>
       </main>

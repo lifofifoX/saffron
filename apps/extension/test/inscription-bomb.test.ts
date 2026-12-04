@@ -152,6 +152,7 @@ describe('a coin carrying thousands of inscriptions', () => {
     const ord = {
       inscriptions: async (asked: string[]) =>
         asked.map((id, number) => ({ id, number, contentType: null })),
+      contentUrl: (id: string) => `http://ord/content/${id}`,
     } as unknown as OrdClient
     const [first = '', second = ''] = ids
 
@@ -159,6 +160,8 @@ describe('a coin carrying thousands of inscriptions', () => {
     expect((await readInscriptionNamer(ids.slice(1), null, ord))(second)).toEqual({
       id: second,
       number: 0,
+      contentType: null,
+      contentUrl: `http://ord/content/${second}`,
     })
     expect((await readInscriptionNamer([first, first], null, ord))(first).number).toBe(0)
   })

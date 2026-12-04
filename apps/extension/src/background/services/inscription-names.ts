@@ -5,12 +5,24 @@ import { rethrowAsChainRead } from './site-sync'
 
 export type InscriptionNamer = (id: string) => InscriptionName
 
-// An inscription as a review names it: by its ID, and by its number where the wallet's read has
-// one, as the gallery shows it. Only the wallet's own inscriptions are read for theirs.
+// An inscription as a review names it: by its ID, and by its number and thumbnail source where the
+// wallet's read has them, as the gallery shows it. Only the wallet's own inscriptions are read for
+// theirs.
 export function inscriptionNamer(snapshot: WalletSnapshot): InscriptionNamer {
-  const numbers = new Map(snapshot.inscriptions.map(({ id, number }) => [id, number]))
+  const known = new Map(snapshot.inscriptions.map((inscription) => [inscription.id, inscription]))
 
-  return (id) => ({ id, number: numbers.get(id) ?? null })
+  return (id) => {
+    const inscription = known.get(id)
+
+    if (!inscription) return { id, number: null }
+
+    return {
+      id,
+      number: inscription.number,
+      contentType: inscription.contentType,
+      contentUrl: inscription.contentUrl,
+    }
+  }
 }
 
 // More inscriptions to name than ord is asked about at once.
@@ -35,5 +47,16 @@ export async function readInscriptionNamer(
 
   if (asked.some((id) => !details.has(id))) throw new UnnamedInscriptionsError()
 
-  return (id) => ({ id, number: details.get(id)?.number ?? null })
+  return (id) => {
+    const detail = details.get(id)
+
+    if (!detail) return { id, number: null }
+
+    return {
+      id,
+      number: detail.number,
+      contentType: detail.contentType,
+      contentUrl: ord.contentUrl(id),
+    }
+  }
 }

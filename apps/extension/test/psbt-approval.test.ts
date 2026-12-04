@@ -803,11 +803,11 @@ describe('market package reviews', () => {
     await showMarket({ operation: 'listing', assets: coins })
     const assets = section('Inscriptions to list')
     expect(positionOf(section('Payout for the whole lot'))).toBeLessThan(positionOf(assets))
-    const custody = noticesIn(screen()).find((notice) =>
-      notice.textContent?.includes('recovery phrase alone'),
-    )
-    expect(positionOf(custody)).toBeLessThan(positionOf(assets))
-    expect(custody?.textContent).not.toContain('share one recovery')
+    expect(section('Network fee')).toBeUndefined()
+    expect(assets?.textContent).not.toContain(asset.outpoint)
+    expect(
+      noticesIn(screen()).some((notice) => notice.textContent?.includes('share one recovery')),
+    ).toBe(false)
     await showMarket({
       operation: 'listing',
       assets: coins,
@@ -816,8 +816,36 @@ describe('market package reviews', () => {
         { address: 'bcrt1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq', value: '40000' },
       ],
     })
-    expect(
-      noticesIn(screen()).some((notice) => notice.textContent?.includes('share one recovery')),
-    ).toBe(true)
+    const shared = noticesIn(screen()).find((notice) =>
+      notice.textContent?.includes('share one recovery'),
+    )
+    expect(positionOf(shared)).toBeLessThan(positionOf(section('Inscriptions to list')))
+  })
+
+  it('shows a preview, copy actions, and a continuous inscription ID on a listing', async () => {
+    const single = {
+      ...asset,
+      sellingWallet: null,
+      value: '330',
+      inscriptions: [
+        {
+          id: listed,
+          number: 74007124,
+          contentType: 'text/html',
+          contentUrl: `http://ord/content/${listed}`,
+        },
+      ],
+    }
+
+    await showMarket({ operation: 'listing', warnings: [], assets: [single] })
+
+    expect(textOf('approval-wallet')).toBe('first')
+    expect(screen().querySelector('button[aria-label="Copy payout address"]')).not.toBeNull()
+    expect(screen().querySelector('button[aria-label="Copy inscription ID"]')).not.toBeNull()
+    expect(section('Inscriptions to list')?.textContent).toContain('Inscription #74007124')
+    expect(section('Inscriptions to list')?.textContent).toContain('330 SATS')
+    expect(section('Inscriptions to list')?.textContent).toContain(listed)
+    expect(section('Inscriptions to list')?.textContent).toContain('HTML')
+    expect(section('Inscriptions to list')?.textContent).not.toContain(single.outpoint)
   })
 })

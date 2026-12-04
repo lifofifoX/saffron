@@ -217,8 +217,8 @@ At checkout Saffron verifies that the connected wallet owns every buyer funding 
 Funding must be an unlocked coin the connected wallet can sign.
 If the site supplies a coin from the protected address or a coin with inscriptions, the approval names the funding outpoint and identifies any known inscriptions at risk.
 The wallet checks the whole inscription ranges, seller payout indexes, signing keys, allowed sighashes and recovery destinations.
-The approval pairs each independent listing with its payout or shows a single payout for the entire lot.
-Marketplace anchors pay the listing transfer fees.
+The approval pairs each independent listing with its payout or shows a single payout for the entire lot, with each inscription's preview, postage and whole ID.
+Marketplace anchors pay the listing transfer fees, so a listing approval omits the network fee row; a high estimated fee rate still triggers a warning below.
 To return the inscriptions intact, the broadcaster keeps the protected inputs in order and appends fee inputs after them.
 A purchase shows the wallet spend and the network fee before the inscriptions and outputs. The first ten outputs are visible, with **Show all** for the rest. An output without an address shows its script and identifies on-chain data.
 A warning about an inscription bought from another local wallet appears before the lists.

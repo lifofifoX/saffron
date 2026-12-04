@@ -1,7 +1,9 @@
 import type { WalletLayout } from '@saffron/core'
 import {
+  Badge,
   formatBitcoin,
   formatFeeRate,
+  formatSats,
   groupClass,
   InscriptionNames,
   inscriptionNoun,
@@ -17,6 +19,7 @@ import { ledgerListingNotice, ledgerPsbtPassMessage } from '../../format/ledger'
 import { firstOutputCount, useFirstRows } from '../../hooks/first-rows'
 import { signPsbtsOnLedger } from '../../ledger/ledger-device'
 import type { ApprovalActions } from './approval-app'
+import { ApprovalInscriptionList } from './approval-inscriptions'
 import { ApprovalLayout, Section } from './approval-layout'
 import { signOnLedgerLabel, useLedgerStep } from './ledger-step'
 import { OutputRow, ownLabelOf } from './output-address'
@@ -56,8 +59,15 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
       {specialSighashOnLedger && <Notice tone="warning">{ledgerListingNotice}</Notice>}
       {view.psbts.map((psbt, position) => (
         // Two PSBTs can share a txid, and a window's PSBTs never move.
-        <div key={position} class="flex flex-col gap-4" data-testid="approval-psbt">
-          {several && <h2 class="text-sm font-semibold">PSBT {position + 1}</h2>}
+        <div key={position} class="flex flex-col gap-3" data-testid="approval-psbt">
+          {several && (
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="text-sm font-semibold">PSBT {position + 1}</h2>
+              <Badge tone={psbt.commitment === 'partial' ? 'warning' : 'neutral'}>
+                {commitmentLabelOf(psbt.commitment)}
+              </Badge>
+            </div>
+          )}
           {psbt.commitment === 'listing' ? (
             <>
               <Warnings warnings={psbt.ownNotices} />
@@ -72,6 +82,13 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
       ))}
     </ApprovalLayout>
   )
+}
+
+function commitmentLabelOf(commitment: ApprovalPsbt['commitment']): string {
+  if (commitment === 'listing') return 'Listing'
+  if (commitment === 'partial') return 'Proposed'
+
+  return 'Whole transaction'
 }
 
 // Only independent whole transactions can be summed. An incoming payment can settle separately.
@@ -101,19 +118,20 @@ function Summary({ psbts, layout }: { psbts: ApprovalPsbt[]; layout: WalletLayou
   if (wholeSpend === 0n && !payments.length && !listed.length && !warnings.length) return null
 
   return (
-    <div class="flex flex-col gap-4" data-testid="approval-summary">
+    <div class="flex flex-col gap-3" data-testid="approval-summary">
       {wholeSpend > 0n && (
-        <Section label="Whole transactions">
-          <dl class="text-sm">
+        <section class={`px-3.5 py-3 ${groupClass}`}>
+          <h2 class="text-xs font-medium text-content-muted">Whole transactions</h2>
+          <dl class="mt-1.5 text-sm">
             <LeavingRow leaving={wholeSpend} testId="approval-summary-leaving" />
           </dl>
-        </Section>
+        </section>
       )}
       {payments.length > 0 && (
         <Section label="Payments">
-          <ul class="text-sm">
+          <ul class={`flex flex-col divide-y divide-line text-sm ${groupClass}`}>
             {payments.map(({ number, proposed, leaving }) => (
-              <li key={number} class="flex justify-between gap-3">
+              <li key={number} class="flex justify-between gap-3 px-3.5 py-2.5">
                 <span>
                   PSBT {number}
                   {proposed && ' (proposed)'}
@@ -121,7 +139,7 @@ function Summary({ psbts, layout }: { psbts: ApprovalPsbt[]; layout: WalletLayou
                 {leaving === null ? (
                   'Spend unknown'
                 ) : (
-                  <span>
+                  <span class="font-medium tabular-nums">
                     <CoinAmount sats={-BigInt(leaving)} signed /> BTC
                   </span>
                 )}
@@ -141,13 +159,13 @@ function Summary({ psbts, layout }: { psbts: ApprovalPsbt[]; layout: WalletLayou
             {shown.map(({ position, listing }) => (
               <li
                 key={`${position} ${listing.outpoint}`}
-                class="flex flex-col gap-1.5 px-3 py-2.5 text-xs"
+                class="flex flex-col gap-1.5 px-3.5 py-2.5 text-xs"
               >
                 <span class="flex justify-between gap-3">
                   <span class="min-w-0 font-medium">
                     PSBT {position + 1} lists {listedCoin(listing)}
                   </span>
-                  <span class="shrink-0 tabular-nums">
+                  <span class="shrink-0 font-semibold tabular-nums">
                     for {formatBitcoin(BigInt(listing.payment.value))} BTC
                   </span>
                 </span>
@@ -198,22 +216,25 @@ function ListingDetails({ psbt, layout }: DetailsProps) {
   return (
     <>
       {psbt.listings.map((listing) => (
-        <div key={listing.outpoint} class="flex flex-col gap-4">
+        <div key={listing.outpoint} class="flex flex-col gap-3">
           <Section label="Lists">
             <div
-              class={`flex flex-col gap-2 px-3 py-2.5 text-xs ${groupClass}`}
+              class={`flex flex-col gap-2.5 px-3.5 py-3 text-xs ${groupClass}`}
               data-testid="approval-listing"
             >
               <p class="flex justify-between gap-3">
-                <span class="min-w-0 font-medium">{listedTitle(listing.inscriptionCount)}</span>
-                <span class="shrink-0 tabular-nums">
+                <span class="min-w-0 font-medium text-content-muted">
+                  {listedTitle(listing.inscriptionCount)}
+                </span>
+                <span class="shrink-0 font-medium tabular-nums">
                   {formatBitcoin(BigInt(listing.value))} BTC
                 </span>
               </p>
               {listing.inscriptionCount > 0 && (
-                <InscriptionNames
+                <ApprovalInscriptionList
                   inscriptions={listing.inscriptions}
                   count={listing.inscriptionCount}
+                  size="small"
                 />
               )}
             </div>
@@ -239,51 +260,75 @@ function TransactionDetails({ psbt, layout }: DetailsProps) {
   const signing = psbt.inputs.filter(({ signs }) => signs)
   const signingRows = useFirstRows(signing, psbt.txid, firstOutputCount)
   const { shown, showAll } = useFirstRows(psbt.outputs, psbt.txid, firstOutputCount)
+  const signingTotal = signing.reduce((total, input) => total + BigInt(input.value ?? 0), 0n)
+  const leaving = psbt.leaving === null ? null : BigInt(psbt.leaving)
 
   return (
     <>
       {partial && <Warnings warnings={psbt.ownNotices} />}
-      <Section label="You sign">
-        <p class="text-sm" data-testid="approval-signing">
-          {signing.length} of {psbt.inputs.length} inputs,{' '}
-          {formatBitcoin(signing.reduce((total, input) => total + BigInt(input.value ?? 0), 0n))}{' '}
-          BTC
-        </p>
-        {partial && (
-          <>
-            <ul class={`flex flex-col divide-y divide-line ${groupClass}`}>
-              {signingRows.shown.map((input) => (
-                <li key={input.index} class="flex flex-col gap-1 px-3 py-2.5 text-xs">
-                  <span>
-                    Input {input.index} · {formatBitcoin(BigInt(input.value ?? 0))} BTC
-                  </span>
-                  <span class="break-all font-mono">{input.outpoint}</span>
-                  {input.inscriptions?.map((id) => (
-                    <span key={id} class="break-all font-mono">
-                      Inscription {id}
-                    </span>
-                  ))}
-                </li>
-              ))}
-            </ul>
-            {signingRows.showAll}
-          </>
+      <div class={groupClass}>
+        {leaving !== null && (
+          <div class="px-3.5 py-3">
+            <span class="text-xs font-medium text-content-muted">
+              {leaving < 0n
+                ? 'This wallet gets'
+                : partial
+                  ? 'Proposed spend'
+                  : 'Leaves this wallet'}
+            </span>
+            <p
+              class="mt-1 text-[22px] leading-tight font-semibold tracking-tight tabular-nums"
+              data-testid="approval-leaving"
+            >
+              {formatBitcoin(leaving < 0n ? -leaving : leaving)}{' '}
+              <span class="text-[15px] font-medium text-content-muted">BTC</span>
+            </p>
+          </div>
         )}
-      </Section>
-      {psbt.fee !== null && (
-        <Section label={partial ? 'Proposed cost' : 'Cost'}>
-          <dl class="flex flex-col gap-1.5 text-sm">
-            <div class="flex justify-between gap-3">
+        <dl
+          class={`flex flex-col gap-2 px-3.5 py-2.5 text-xs ${
+            leaving !== null
+              ? 'rounded-b-[calc(var(--saffron-radius-group)-1px)] border-t border-line balance-parts'
+              : ''
+          }`}
+        >
+          {psbt.fee !== null && (
+            <div class="flex items-baseline justify-between gap-3">
               <dt class="text-content-muted">Fee</dt>
-              <dd class="tabular-nums">
-                {formatBitcoin(BigInt(psbt.fee))} BTC
-                {psbt.feeRate !== null && `, about ${formatFeeRate(psbt.feeRate)}`}
+              <dd class="text-right tabular-nums">
+                <span class="font-medium">{formatSats(BigInt(psbt.fee))} SATS</span>
+                {psbt.feeRate !== null && (
+                  <span class="text-content-muted">, about {formatFeeRate(psbt.feeRate)}</span>
+                )}
               </dd>
             </div>
-            {psbt.leaving !== null && (
-              <LeavingRow leaving={BigInt(psbt.leaving)} testId="approval-leaving" />
-            )}
-          </dl>
+          )}
+          <div class="flex items-baseline justify-between gap-3">
+            <dt class="text-content-muted">You sign</dt>
+            <dd class="text-right font-medium tabular-nums" data-testid="approval-signing">
+              {signing.length} of {psbt.inputs.length} inputs, {formatBitcoin(signingTotal)} BTC
+            </dd>
+          </div>
+        </dl>
+      </div>
+      {partial && signing.length > 0 && (
+        <Section label="Signed inputs">
+          <ul class={`flex flex-col divide-y divide-line ${groupClass}`}>
+            {signingRows.shown.map((input) => (
+              <li key={input.index} class="flex flex-col gap-1 px-3.5 py-2.5 text-xs">
+                <span class="font-medium tabular-nums">
+                  Input {input.index} · {formatBitcoin(BigInt(input.value ?? 0))} BTC
+                </span>
+                <span class="break-all font-mono text-content-muted">{input.outpoint}</span>
+                {input.inscriptions?.map((id) => (
+                  <span key={id} class="break-all font-mono">
+                    Inscription {id}
+                  </span>
+                ))}
+              </li>
+            ))}
+          </ul>
+          {signingRows.showAll}
         </Section>
       )}
       {!partial && <Warnings warnings={psbt.ownNotices} />}
@@ -299,11 +344,15 @@ function TransactionDetails({ psbt, layout }: DetailsProps) {
             <OutputRow key={output.index} output={output} layout={layout}>
               {partial && <span class="text-xs text-content-muted">Output {output.index}</span>}
               {output.inscriptions.length > 0 && (
-                <div class="flex flex-col gap-1 text-xs" data-testid="approval-output-inscriptions">
+                <div
+                  class="mt-0.5 flex flex-col gap-1.5 rounded-control border border-edge/70 sunk px-2.5 py-2 text-xs"
+                  data-testid="approval-output-inscriptions"
+                >
                   <span class="text-content-muted">With</span>
-                  <InscriptionNames
+                  <ApprovalInscriptionList
                     inscriptions={output.inscriptions}
                     count={output.inscriptionCount}
+                    size="small"
                   />
                 </div>
               )}
@@ -398,9 +447,13 @@ function InscriptionList({ title, coins, testId }: InscriptionListProps) {
     <Section label={title}>
       <ul class={`flex flex-col divide-y divide-line ${groupClass}`} data-testid={testId}>
         {coins.map(({ label, inscriptions, inscriptionCount }) => (
-          <li key={label} class="flex flex-col gap-1.5 px-3 py-2.5 text-xs">
-            <span class="font-medium">{label}</span>
-            <InscriptionNames inscriptions={inscriptions} count={inscriptionCount} />
+          <li key={label} class="flex flex-col gap-2 px-3.5 py-2.5 text-xs">
+            <span class="font-medium text-content-muted">{label}</span>
+            <ApprovalInscriptionList
+              inscriptions={inscriptions}
+              count={inscriptionCount}
+              size="small"
+            />
           </li>
         ))}
       </ul>
