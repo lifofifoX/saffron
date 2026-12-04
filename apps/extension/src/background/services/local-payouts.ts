@@ -29,26 +29,27 @@ export async function localPayouts(
   if (paid.size === 0) return payouts
 
   const bitcoinNetwork = networks[network]
-  const paidTypes = new Set(
-    [...paid].flatMap((address) => {
+  let miniscriptOutput: boolean | undefined
+  function hasMiniscriptOutput(): boolean {
+    if (miniscriptOutput !== undefined) return miniscriptOutput
+    for (const address of paid) {
       try {
-        return [parseAddress(address, bitcoinNetwork).outputType]
+        const { outputType } = parseAddress(address, bitcoinNetwork)
+        if (outputType === 'p2wsh' || outputType === 'p2tr') {
+          miniscriptOutput = true
+          return true
+        }
       } catch {
-        return []
+        // Ignore non-standard or other-network addresses.
       }
-    }),
-  )
+    }
+    miniscriptOutput = false
+    return false
+  }
 
   for (const wallet of state.wallets) {
     if (wallet.kind === 'private-key' || (wallet.kind !== 'mnemonic' && wallet.network !== network))
       continue
-    // Standard wallets receive on p2wpkh, and miniscript wallets on p2wsh or p2tr, so skip wallets
-    // whose output type cannot match (avoiding loading the miniscript WASM engine unnecessarily).
-    if (wallet.kind === 'miniscript') {
-      if (!paidTypes.has('p2wsh') && !paidTypes.has('p2tr')) continue
-    } else if (!paidTypes.has('p2wpkh')) {
-      continue
-    }
     const current = accountStateFor(state, wallet.id, network)
     // A seller payout or royalty can name an earlier issued address.
     const first =
@@ -61,6 +62,9 @@ export async function localPayouts(
     const lastKnown = lastScannedIndex(used.receive, gapLimit, used.handedOutReceive)
     const last = reserving ? Math.min(lastKnown, lastIssuableIndex) : lastKnown
     if (first > last) continue
+    // Miniscript wallets receive on p2wsh or p2tr, so skip them when no output can match
+    // (avoiding loading the miniscript WASM engine unnecessarily).
+    if (wallet.kind === 'miniscript' && !hasMiniscriptOutput()) continue
     const addresses = await walletAddresses(wallet, bitcoinNetwork)
     const indexes: number[] = []
     for (let index = last; index >= first; index -= 1) {

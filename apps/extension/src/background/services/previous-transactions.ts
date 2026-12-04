@@ -160,13 +160,16 @@ async function verifyAndFetchCoinPreviousTransactions(
     const coins = inputs.map(({ utxo }) => utxo)
     const attached = coins.find((coin) => coin.previousTransactionHex)?.previousTransactionHex
     const needsAttachment = coins.some((coin) => needsHex(coin) && !coin.previousTransactionHex)
+    const unconfirmed = coins.some((coin) => coin.confirmations === 0)
     const missing = coins.some((coin) => !verifiedOutputs.has(outpointOf(coin)))
     const parent =
       attached ||
-      (needsAttachment || missing ? await fetchParent(txid, needsAttachment) : undefined)
+      (needsAttachment || unconfirmed || missing
+        ? await fetchParent(txid, needsAttachment)
+        : undefined)
 
-    // Always check an attached parent against its txid, even when its outputs were cached.
-    const checked = checkPreviousTransaction(inputs, parent, attached ? undefined : verifiedOutputs)
+    // Always check a supplied or fetched parent against its txid, even when its outputs were cached.
+    const checked = checkPreviousTransaction(inputs, parent, parent ? undefined : verifiedOutputs)
     for (const [point, output] of checked)
       rememberTransactionOutput(point, output, startedGeneration)
     if (needsAttachment && typeof parent === 'string') attachments.set(txid, parent)

@@ -1,4 +1,5 @@
 import { requestConcurrency } from '@saffron/chain'
+import * as core from '@saffron/core'
 import {
   gapLimit,
   maximumInscriptionsPerCoin,
@@ -1909,6 +1910,159 @@ describe('previous transaction and batch signing fast paths', () => {
       expect(deriveSpy).not.toHaveBeenCalled()
     } finally {
       deriveSpy.mockRestore()
+    }
+  })
+
+  it('rechecks unconfirmed funding parents before showing Sign again while still caching confirmed ones', async () => {
+    const pending = await coin(
+      chain.fund(await paymentAddress('receive', 0), 20_000n, { confirmed: false }),
+    )
+    const pendingPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(pending))
+      pay(transaction, externalAddress, 19_000n)
+    })
+
+    const firstPending = failureOf(call('signPsbt', { psbt: pendingPsbt }))
+    const firstPendingId = await waitingRequest(page.requests.length + 1)
+    expect((await approvalView(firstPendingId)).kind).toBe('sign-psbt')
+    await rejectApproval(firstPendingId)
+    await firstPending
+
+    // Replacing the unconfirmed parent within the 15-second sync window must refuse before Sign.
+    chain.drop(pending.txid)
+    const secondPending = failureOf(call('signPsbt', { psbt: pendingPsbt }))
+    const secondPendingId = await waitingRequest(page.requests.length + 1)
+    const secondPendingView = await approvalView(secondPendingId)
+    await rejectApproval(secondPendingId)
+    await secondPending
+    expect(secondPendingView.kind).toBe('refused')
+
+    // Confirmed coins still reuse verified outputs without re-downloading /hex.
+    const confirmed = await coin(chain.fund(await paymentAddress('receive', 1), 20_000n))
+    const confirmedPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(confirmed))
+      pay(transaction, externalAddress, 19_000n)
+    })
+
+    const firstConfirmed = failureOf(call('signPsbt', { psbt: confirmedPsbt }))
+    const firstConfirmedId = await waitingRequest(page.requests.length + 1)
+    expect((await approvalView(firstConfirmedId)).kind).toBe('sign-psbt')
+    await rejectApproval(firstConfirmedId)
+    await firstConfirmed
+
+    const beforeRepeat = chain.requests.length
+    const secondConfirmed = failureOf(call('signPsbt', { psbt: confirmedPsbt }))
+    const secondConfirmedId = await waitingRequest(page.requests.length + 1)
+    expect((await approvalView(secondConfirmedId)).kind).toBe('sign-psbt')
+    await rejectApproval(secondConfirmedId)
+    await secondConfirmed
+    expect(chain.requests.slice(beforeRepeat)).not.toContain(
+      `${esploraUrl}tx/${confirmed.txid}/hex`,
+    )
+  })
+
+  it('scans standard wallets directly without parsing payout addresses and classifies lazily for miniscript wallets', async () => {
+    const state = await loadWalletState()
+    const [seed] = state.wallets
+    if (!seed) throw new Error('Expected a seed wallet')
+
+    const payout = await paymentAddress('receive', 0)
+    const taproot = [await ordinalsAddress(0), await ordinalsAddress(1), await ordinalsAddress(2)]
+    const parseSpy = vi.spyOn(core, 'parseAddress')
+    const deriveSpy = vi.spyOn(miniscriptAddressService, 'miniscriptAddresses')
+
+    try {
+      const standardMatches = await localPayouts(
+        state,
+        'regtest',
+        [{ address: taproot[0] ?? null }, { address: taproot[1] ?? null }, { address: payout }],
+        'market-payout',
+      )
+      expect(standardMatches).toEqual([{ id: seed.id, name: seed.name, indexes: [0] }])
+      expect(parseSpy).not.toHaveBeenCalled()
+
+      const privateKey = await addPrivateKeyWallet({
+        name: 'Single',
+        privateKey: '1'.padStart(64, '0'),
+        scriptType: 'p2wpkh',
+      })
+      const withPrivateKey = await loadWalletState()
+      const privateKeyRecord = withPrivateKey.wallets.find((wallet) => wallet.id === privateKey.id)
+      if (!privateKeyRecord) throw new Error('Expected private-key wallet')
+      const privateKeyOnly = { ...withPrivateKey, wallets: [privateKeyRecord] }
+      parseSpy.mockClear()
+      expect(
+        await localPayouts(
+          privateKeyOnly,
+          'regtest',
+          [{ address: taproot[0] ?? null }, { address: payout }],
+          'market-payout',
+        ),
+      ).toEqual([])
+      expect(parseSpy).not.toHaveBeenCalled()
+
+      const miniscriptWallet = {
+        id: 'vault',
+        name: 'Vault',
+        kind: 'miniscript' as const,
+        parentWalletId: seed.id,
+        network: 'regtest' as const,
+        descriptor: 'wsh(pk(key))',
+        localKeys: [0],
+        createdAt: 0,
+        createdAtHeight: 0,
+        backupOfferedAt: null,
+        backupExportedAt: null,
+      }
+      const withMiniscript = { ...state, wallets: [...state.wallets, miniscriptWallet] }
+      parseSpy.mockClear()
+      expect(
+        await localPayouts(
+          withMiniscript,
+          'regtest',
+          [{ address: taproot[0] ?? null }, { address: taproot[1] ?? null }],
+          'past-restore-window',
+        ),
+      ).toEqual([])
+      expect(parseSpy).not.toHaveBeenCalled()
+      expect(deriveSpy).not.toHaveBeenCalled()
+
+      deriveSpy.mockResolvedValueOnce({
+        layout: 'lanes',
+        ordinalsChain: false,
+        ordinals: () => {
+          throw new Error('unexpected ordinals lookup')
+        },
+        payment: (_chain, index) => ({
+          address: index === 0 ? (taproot[2] ?? externalAddress) : externalAddress,
+          role: 'receive',
+          spend: {
+            kind: 'script',
+            outputType: 'p2tr',
+            walletId: miniscriptWallet.id,
+            chain: 'receive',
+            index,
+            path: null,
+          },
+        }),
+      })
+      parseSpy.mockClear()
+      const miniscriptMatches = await localPayouts(
+        withMiniscript,
+        'regtest',
+        [
+          { address: taproot[0] ?? null },
+          { address: taproot[1] ?? null },
+          { address: taproot[2] ?? null },
+        ],
+        'market-payout',
+      )
+      expect(miniscriptMatches).toEqual([{ id: 'vault', name: 'Vault', indexes: [0] }])
+      expect(parseSpy).toHaveBeenCalledTimes(1)
+      expect(deriveSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      deriveSpy.mockRestore()
+      parseSpy.mockRestore()
     }
   })
 })

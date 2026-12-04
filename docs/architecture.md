@@ -2360,7 +2360,7 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
   Saffron decodes a site's PSBT locally (`site-psbt.ts` in core) and trusts nothing it says about the wallet's coins:
   - **Own inputs.** An input is the wallet's when its outpoint is a coin of the latest sync, and its explicit selection allows a plain dust input under Send's rules for picked coins (`spendProblem`, `inscriptionCoinProblem`).
     Pending or protected coins get a signing warning. User locks are enforced again on approval.
-    Saffron writes those inputs' fields itself from the coin and its checked funding transaction (`inputUpdate`, `prepareSiteCoinPreviousTransactions`, which batches and deduplicates across all PSBTs in a request and reuses verified outputs from the current unlocked session), every one before it signs, preserving opaque records, sequence, PSBTv2 lock times and the requested sighash, and refuses an input whose `witnessUtxo` claims another coin.
+    Saffron writes those inputs' fields itself from the coin and its checked funding transaction (`inputUpdate`, `prepareSiteCoinPreviousTransactions`, which batches and deduplicates across all PSBTs in a request and reuses verified outputs of confirmed coins from the current unlocked session while rechecking unconfirmed parents), every one before it signs, preserving opaque records, sequence, PSBTv2 lock times and the requested sighash, and refuses an input whose `witnessUtxo` claims another coin.
     It checks each parent’s outputs as the parent arrives and keeps its raw transaction only when a Legacy or Ledger input needs it attached.
   - **Outputs.** An output has an address only when its script is, byte for byte, the script that address writes (`addressOfScript` in core).
     btc-signer reads a push however it is written, so `00 4c 14 <hash>` decodes to the same P2WPKH address as `00 14 <hash>`, though by consensus it is no witness program and anyone can spend it.
@@ -2382,10 +2382,12 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
     btc-signer reads every input's coin for a Taproot signature, whatever its sighash, so a Taproot listing beside an input that doesn't carry its coin is refused.
   - **A whole signature** fixes the transaction.
     Saffron reads each distinct funding transaction for the inputs it doesn't sign once across all PSBTs in the request, checks its txid and uses the same decoded outputs for all its referenced outputs (`readPreviousOutputs`, pairing `esplora.transactionStatus` with `esplora.decodedTransaction`, overlapping `esplora.outputSpenders` for market roots, running cached confirmed status checks at `statsConcurrency` without re-downloading `/hex`, and enforcing each PSBT's own `suppliedParents`).
-    Wallet inputs and external inputs share six full transaction downloads at a time, including cached parents whose status is unconfirmed. Status checks keep their own concurrency.
-    A spent market root fails the review as soon as Esplora returns its spenders. On failure the review stops starting requests and holds the site's approval slot until its active funding reads finish.
+    Wallet inputs and external inputs share six full transaction downloads at a time, including cached parents whose status is unconfirmed.
+    Status checks keep their own concurrency.
+    A spent market root fails the review as soon as Esplora returns its spenders.
+    On failure the review stops starting requests and holds the site's approval slot until its active funding reads finish.
     For marketplace listings (`reviewForMarket`), `marketAccount`, `siteSync` and `readPreviousOutputs` run in parallel after verifying site authorization, and `signReviewedMarket` passes the reviewed `addresses` into `commitDestinations` so a protected primary address at index 20 or above isn't rechecked twice.
-    When `localPayouts` scans wallets for matching receive addresses, it parses the paid output types first so standard `p2wpkh` payouts never load the miniscript WASM engine.
+    When `localPayouts` scans wallets for matching receive addresses, standard wallets check the paid address set directly without parsing outputs, and output types are parsed lazily (stopping at the first `p2wsh` or `p2tr` output) only when a miniscript wallet has indexes to scan, so standard `p2wpkh` payouts never load the miniscript WASM engine.
     It gets those coins’ inscriptions from ord. For an unpublished parent supplied as `nonWitnessUtxo`, signing checks the complete parent against its txid and warns that its inscriptions are unknown.
     The review shows the fee and its rate, every output and its owner, where each inscription lands (section 8), and what leaves the wallet.
     Outputs worth more than the verified inputs are refused. A fee rate above `maximumFeeRate` gets a warning for signing alone.
