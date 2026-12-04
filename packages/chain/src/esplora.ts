@@ -12,6 +12,8 @@ import {
   parseAnswer,
   readTextWithRetries,
   requestText,
+  type TrackChainRead,
+  untrackedRead,
 } from './http'
 import { checkTipAge } from './stale-tip'
 
@@ -54,6 +56,17 @@ export type EsploraAddressStats = { confirmed: EsploraStats; mempool: EsploraSta
 
 export type OutputSpender = { txid: string; blockHeight: number | null }
 
+export type EsploraTransactionStatus = {
+  confirmed: boolean
+  blockHeight: number | null
+  blockHash: string | null
+}
+
+export type VerifiedTransaction = {
+  raw: string
+  transaction: ReturnType<typeof readRawTransaction>
+}
+
 export type EsploraClient = {
   // the network's tip, refused on mainnet when it is too far behind the clock
   tip(network: BuildNetwork): Promise<EsploraBlock>
@@ -77,6 +90,10 @@ export type EsploraClient = {
   // the raw transaction, refused unless it hashes to the txid, so no reader takes the server's word
   transactionHex(txid: string): Promise<string>
   decodedTransaction(txid: string): Promise<ReturnType<typeof readRawTransaction>>
+  verifiedTransaction(txid: string): Promise<VerifiedTransaction>
+  // tx/<txid>/status answers {"confirmed":false} even for an unknown txid, so callers pair it with
+  // decodedTransaction when unconfirmed to prove Esplora holds the transaction.
+  transactionStatus(txid: string): Promise<EsploraTransactionStatus>
   // null when Esplora doesn't know the transaction, in a block or its mempool
   transaction(txid: string): Promise<EsploraTransaction | null>
   // by outpoint, the transaction spending each output, or null while it's unspent
@@ -148,19 +165,23 @@ export function createEsploraClient(
   fetcher: Fetcher = defaultFetcher,
   timeoutMilliseconds = defaultTimeoutMilliseconds,
   retryDelaysMilliseconds = defaultRetryDelaysMilliseconds,
+  trackRead: TrackChainRead = untrackedRead,
 ): EsploraClient {
-  function readText(path: string, init: RequestInit = {}): Promise<string> {
+  const trackHex: TrackChainRead = (read) => trackRead(read, 'transaction-hex')
+
+  function readText(path: string, init: RequestInit = {}, track = trackRead): Promise<string> {
     return readTextWithRetries(
       fetcher,
       joinUrl(baseUrl, path),
       init,
       timeoutMilliseconds,
       retryDelaysMilliseconds,
+      track,
     )
   }
 
   async function verifiedTransaction(txid: string) {
-    const raw = (await readText(`tx/${txid}/hex`)).trim()
+    const raw = (await readText(`tx/${txid}/hex`, {}, trackHex)).trim()
     const transaction = transactionWithId(raw, txid)
 
     if (!transaction) throw invalidTransaction(baseUrl)
@@ -424,6 +445,22 @@ export function createEsploraClient(
 
     async decodedTransaction(txid) {
       return (await verifiedTransaction(txid)).transaction
+    },
+
+    verifiedTransaction,
+
+    async transactionStatus(txid) {
+      const status = await getJson<RawStatus | null>(`tx/${txid}/status`)
+
+      if (typeof status !== 'object' || status === null) throw invalidTransaction(baseUrl)
+
+      const confirmed = isConfirmed(status, baseUrl)
+
+      return {
+        confirmed,
+        blockHeight: heightOf(status, baseUrl),
+        blockHash: blockHashOf(status, baseUrl),
+      }
     },
 
     // tx/<txid>/status answers for a transaction Esplora never saw, so the whole one is read.

@@ -72,6 +72,7 @@ export {
   type EsploraClient,
   type EsploraStats,
   type EsploraTransaction,
+  type EsploraTransactionStatus,
   type EsploraUtxo,
   historyLength,
   historyPageSize,
@@ -80,6 +81,7 @@ export {
   TooManyUtxosError,
   transactionCountOf,
   txidPattern,
+  type VerifiedTransaction,
 } from './esplora'
 export { type FeeOptions, feeOptionsOf, noFeeEstimatesMessage, roundFeeRate } from './fees'
 export {
@@ -94,6 +96,7 @@ export {
   readAnswer,
   readRequestBody,
   redirectMessage,
+  type TrackChainRead,
   withSecurityHeaders,
 } from './http'
 export { forgetLockStartTimes, lockStartTimes } from './lock-start'

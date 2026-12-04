@@ -17,7 +17,7 @@ import {
   selectWallet,
 } from '../src/background/services/wallets'
 import { updateAccountState } from '../src/background/state/state-store'
-import { externalAddress, type FakeChain, fakeInscriptionId } from './fake-chain'
+import { esploraUrl, externalAddress, type FakeChain, fakeInscriptionId } from './fake-chain'
 import {
   call,
   connect,
@@ -374,4 +374,112 @@ it('signs a reviewed listing and its purchase with a different recovery phrase, 
   expect(refusal).toMatchObject({ kind: 'refused', problem: expect.stringMatching(/funding/i) })
   await rejectApproval(requestId)
   expect(await stale).toMatchObject({ code: providerErrorCodes.invalidParams })
+})
+
+it('avoids full tx JSON and skips confirmed root hex downloads and duplicate protected-window checks on listing approval', async () => {
+  await connect()
+  const wallet = await requireActiveWallet()
+  chain.fund(await ordinalsAddress(0), 5_000n)
+  const confirmed20 = await ordinalsAddress(20)
+  chain.fund(confirmed20, 5_000n)
+  await updateAccountState(wallet.id, 'regtest', (account) => ({
+    ...account,
+    usedOrdinalsIndexes: [0, 20],
+    confirmedOrdinalsIndex: 20,
+    chosenOrdinalsIndex: 20,
+  }))
+  await syncActiveWallet()
+
+  const seller = await read()
+  expect(seller.ordinals.address).toBe(confirmed20)
+
+  const scriptOf = (address: string) => parseAddress(address, networks.regtest).scriptPubKey
+  const input = (outpoint: string, script: Uint8Array, amount: bigint) => {
+    const [txid = '', vout = '0'] = outpoint.split(':')
+    return { txid, index: Number(vout), witnessUtxo: { script, amount } }
+  }
+  const encode = (tx: Transaction) => base64.encode(tx.toPSBT())
+
+  const internal = hex.decode(seller.ordinals.publicKey).slice(1)
+  const sellerOutput = p2tr(internal).tweakedPubkey
+  const cosigner = hex.decode('79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798')
+  const anchorScript = scriptOf(externalAddress)
+  const pass = p2tr(
+    sellerOutput,
+    { script: p2tr_ms(2, [sellerOutput, cosigner]).script },
+    networks.regtest.addressFormat,
+    true,
+  )
+  const asset = chain.fund(seller.ordinals.address, 777n)
+  const anchor = chain.fund(externalAddress, 500n)
+  chain.inscribe(asset, fakeInscriptionId('fast listing'))
+  await syncActiveWallet()
+
+  const [payout] = await payouts(1)
+  if (!payout) throw new Error('Expected a payout address')
+
+  const transfer = new Transaction()
+  transfer.addInput({
+    ...input(asset, scriptOf(seller.ordinals.address), 777n),
+    tapInternalKey: internal,
+  })
+  transfer.addInput(input(anchor, anchorScript, 500n))
+  transfer.addOutput({ script: pass.script, amount: 777n })
+  transfer.addOutput({ script: anchorScript, amount: 470n })
+
+  const passthrough = input(`${transfer.id}:0`, pass.script, 777n)
+  const sale = new Transaction()
+  sale.addInput({
+    ...passthrough,
+    tapLeafScript: pass.tapLeafScript ?? [],
+    sighashType: SigHash.SINGLE_ANYONECANPAY,
+  })
+  sale.addOutput({ script: scriptOf(payout), amount: 10_777n })
+
+  const recovery = new Transaction()
+  recovery.addInput({
+    ...passthrough,
+    tapInternalKey: sellerOutput,
+    tapMerkleRoot: pass.tapMerkleRoot,
+    sighashType: SigHash.ALL_ANYONECANPAY,
+  })
+  recovery.addOutput({ script: scriptOf(seller.ordinals.address), amount: 777n })
+
+  const listingRequest = {
+    version: 1,
+    kind: 'listing',
+    parents: [],
+    psbts: [transfer, sale, recovery].map(encode),
+  }
+
+  const [assetTxid = ''] = asset.split(':')
+  const [anchorTxid = ''] = anchor.split(':')
+
+  const beforeView = chain.requests.length
+  const answer = call('signMarketPackage', listingRequest)
+  const pending = await waitingRequest(page.requests.length + 1)
+  const view = await approvalView(pending)
+  const viewRequests = chain.requests.slice(beforeView)
+
+  expect(view).toMatchObject({ kind: 'market-package', operation: 'listing' })
+  expect(viewRequests).toContain(`${esploraUrl}tx/${assetTxid}/status`)
+  expect(viewRequests).toContain(`${esploraUrl}tx/${assetTxid}/hex`)
+  expect(viewRequests).toContain(`${esploraUrl}tx/${anchorTxid}/status`)
+  expect(viewRequests).toContain(`${esploraUrl}tx/${anchorTxid}/hex`)
+  expect(viewRequests).not.toContain(`${esploraUrl}tx/${assetTxid}`)
+  expect(viewRequests).not.toContain(`${esploraUrl}tx/${anchorTxid}`)
+
+  const beforeApprove = chain.requests.length
+  await approve(pending, { walletId: wallet.id })
+  const signed = (await answer) as string[]
+  const approveRequests = chain.requests.slice(beforeApprove)
+
+  expect(signed).toHaveLength(3)
+  // Approve rechecks /status, /txs/outspends, and ord, but skips re-downloading confirmed /hex.
+  expect(approveRequests).toContain(`${esploraUrl}tx/${assetTxid}/status`)
+  expect(approveRequests).toContain(`${esploraUrl}tx/${anchorTxid}/status`)
+  expect(approveRequests).not.toContain(`${esploraUrl}tx/${assetTxid}/hex`)
+  expect(approveRequests).not.toContain(`${esploraUrl}tx/${anchorTxid}/hex`)
+  // Only reviewForMarket runs refreshProtectedWindow; commitDestinations reuses its addresses.
+  expect(approveRequests.filter((url) => url === `${esploraUrl}blocks`)).toHaveLength(1)
 })

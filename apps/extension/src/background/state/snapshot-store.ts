@@ -169,6 +169,9 @@ async function restore(walletIds: string[]): Promise<void> {
   const slots = slotsOf(walletIds)
   const inSession = await storedKeys('session', slots.map(sessionKey))
   const missing = slots.filter((slot) => !inSession.has(sessionKey(slot)))
+
+  if (missing.length === 0) return
+
   const sealedBoxes = await readStorageEntries<SealedBox>('local', missing.map(sealedKey))
 
   await allFinished(

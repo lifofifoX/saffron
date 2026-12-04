@@ -1,3 +1,5 @@
+import { requestConcurrency } from '@saffron/chain'
+import * as core from '@saffron/core'
 import {
   gapLimit,
   maximumInscriptionsPerCoin,
@@ -19,14 +21,25 @@ import { maximumSighashTypes, maximumToSignInputs } from '../src/background/prov
 import { chainFailure } from '../src/background/provider/site-failures'
 import { pausedSiteMessage } from '../src/background/provider/site-pauses'
 import { setOutpointLocked } from '../src/background/services/coin-control'
+import { localPayouts } from '../src/background/services/local-payouts'
+import * as miniscriptAddressService from '../src/background/services/miniscript-addresses'
 import { recordPendingSpends } from '../src/background/services/pending-spends'
+import {
+  cachedTransactionOutputs,
+  prepareSiteCoinPreviousTransactions,
+} from '../src/background/services/previous-transactions'
 import * as psbtSigning from '../src/background/services/psbt-signing'
-import { reviewSitePsbts } from '../src/background/services/psbt-signing'
+import {
+  readingSharedParentsOnce,
+  readPreviousOutputs,
+  reviewSitePsbts,
+} from '../src/background/services/psbt-signing'
 import { checkActivityFirst, spentMeanwhileMessage } from '../src/background/services/send'
 import { lock, unlock } from '../src/background/services/session'
 import { siteWindow } from '../src/background/services/site-window'
 import { invalidateSync, recentSyncResult, syncActiveWallet } from '../src/background/services/sync'
 import { addPrivateKeyWallet, requireActiveWallet } from '../src/background/services/wallets'
+import { loadWalletState } from '../src/background/state/state-store'
 import { maximumSyncAgeMilliseconds } from '../src/shared/sync-age'
 import { esploraUrl, externalAddress, type FakeChain, fakeInscriptionId } from './fake-chain'
 import {
@@ -123,7 +136,7 @@ async function foreignTransactionHex(recipient = externalAddress): Promise<strin
   return (await fetch(`${esploraUrl}tx/${txid}/hex`)).text()
 }
 
-async function refusal(method: 'signPsbt' | 'pushPsbt', params: unknown) {
+async function refusal(method: 'signPsbt' | 'signPsbts' | 'pushPsbt', params: unknown) {
   const { view, answer } = await approved(method, params)
 
   return { view, failure: await failureOf(Promise.reject(answer)) }
@@ -767,12 +780,12 @@ describe('signing a whole transaction', () => {
   })
 
   it('signs what the latest view showed, even when an older load finishes after it', async () => {
-    const kept = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
-    const locked = await coin(chain.fund(await paymentAddress('receive', 0), 40_000n))
+    const first = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
+    const second = await coin(chain.fund(await paymentAddress('receive', 0), 40_000n))
     const [foreignTxid = '', foreignVout = '0'] = chain.fund(externalAddress, 5_000n).split(':')
     const psbt = psbtHex((transaction) => {
-      transaction.addInput(inputOf(kept))
-      transaction.addInput(inputOf(locked))
+      transaction.addInput(inputOf(first))
+      transaction.addInput(inputOf(second))
       transaction.addInput({
         txid: foreignTxid,
         index: Number(foreignVout),
@@ -784,15 +797,25 @@ describe('signing a whole transaction', () => {
       pay(transaction, externalAddress, 90_000n)
     })
 
-    await setOutpointLocked(outpointOf(locked), true)
+    const answerRequest = chain.fetch.getMockImplementation()
+    if (!answerRequest) throw new Error('The fake chain answers every request')
+    const held = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    chain.fetch.mockImplementation(async (url, init) => {
+      if (String(url).endsWith(`tx/${foreignTxid}/hex`)) {
+        chain.fetch.mockImplementation(answerRequest)
+        held.resolve()
+        await release.promise
+        return new Response('Not found', { status: 404 })
+      }
+      return answerRequest(url, init)
+    })
 
     const answer = call('signPsbt', { psbt })
     const requestId = await waitingRequest(page.requests.length + 1)
-    const read = chain.hold(`tx/${foreignTxid}`)
     const older = approvalView(requestId).catch(() => undefined)
 
-    await read.held
-    await setOutpointLocked(outpointOf(locked), false)
+    await held.promise
 
     const latest = approvalView(requestId)
 
@@ -802,7 +825,7 @@ describe('signing a whole transaction', () => {
     // Long enough for the latest load to finish first, were it not waiting for the older one.
     await Promise.race([latest, new Promise((resolve) => setTimeout(resolve, 500))])
 
-    read.release()
+    release.resolve()
     await older
 
     expect(await older).toMatchObject({ kind: 'refused' })
@@ -1628,5 +1651,526 @@ describe('an output that only reads like the wallet’s address', () => {
 
     await rejectApproval(page.requests.at(-1) as string)
     await answer.catch(() => undefined)
+  })
+})
+
+describe('previous transaction and batch signing fast paths', () => {
+  it('verifies software payment inputs as their parents arrive and keeps raw parents for Ledger', async () => {
+    const address = await paymentAddress('receive', 0)
+    const first = await coin(chain.fund(address, 11_000n))
+    const second = await coin(chain.fund(address, 12_000n))
+    const inputs = [first, second]
+    const held = chain.hold(`tx/${second.txid}/hex`)
+    const software = prepareSiteCoinPreviousTransactions(inputs, 'regtest', false)
+
+    await held.held
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const verified = cachedTransactionOutputs([{ outpoint: outpointOf(first), vout: first.vout }])
+    held.release()
+
+    expect.soft(await software).toEqual(new Map())
+    expect
+      .soft(verified?.get(first.vout))
+      .toEqual({ amount: first.value, scriptPubKey: first.scriptPubKey })
+    const ledger = await prepareSiteCoinPreviousTransactions(inputs, 'regtest', true)
+    for (const { txid } of inputs) {
+      expect(Transaction.fromRaw(hex.decode(ledger.get(txid) ?? '')).id).toBe(txid)
+    }
+  })
+
+  it('drains active funding reads and stops queued reads when a cached parent disappears', async () => {
+    const cached = chain.fund(externalAddress, 9_000n, { confirmed: false })
+    const [cachedId = ''] = cached.split(':')
+    await readPreviousOutputs([cached], 'regtest')
+    chain.drop(cachedId)
+
+    const active = Array.from({ length: requestConcurrency }, () =>
+      chain.fund(externalAddress, 10_000n),
+    )
+    const queued = chain.fund(externalAddress, 11_000n)
+    const [queuedId] = queued.split(':')
+    // Hold the status responses so the cached parent's existence check can still download its hex.
+    const held = active.map((point) => chain.hold(`tx/${point.split(':')[0]}/status`))
+    const missing = chain.hold(`tx/${cachedId}/hex`)
+    let failed = false
+    const review = readPreviousOutputs([cached, ...active, queued], 'regtest')
+    const result = expect(review)
+      .rejects.toThrow(cachedId)
+      .then(() => {
+        failed = true
+      })
+
+    await Promise.all([missing.held, held[0]?.held])
+    missing.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // Give the other workers a chance to take another item while one active read still waits.
+    for (const read of held.slice(1)) read.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const failedWithActiveRead = failed
+    held[0]?.release()
+    await result
+
+    expect.soft(failedWithActiveRead).toBe(false)
+    expect(chain.requests).not.toContain(`${esploraUrl}tx/${queuedId}/status`)
+    expect(chain.requests).not.toContain(`${esploraUrl}tx/${queuedId}/hex`)
+  })
+
+  it('stops queued funding downloads when the outspend check finds a spent market root', async () => {
+    const spent = chain.fund(externalAddress, 12_000n)
+    chain.spend(spent)
+    const roots = [
+      spent,
+      ...Array.from({ length: 2 * requestConcurrency - 1 }, () =>
+        chain.fund(externalAddress, 10_000n),
+      ),
+    ]
+    const txids = roots.map((root) => root.split(':')[0])
+    const spenders = chain.hold(`txs/outspends?txids=${txids.join(',')}`)
+    const held = Array.from({ length: requestConcurrency }, () => chain.hold('/hex'))
+    const before = chain.requests.length
+    const result = expect(
+      readPreviousOutputs(roots, 'regtest', { marketRoots: true }),
+    ).rejects.toThrow('A market package root is already spent.')
+
+    await Promise.all([spenders.held, ...held.map((read) => read.held)])
+    spenders.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    for (const read of held) read.release()
+    await result
+
+    const downloads = chain.requests.slice(before).filter((url) => url.endsWith('/hex'))
+    expect(downloads).toHaveLength(requestConcurrency)
+  })
+
+  it('shares the hex download limit between cached mempool parents and uncached parents', async () => {
+    const cached = Array.from({ length: 19 }, () =>
+      chain.fund(externalAddress, 10_000n, { confirmed: false }),
+    )
+    await readPreviousOutputs(cached, 'regtest')
+    const fresh = chain.fund(externalAddress, 11_000n, { confirmed: false })
+    const before = chain.requests.length
+    const held = Array.from({ length: requestConcurrency }, () => chain.hold('/hex'))
+    const reading = readPreviousOutputs([...cached, fresh], 'regtest')
+
+    await Promise.all(held.map((read) => read.held))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const inFlight = chain.requests.slice(before)
+    for (const read of held) read.release()
+
+    expect((await reading).size).toBe(cached.length + 1)
+    expect(inFlight.filter((url) => url.endsWith('/status')).length).toBeGreaterThan(
+      requestConcurrency,
+    )
+    expect(inFlight.filter((url) => url.endsWith('/hex'))).toHaveLength(requestConcurrency)
+  })
+
+  it('checks tx status + hex without full tx JSON, reuses confirmed outputs until lock, and still checks mempool existence', async () => {
+    const confirmed = chain.fund(externalAddress, 15_000n)
+    const [confirmedTxid = ''] = confirmed.split(':')
+    const first = await readPreviousOutputs([confirmed], 'regtest')
+
+    expect(first.get(confirmed)?.value).toBe(15_000n)
+    expect(chain.requests).toContain(`${esploraUrl}tx/${confirmedTxid}/status`)
+    expect(chain.requests).toContain(`${esploraUrl}tx/${confirmedTxid}/hex`)
+    expect(chain.requests).not.toContain(`${esploraUrl}tx/${confirmedTxid}`)
+
+    // A second confirmed read rechecks /status without re-downloading /hex.
+    const beforeRepeat = chain.requests.length
+    const second = await readPreviousOutputs([confirmed], 'regtest')
+    const repeatRequests = chain.requests.slice(beforeRepeat)
+
+    expect(second.get(confirmed)?.value).toBe(15_000n)
+    expect(repeatRequests).toContain(`${esploraUrl}tx/${confirmedTxid}/status`)
+    expect(repeatRequests).not.toContain(`${esploraUrl}tx/${confirmedTxid}/hex`)
+
+    // Locking clears verified outputs so the next session downloads /hex again.
+    await lock()
+    await unlock(vaultPassword)
+    const beforeAfterUnlock = chain.requests.length
+    await readPreviousOutputs([confirmed], 'regtest')
+    expect(chain.requests.slice(beforeAfterUnlock)).toContain(
+      `${esploraUrl}tx/${confirmedTxid}/hex`,
+    )
+
+    // Unconfirmed transactions still fetch /hex on repeat reads because /status answers
+    // { confirmed: false } even after eviction.
+    const unconfirmed = chain.fund(externalAddress, 12_000n, { confirmed: false })
+    const [unconfirmedTxid = ''] = unconfirmed.split(':')
+
+    await readPreviousOutputs([unconfirmed], 'regtest')
+    const beforeMempoolRepeat = chain.requests.length
+    await readPreviousOutputs([unconfirmed], 'regtest')
+    expect(chain.requests.slice(beforeMempoolRepeat)).toContain(
+      `${esploraUrl}tx/${unconfirmedTxid}/hex`,
+    )
+
+    // Confirmed status with a 404 hex fails as a chain read error.
+    const missing = chain.fund(externalAddress, 9_000n)
+    const [missingTxid = ''] = missing.split(':')
+    const answerRequest = chain.fetch.getMockImplementation()
+    if (!answerRequest) throw new Error('The fake chain answers every request')
+    chain.fetch.mockImplementation(async (url, init) =>
+      String(url) === `${esploraUrl}tx/${missingTxid}/hex`
+        ? new Response('Not found', { status: 404 })
+        : answerRequest(url, init),
+    )
+    await expect(readPreviousOutputs([missing], 'regtest')).rejects.toThrow(
+      'returned no transaction hex',
+    )
+  })
+
+  it('deduplicates funding and other-input reads across PSBTs while enforcing per-PSBT supplied parents', async () => {
+    const firstOwn = await coin(chain.fund(await paymentAddress('receive', 0), 40_000n))
+    const secondOwn = await coin(chain.fund(await paymentAddress('receive', 1), 40_000n))
+    const foreign = chain.fund(externalAddress, 25_000n)
+    const [foreignTxid = '', foreignVout = '0'] = foreign.split(':')
+    const foreignInput = inputOf({
+      txid: foreignTxid,
+      vout: Number(foreignVout),
+      value: 25_000n,
+      scriptPubKey: hex.encode(parseAddress(externalAddress, network).scriptPubKey),
+    })
+
+    const firstPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(firstOwn))
+      transaction.addInput(foreignInput)
+      pay(transaction, externalAddress, 64_000n)
+    })
+    const secondPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(secondOwn))
+      transaction.addInput(foreignInput)
+      pay(transaction, externalAddress, 64_000n)
+    })
+
+    const before = chain.requests.length
+    const batch = await approved('signPsbts', { psbts: [firstPsbt, secondPsbt] })
+    const batchRequests = chain.requests.slice(before)
+
+    expect(batch.view.kind).toBe('sign-psbt')
+    expect(
+      batchRequests.filter((url) => url === `${esploraUrl}tx/${foreignTxid}/hex`),
+    ).toHaveLength(1)
+    expect(
+      batchRequests.filter((url) => url === `${esploraUrl}tx/${foreignTxid}/status`),
+    ).toHaveLength(1)
+
+    // An unpublished parent supplied only in PSBT 1 must still refuse PSBT 2.
+    const unpublishedParent = new Transaction()
+    unpublishedParent.addInput({ txid: '11'.repeat(32), index: 0 })
+    pay(unpublishedParent, externalAddress, 15_000n)
+    const parentBytes = unpublishedParent.unsignedTx
+    const parentTxid = unpublishedParent.id
+    const suppliedPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(firstOwn))
+      transaction.addInput({ txid: parentTxid, index: 0, nonWitnessUtxo: parentBytes })
+      pay(transaction, externalAddress, 54_000n)
+    })
+    const unsuppliedPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(secondOwn))
+      transaction.addInput({
+        txid: parentTxid,
+        index: 0,
+        witnessUtxo: {
+          script: parseAddress(externalAddress, network).scriptPubKey,
+          amount: 15_000n,
+        },
+      })
+      pay(transaction, externalAddress, 54_000n)
+    })
+
+    const refused = await refusal('signPsbts', { psbts: [suppliedPsbt, unsuppliedPsbt] })
+    expect(refused.view).toMatchObject({
+      kind: 'refused',
+      problem: expect.stringContaining("isn't on the network yet"),
+    })
+  })
+
+  it('skips loading miniscript addresses when checking p2wpkh payouts', async () => {
+    const state = await loadWalletState()
+    const [seed] = state.wallets
+    if (!seed) throw new Error('Expected a seed wallet')
+
+    const withMiniscript = {
+      ...state,
+      wallets: [
+        ...state.wallets,
+        {
+          id: 'vault',
+          name: 'Vault',
+          kind: 'miniscript' as const,
+          parentWalletId: seed.id,
+          network: 'regtest' as const,
+          descriptor: 'wsh(pk(key))',
+          localKeys: [0],
+          createdAt: 0,
+          createdAtHeight: 0,
+          backupOfferedAt: null,
+          backupExportedAt: null,
+        },
+      ],
+    }
+    const deriveSpy = vi.spyOn(miniscriptAddressService, 'miniscriptAddresses')
+    const payout = await paymentAddress('receive', 0)
+
+    try {
+      const matches = await localPayouts(
+        withMiniscript,
+        'regtest',
+        [{ address: payout }],
+        'market-payout',
+      )
+
+      expect(matches).toEqual([{ id: seed.id, name: seed.name, indexes: [0] }])
+      expect(deriveSpy).not.toHaveBeenCalled()
+    } finally {
+      deriveSpy.mockRestore()
+    }
+  })
+
+  it('rechecks unconfirmed funding parents before showing Sign again while still caching confirmed ones', async () => {
+    const pending = await coin(
+      chain.fund(await paymentAddress('receive', 0), 20_000n, { confirmed: false }),
+    )
+    const pendingPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(pending))
+      pay(transaction, externalAddress, 19_000n)
+    })
+
+    const firstPending = failureOf(call('signPsbt', { psbt: pendingPsbt }))
+    const firstPendingId = await waitingRequest(page.requests.length + 1)
+    expect((await approvalView(firstPendingId)).kind).toBe('sign-psbt')
+    await rejectApproval(firstPendingId)
+    await firstPending
+
+    // Replacing the unconfirmed parent within the 15-second sync window must refuse before Sign.
+    chain.drop(pending.txid)
+    const secondPending = failureOf(call('signPsbt', { psbt: pendingPsbt }))
+    const secondPendingId = await waitingRequest(page.requests.length + 1)
+    const secondPendingView = await approvalView(secondPendingId)
+    await rejectApproval(secondPendingId)
+    await secondPending
+    expect(secondPendingView.kind).toBe('refused')
+
+    // Confirmed coins still reuse verified outputs without re-downloading /hex.
+    const confirmed = await coin(chain.fund(await paymentAddress('receive', 1), 20_000n))
+    const confirmedPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(confirmed))
+      pay(transaction, externalAddress, 19_000n)
+    })
+
+    const firstConfirmed = failureOf(call('signPsbt', { psbt: confirmedPsbt }))
+    const firstConfirmedId = await waitingRequest(page.requests.length + 1)
+    expect((await approvalView(firstConfirmedId)).kind).toBe('sign-psbt')
+    await rejectApproval(firstConfirmedId)
+    await firstConfirmed
+
+    const beforeRepeat = chain.requests.length
+    const secondConfirmed = failureOf(call('signPsbt', { psbt: confirmedPsbt }))
+    const secondConfirmedId = await waitingRequest(page.requests.length + 1)
+    expect((await approvalView(secondConfirmedId)).kind).toBe('sign-psbt')
+    await rejectApproval(secondConfirmedId)
+    await secondConfirmed
+    expect(chain.requests.slice(beforeRepeat)).not.toContain(
+      `${esploraUrl}tx/${confirmed.txid}/hex`,
+    )
+  })
+
+  it('scans standard wallets directly without parsing payout addresses and classifies lazily for miniscript wallets', async () => {
+    const state = await loadWalletState()
+    const [seed] = state.wallets
+    if (!seed) throw new Error('Expected a seed wallet')
+
+    const payout = await paymentAddress('receive', 0)
+    const taproot = [await ordinalsAddress(0), await ordinalsAddress(1), await ordinalsAddress(2)]
+    const parseSpy = vi.spyOn(core, 'parseAddress')
+    const deriveSpy = vi.spyOn(miniscriptAddressService, 'miniscriptAddresses')
+
+    try {
+      const standardMatches = await localPayouts(
+        state,
+        'regtest',
+        [{ address: taproot[0] ?? null }, { address: taproot[1] ?? null }, { address: payout }],
+        'market-payout',
+      )
+      expect(standardMatches).toEqual([{ id: seed.id, name: seed.name, indexes: [0] }])
+      expect(parseSpy).not.toHaveBeenCalled()
+
+      const privateKey = await addPrivateKeyWallet({
+        name: 'Single',
+        privateKey: '1'.padStart(64, '0'),
+        scriptType: 'p2wpkh',
+      })
+      const withPrivateKey = await loadWalletState()
+      const privateKeyRecord = withPrivateKey.wallets.find((wallet) => wallet.id === privateKey.id)
+      if (!privateKeyRecord) throw new Error('Expected private-key wallet')
+      const privateKeyOnly = { ...withPrivateKey, wallets: [privateKeyRecord] }
+      parseSpy.mockClear()
+      expect(
+        await localPayouts(
+          privateKeyOnly,
+          'regtest',
+          [{ address: taproot[0] ?? null }, { address: payout }],
+          'market-payout',
+        ),
+      ).toEqual([])
+      expect(parseSpy).not.toHaveBeenCalled()
+
+      const miniscriptWallet = {
+        id: 'vault',
+        name: 'Vault',
+        kind: 'miniscript' as const,
+        parentWalletId: seed.id,
+        network: 'regtest' as const,
+        descriptor: 'wsh(pk(key))',
+        localKeys: [0],
+        createdAt: 0,
+        createdAtHeight: 0,
+        backupOfferedAt: null,
+        backupExportedAt: null,
+      }
+      const withMiniscript = { ...state, wallets: [...state.wallets, miniscriptWallet] }
+      parseSpy.mockClear()
+      expect(
+        await localPayouts(
+          withMiniscript,
+          'regtest',
+          [{ address: taproot[0] ?? null }, { address: taproot[1] ?? null }],
+          'past-restore-window',
+        ),
+      ).toEqual([])
+      expect(parseSpy).not.toHaveBeenCalled()
+      expect(deriveSpy).not.toHaveBeenCalled()
+
+      deriveSpy.mockResolvedValueOnce({
+        layout: 'lanes',
+        ordinalsChain: false,
+        ordinals: () => {
+          throw new Error('unexpected ordinals lookup')
+        },
+        payment: (_chain, index) => ({
+          address: index === 0 ? (taproot[2] ?? externalAddress) : externalAddress,
+          role: 'receive',
+          spend: {
+            kind: 'script',
+            outputType: 'p2tr',
+            walletId: miniscriptWallet.id,
+            chain: 'receive',
+            index,
+            path: null,
+          },
+        }),
+      })
+      parseSpy.mockClear()
+      const miniscriptMatches = await localPayouts(
+        withMiniscript,
+        'regtest',
+        [
+          { address: taproot[0] ?? null },
+          { address: taproot[1] ?? null },
+          { address: taproot[2] ?? null },
+        ],
+        'market-payout',
+      )
+      expect(miniscriptMatches).toEqual([{ id: 'vault', name: 'Vault', indexes: [0] }])
+      expect(parseSpy).toHaveBeenCalledTimes(1)
+      expect(deriveSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      deriveSpy.mockRestore()
+      parseSpy.mockRestore()
+    }
+  })
+
+  it('refuses a locked input before fetching funding transactions for the rest of a batch', async () => {
+    const locked = await coin(chain.fund(await paymentAddress('receive', 0), 40_000n))
+    const other = await coin(chain.fund(await paymentAddress('receive', 1), 40_000n))
+    const foreign = chain.fund(externalAddress, 25_000n)
+    const [foreignTxid = '', foreignVout = '0'] = foreign.split(':')
+
+    await setOutpointLocked(outpointOf(locked), true)
+    await syncActiveWallet()
+
+    const firstPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(locked))
+      pay(transaction, externalAddress, 39_000n)
+    })
+    const secondPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(other))
+      transaction.addInput(
+        inputOf({
+          txid: foreignTxid,
+          vout: Number(foreignVout),
+          value: 25_000n,
+          scriptPubKey: hex.encode(parseAddress(externalAddress, network).scriptPubKey),
+        }),
+      )
+      pay(transaction, externalAddress, 64_000n)
+    })
+
+    const before = chain.requests.length
+    const refused = await refusal('signPsbts', { psbts: [firstPsbt, secondPsbt] })
+
+    expect(refused.view).toMatchObject({
+      kind: 'refused',
+      problem: expect.stringContaining('Input 0 is locked'),
+    })
+    expect(chain.requests.slice(before)).toEqual([])
+  })
+
+  it('shares a funding transaction download between a wallet input and an external input', async () => {
+    const sharedTxid = chain.payIn(
+      [
+        { address: await paymentAddress('receive', 0), value: 40_000n },
+        { address: externalAddress, value: 25_000n },
+      ],
+      true,
+    )
+    const own = await coin(`${sharedTxid}:0`)
+    const psbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(own))
+      transaction.addInput(
+        inputOf({
+          txid: sharedTxid,
+          vout: 1,
+          value: 25_000n,
+          scriptPubKey: hex.encode(parseAddress(externalAddress, network).scriptPubKey),
+        }),
+      )
+      pay(transaction, externalAddress, 64_000n)
+    })
+
+    const before = chain.requests.length
+    const result = await approved('signPsbt', { psbt })
+
+    expect(result.view.kind).toBe('sign-psbt')
+    expect(
+      chain.requests.slice(before).filter((url) => url === `${esploraUrl}tx/${sharedTxid}/hex`),
+    ).toHaveLength(1)
+  })
+
+  it('releases completed shared parent reads immediately instead of waiting for a second reader', async () => {
+    const txid = 'ab'.repeat(32)
+    const gate = Promise.withResolvers<void>()
+    let calls = 0
+    const decoded = new Transaction()
+    const base = {
+      decodedTransaction: vi.fn(async () => {
+        calls += 1
+        if (calls === 1) await gate.promise
+        return decoded
+      }),
+    } as unknown as Parameters<typeof readingSharedParentsOnce>[0]
+    const shared = readingSharedParentsOnce(base, new Set([txid]), new Set())
+
+    // Two concurrent readers share the single in-flight read.
+    const first = shared.decodedTransaction(txid)
+    const second = shared.decodedTransaction(txid)
+    expect(calls).toBe(1)
+    gate.resolve()
+    expect(await Promise.all([first, second])).toEqual([decoded, decoded])
+
+    // Once settled, nothing stays retained in the map even if only one reader ran.
+    await shared.decodedTransaction(txid)
+    await shared.decodedTransaction(txid)
+    expect(calls).toBe(3)
   })
 })

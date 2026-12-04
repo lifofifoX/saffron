@@ -4,6 +4,7 @@ import {
   lastRecoverableIndex,
   lastScannedIndex,
   networks,
+  parseAddress,
 } from '@saffron/core'
 import type { WalletNetwork } from '../../shared/wallet-types'
 import { storedUsedIndexes, withReservedReceiveIndexes } from '../state/address-indexes'
@@ -25,6 +26,27 @@ export async function localPayouts(
   const payouts: { id: string; name: string; indexes: number[] }[] = []
   const reserving = purpose !== 'past-restore-window'
   const paid = new Set(outputs.flatMap(({ address }) => (address === null ? [] : [address])))
+  if (paid.size === 0) return payouts
+
+  const bitcoinNetwork = networks[network]
+  let miniscriptOutput: boolean | undefined
+  function hasMiniscriptOutput(): boolean {
+    if (miniscriptOutput !== undefined) return miniscriptOutput
+    for (const address of paid) {
+      try {
+        const { outputType } = parseAddress(address, bitcoinNetwork)
+        if (outputType === 'p2wsh' || outputType === 'p2tr') {
+          miniscriptOutput = true
+          return true
+        }
+      } catch {
+        // Ignore non-standard or other-network addresses.
+      }
+    }
+    miniscriptOutput = false
+    return false
+  }
+
   for (const wallet of state.wallets) {
     if (wallet.kind === 'private-key' || (wallet.kind !== 'mnemonic' && wallet.network !== network))
       continue
@@ -40,7 +62,10 @@ export async function localPayouts(
     const lastKnown = lastScannedIndex(used.receive, gapLimit, used.handedOutReceive)
     const last = reserving ? Math.min(lastKnown, lastIssuableIndex) : lastKnown
     if (first > last) continue
-    const addresses = await walletAddresses(wallet, networks[network])
+    // Miniscript wallets receive on p2wsh or p2tr, so skip them when no output can match
+    // (avoiding loading the miniscript WASM engine unnecessarily).
+    if (wallet.kind === 'miniscript' && !hasMiniscriptOutput()) continue
+    const addresses = await walletAddresses(wallet, bitcoinNetwork)
     const indexes: number[] = []
     for (let index = last; index >= first; index -= 1) {
       if (!paid.has(addresses.payment('receive', index).address)) continue

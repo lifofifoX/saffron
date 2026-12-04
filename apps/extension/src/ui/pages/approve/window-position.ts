@@ -18,18 +18,16 @@ export async function moveBesideToolbar(): Promise<void> {
   }
 
   const area = screen as Screen & { availLeft: number; availTop: number }
+  const popupWidth = current.width ?? window.outerWidth
+  const popupHeight = current.height ?? window.outerHeight
 
   await browser.windows.update(current.id, {
     left: within(
-      left + width - window.outerWidth - margin,
+      left + width - popupWidth - margin,
       area.availLeft,
-      area.availLeft + area.availWidth - window.outerWidth,
+      area.availLeft + area.availWidth - popupWidth,
     ),
-    top: within(
-      top + toolbarOffset,
-      area.availTop,
-      area.availTop + area.availHeight - window.outerHeight,
-    ),
+    top: within(top + toolbarOffset, area.availTop, area.availTop + area.availHeight - popupHeight),
   })
 }
 

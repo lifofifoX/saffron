@@ -291,6 +291,14 @@ export function createFakeChain() {
       return known ? new Response(known) : new Response('Transaction not found', notFound)
     }
 
+    const txStatus = /^tx\/([0-9a-f]{64})\/status$/.exec(path)
+
+    if (txStatus) {
+      const known = transactions.get(txStatus[1] ?? '')
+
+      return Response.json(known ? status(known) : { confirmed: false })
+    }
+
     const single = /^tx\/([0-9a-f]{64})$/.exec(path)
 
     if (single) {

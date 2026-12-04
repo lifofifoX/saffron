@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildBitcoinSend,
   checkPreviousTransactions,
+  outpointOf,
   type ScriptPath,
   scriptPlanTxid,
   signPlan,
@@ -165,7 +166,16 @@ describe('miniscript spends', () => {
     const second = { ...first, vout: 0, value: 1_000n }
     const funding = new Map([[first.txid, first.previousTransactionHex ?? '']])
 
-    expect(() => checkPreviousTransactions([first, second], funding)).not.toThrow()
+    const firstOnly = checkPreviousTransactions([first], funding)
+    expect([...firstOnly.keys()]).toEqual([outpointOf(first)])
+
+    const remaining = checkPreviousTransactions([first, second], funding, firstOnly)
+    expect([...remaining.keys()]).toEqual([outpointOf(second)])
+    const verified = new Map([...firstOnly, ...remaining])
+    expect(checkPreviousTransactions([first, second], new Map(), verified).size).toBe(0)
+    expect(() =>
+      checkPreviousTransactions([{ ...first, value: 60_000n }], new Map(), verified),
+    ).toThrow("isn't what its previous transaction pays")
     expect(() => checkPreviousTransactions([{ ...first, value: 60_000n }], funding)).toThrow(
       "isn't what its previous transaction pays",
     )

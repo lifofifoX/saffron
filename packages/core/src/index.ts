@@ -229,9 +229,13 @@ export {
   type TransactionPlan,
 } from './transactions/plan'
 export {
+  checkPreviousTransaction,
   checkPreviousTransactions,
+  inputsByPreviousTransaction,
   needsPreviousTransaction,
   needsPreviousTransactionToBuild,
+  type VerifiedPreviousOutput,
+  verifiedPreviousOutput,
 } from './transactions/psbt'
 export {
   childFee,
@@ -270,6 +274,7 @@ export {
   signScriptHashes,
 } from './transactions/sign'
 export {
+  assertUnlockedSiteInputs,
   committedSiteOutputs,
   completesTransaction,
   nothingToSignMessage,

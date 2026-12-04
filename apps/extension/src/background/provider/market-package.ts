@@ -11,7 +11,7 @@ import { hex } from '@scure/base'
 import type { ApprovalView } from '../../shared/approval-types'
 import { maximumSyncAgeMilliseconds } from '../../shared/sync-age'
 import { ownAddressesForAccount } from '../services/address-discovery'
-import { chainClients } from '../services/chain-clients'
+import { chainClients, withFundingReads } from '../services/chain-clients'
 import { requireUnlockedCoins } from '../services/coin-control'
 import { readInscriptionNamer } from '../services/inscription-names'
 import { localPayouts, reserveLocalPayouts } from '../services/local-payouts'
@@ -31,6 +31,7 @@ import {
   marketAccount,
   marketReceiveWindow,
   requireFreshMarketDestinations,
+  requireMarketSeed,
 } from './market-account'
 
 type MarketView = Extract<ApprovalView, { kind: 'market-package' }>
@@ -41,16 +42,31 @@ export async function reviewForMarket(
   { request, rootOutpoints, buyerFunding }: PreparedMarketPackage,
 ) {
   const { record, network } = wallet
-  const account = await marketAccount(wallet, origin)
-  const sync = await siteSync(record, network, maximumSyncAgeMilliseconds)
-  const state = await readSiteAccount(wallet, origin, account.ordinals.address)
-  const pending = await pendingOutpoints({ walletId: record.id, network })
+  requireMarketSeed(record)
+  await readSiteAccount(wallet, origin)
+
+  // Purchases verify buyer funding ownership before requesting roots from Esplora and ord.
+  const [account, sync, listingPreviousOutputs] = await withFundingReads((trackRead) =>
+    Promise.all([
+      trackRead(() => marketAccount(wallet, origin)),
+      trackRead(() => siteSync(record, network, maximumSyncAgeMilliseconds)),
+      buyerFunding.length === 0
+        ? readPreviousOutputs(rootOutpoints, network, { marketRoots: true }, trackRead)
+        : null,
+    ]),
+  )
+  const [state, pending] = await Promise.all([
+    readSiteAccount(wallet, origin, account.ordinals.address),
+    pendingOutpoints({ walletId: record.id, network }),
+  ])
   const walletOutpoints = new Set(sync.utxos.map(outpointOf))
   if (buyerFunding.some((point) => !walletOutpoints.has(point))) {
     throw new Error('Purchase funding must belong to the connected wallet.')
   }
 
-  const previousOutputs = await readPreviousOutputs(rootOutpoints, network, { marketRoots: true })
+  const previousOutputs =
+    listingPreviousOutputs ??
+    (await readPreviousOutputs(rootOutpoints, network, { marketRoots: true }))
   const fresh = marketReceiveWindow(state, account.addresses)
   const ownAddress = ownAddressesForAccount(account.addresses, state)
   const review = reviewMarketPackage(request, {
@@ -67,14 +83,18 @@ export async function reviewForMarket(
 
   requireFreshMarketDestinations(review.paymentDestinations, fresh)
 
-  const { ord } = await chainClients(network)
-  const named = await readInscriptionNamer(
-    review.assets.flatMap((asset) => asset.inscriptions),
-    sync.snapshot,
-    ord,
-  )
-  const wallets = await loadWalletState()
-  const sibling = review.kind === 'purchase' ? await otherWalletsOf(wallets, record, network) : null
+  const [{ ord }, wallets] = await Promise.all([chainClients(network), loadWalletState()])
+  const [named, sibling, pastWindow] = await Promise.all([
+    readInscriptionNamer(
+      review.assets.flatMap((asset) => asset.inscriptions),
+      sync.snapshot,
+      ord,
+    ),
+    review.kind === 'purchase' ? otherWalletsOf(wallets, record, network) : null,
+    review.kind === 'purchase'
+      ? localPayouts(wallets, network, review.outputs, 'past-restore-window')
+      : [],
+  ])
 
   function sellingWallet(outpoint: string) {
     const root = previousOutputs.get(outpoint)
@@ -86,10 +106,6 @@ export async function reviewForMarket(
     return owner ? sibling(owner) : null
   }
 
-  const pastWindow =
-    review.kind === 'purchase'
-      ? await localPayouts(wallets, network, review.outputs, 'past-restore-window')
-      : []
   const view: MarketView = {
     kind: 'market-package',
     operation: review.kind,
@@ -125,20 +141,29 @@ export async function reviewForMarket(
 
   await readSiteAccount(wallet, origin, account.ordinals.address)
 
-  return { review, view, wallet, ordinalsAddress: account.ordinals.address }
+  return {
+    review,
+    view,
+    wallet,
+    ordinalsAddress: account.ordinals.address,
+    addresses: account.addresses,
+  }
 }
 
 export async function signReviewedMarket(
-  { wallet, review, ordinalsAddress }: Awaited<ReturnType<typeof reviewForMarket>>,
+  { wallet, review, ordinalsAddress, addresses }: Awaited<ReturnType<typeof reviewForMarket>>,
   origin: string,
 ) {
   const outpoints = review.signingCoins.map(outpointOf)
   const { record, network, lockedSince } = wallet
-  const state = await readSiteAccount(wallet, origin, ordinalsAddress)
+  const [state, spent] = await Promise.all([
+    readSiteAccount(wallet, origin, ordinalsAddress),
+    spentElsewhere({ walletId: record.id, network }, outpoints),
+  ])
 
   requireUnlockedCoins(state, outpoints)
 
-  if (await spentElsewhere({ walletId: record.id, network }, outpoints)) {
+  if (spent) {
     throw staleError(spentMeanwhileMessage, siteWindow)
   }
 
@@ -152,7 +177,14 @@ export async function signReviewedMarket(
     wipeKeys(keys)
   }
 
-  await commitDestinations(wallet, origin, ordinalsAddress, review.paymentDestinations, outpoints)
+  await commitDestinations(
+    wallet,
+    origin,
+    ordinalsAddress,
+    review.paymentDestinations,
+    outpoints,
+    addresses,
+  )
   if (review.kind === 'purchase')
     await reserveLocalPayouts(network, review.outputs, lockedSince, 'market-payout')
   await readSiteAccount(wallet, origin, ordinalsAddress)

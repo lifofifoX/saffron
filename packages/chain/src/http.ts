@@ -1,5 +1,9 @@
 export type Fetcher = (input: string, init?: RequestInit) => Promise<Response>
 
+// A review can group related reads and wait for their response bodies on failure.
+export type TrackChainRead = <T>(read: () => Promise<T>, kind?: 'transaction-hex') => Promise<T>
+export const untrackedRead: TrackChainRead = (read) => read()
+
 export const defaultFetcher: Fetcher = (input, init) => fetch(input, init)
 
 export const defaultTimeoutMilliseconds = 15_000
@@ -240,10 +244,11 @@ export async function readTextWithRetries(
   init: RequestInit,
   timeoutMilliseconds: number,
   retryDelaysMilliseconds: readonly number[],
+  trackRead: TrackChainRead = untrackedRead,
 ): Promise<string> {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await requestText(fetcher, url, init, timeoutMilliseconds)
+      return await trackRead(() => requestText(fetcher, url, init, timeoutMilliseconds))
     } catch (error) {
       const delay = retryDelaysMilliseconds[attempt]
 

@@ -8,6 +8,8 @@ import {
   joinUrl,
   parseAnswer,
   requestText,
+  type TrackChainRead,
+  untrackedRead,
 } from './http'
 
 export type OrdStatus = {
@@ -79,11 +81,14 @@ export function createOrdClient(
   baseUrl: string,
   fetcher: Fetcher = defaultFetcher,
   timeoutMilliseconds = defaultTimeoutMilliseconds,
+  trackRead: TrackChainRead = untrackedRead,
 ): OrdClient {
   async function requestJson<Value>(path: string, init: RequestInit): Promise<Value> {
     const url = joinUrl(baseUrl, path)
 
-    return parseAnswer<Value>(await requestText(fetcher, url, init, timeoutMilliseconds))
+    return parseAnswer<Value>(
+      await trackRead(() => requestText(fetcher, url, init, timeoutMilliseconds)),
+    )
   }
 
   function getJson<Value>(path: string): Promise<Value> {
@@ -133,7 +138,13 @@ export function createOrdClient(
   }
 
   async function marketOutputs(outpoints: string[], network: string) {
-    const status = await getJson<RawOrdStatus>('status')
+    const statusPromise = getJson<RawOrdStatus>('status')
+    const outputsPromise = readOutputs(outpoints, (output, raw) => ({ output, raw }))
+
+    // Prevent an unhandled rejection if status fails first while outputs are still in flight.
+    outputsPromise.catch(() => undefined)
+
+    const status = await statusPromise
 
     if (isObject(status) && status.unrecoverably_reorged === true) {
       throw new ChainError('The ord server reported an unrecoverable chain reorganization.')
@@ -144,7 +155,7 @@ export function createOrdClient(
       )
     }
 
-    return readOutputs(outpoints, (output, raw) => {
+    return (await outputsPromise).map(({ output, raw }) => {
       if (!output.indexed || raw.spent === true) return null
       if (raw.spent !== false || output.inscriptions === null) {
         throw new ChainError(unconfirmedMarketInputMessage)
