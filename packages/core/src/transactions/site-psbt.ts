@@ -328,9 +328,7 @@ export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtRe
     policyNotices.push(message)
   }
   if (site.otherInputs.some(({ outpoint }) => check.previousOutputs.get(outpoint)?.unpublished)) {
-    policyWarning(
-      'A funding transaction is not on the network yet. It must be published before this transaction can confirm, and ord can verify its inscriptions once it is indexed.',
-    )
+    policyWarning('A funding transaction is not on the network yet.')
   }
   const inputs = range(transaction.inputsLength).map((index): ReviewedInput => {
     const input = transaction.getInput(index)

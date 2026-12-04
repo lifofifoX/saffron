@@ -257,14 +257,16 @@ The broadcaster’s node applies its relay policy when the transaction is submit
 - `signPsbts` takes 1 to 20 PSBTs and an optional options list of at most one entry per PSBT.
   It reviews each as `signPsbt` does, against the same read, in one window, and signs all or none.
   A later PSBT can spend a wallet output created by an earlier PSBT in the same request, before either transaction is broadcast.
-  Saffron verifies the parent’s whole transaction and final txid, checks the child’s prevout against the parent output and traces its inscriptions from the parent’s inputs.
-  For a native or wrapped SegWit parent, Saffron can reconstruct its final txid before collecting the witness signatures.
-  The same final-txid check applies when the child spends a co-signer’s output.
+  To derive a wallet coin, Saffron requires a parent signature covering every input and output, verifies the final txid, and traces the inscriptions in the payout.
+  One selected `ALL` or Taproot `DEFAULT` signature provides that commitment even when another selected signature authorizes a partial listing.
+  Saffron can reconstruct the final txid of a native or wrapped SegWit parent before collecting witness signatures.
+  For a co-signer’s payout, the child can also supply the full funding transaction in `nonWitnessUtxo`. Its verified txid links it to the parent for the batch’s conflict checks.
   When every selected child input uses `ANYONECANPAY`, other inputs are optional, including a payout from a partial listing.
   This applies whether the site selects the inputs or Saffron selects them automatically.
-  The approval groups linked inputs by parent PSBT and lists their individual outpoints in the transaction details.
+  Transaction input details group linked outputs by parent PSBT and list their outpoints.
   When wallet and co-signer inscriptions share an output, the child’s departure warning prioritizes known wallet inscription IDs within the display limit.
-  The window shows traced inscriptions on wallet inputs even when the site asks Saffron to sign only another input, and warns that ord can identify newly created inscriptions and runes once the parent is indexed.
+  If another carrier splits across outputs, the window still names inscriptions known to have reached a proposed wallet input, including when Saffron signs only a separate fee input.
+  The expanded details explain that unconfirmed outputs may contain unindexed inscriptions or runes.
   If independent PSBTs commit to spending the same coin, each affected PSBT shows a warning.
   If a later signature requires a wallet payout, Saffron checks its inscription trace even if the payout was optional earlier in the batch.
   The batch is refused if confirming a child and its required parents would spend the same coin twice.

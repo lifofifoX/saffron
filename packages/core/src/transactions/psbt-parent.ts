@@ -49,9 +49,6 @@ export function psbtParentProblem(
   review: SitePsbtReview,
   network: BitcoinNetwork,
 ): string | null {
-  if (review.commitment !== 'whole' || review.fee === null)
-    return 'A chained PSBT requires a parent that commits to the whole transaction.'
-
   for (const input of review.inputs) {
     const scriptSig = parent.inputs[input.index]?.finalScriptSig
     const prevout = input.address && parseAddress(input.address, network)

@@ -31,7 +31,7 @@ import {
   verifiedPreviousOutput,
   type WalletUtxo,
 } from '@saffron/core'
-import type { LedgerSignatures } from '../../shared/approval-types'
+import type { BatchInputSource, LedgerSignatures } from '../../shared/approval-types'
 import { maximumSyncAgeMilliseconds } from '../../shared/sync-age'
 import type { WalletNetwork } from '../../shared/wallet-types'
 import { loadWalletState } from '../state/state-store'
@@ -68,7 +68,7 @@ export type ReviewedPsbt = {
   committedInputs: string[]
   committedParents: number[]
   sharesInput: boolean
-  spendsBatchOutput?: true
+  batchInputSources?: BatchInputSource[]
   previousOutputs: ReadonlyMap<string, PreviousOutput>
   named: InscriptionNamer // numbers from the read it was reviewed against, and from ord
 }
@@ -224,7 +224,7 @@ async function reviewPsbtGroup(
         ({ hasPreviousOutput, outpoint }) =>
           site.requiresPreviousOutputs ||
           (needsInputCoins && !hasPreviousOutput) ||
-          batchOutputs.has(outpoint),
+          batchOutputs.get(outpoint)?.previous,
       )
       .map(({ outpoint }) => outpoint)
 
@@ -244,7 +244,7 @@ async function reviewPsbtGroup(
     .filter((coin) => !batchOutputs.get(outpointOf(coin))?.coin)
   const allReadOutpoints = [
     ...new Set(parsed.flatMap(({ readOutpoints }) => readOutpoints)),
-  ].filter((point) => !batchOutputs.has(point))
+  ].filter((point) => !batchOutputs.get(point)?.previous)
   const suppliedParents = new Map<
     string,
     SitePsbt['suppliedParents'] extends ReadonlyMap<string, infer Value> ? Value : never
@@ -359,15 +359,6 @@ async function reviewPsbtGroup(
         parentCounts.set(position, (parentCounts.get(position) ?? 0) + 1)
       }
     }
-    if (parentCounts.size) {
-      for (const [position, count] of parentCounts)
-        review.ownNotices.push(
-          `Spends ${count} ${count === 1 ? 'output' : 'outputs'} from PSBT ${position + 1} in this request.`,
-        )
-      review.ownNotices.push(
-        'These outputs have not been indexed by ord. The parent may create additional inscriptions or transfer runes.',
-      )
-    }
     return {
       request,
       site: siteWithFunding,
@@ -376,7 +367,12 @@ async function reviewPsbtGroup(
         (point) => batchOutputs.get(point)?.parent.position ?? [],
       ),
       sharesInput: false,
-      ...(parentCounts.size > 0 && { spendsBatchOutput: true as const }),
+      ...(parentCounts.size > 0 && {
+        batchInputSources: Array.from(parentCounts, ([position, outputs]) => ({
+          psbt: position + 1,
+          outputs,
+        })),
+      }),
       review,
       previousOutputs,
     }

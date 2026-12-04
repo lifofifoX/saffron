@@ -34,7 +34,7 @@ type Review = {
 }
 export type BatchOutput = {
   parent: Parent
-  previous: PreviousOutput
+  previous?: PreviousOutput & { traceComplete: boolean }
   coin?: WalletUtxo
 }
 
@@ -63,9 +63,11 @@ export async function reviewChainedPsbts<
   let start = 0
   for (const [position, request] of requests.entries()) {
     const transaction = readPsbt(request.psbt)
+    const suppliedTxids = new Set<string>()
     const inputs = Array.from({ length: transaction.inputsLength }, (_, index) => {
-      const { txid, index: vout, sighashType } = transaction.getInput(index)
+      const { txid, index: vout, sighashType, nonWitnessUtxo } = transaction.getInput(index)
       const id = txid ? hex.encode(txid) : ''
+      if (nonWitnessUtxo) suppliedTxids.add(id)
       return { index, id, vout, point: `${id}:${vout}`, parent: parents.get(id), sighashType }
     })
     // With ANYONECANPAY on every requested signature, other inputs are optional.
@@ -92,10 +94,9 @@ export async function reviewChainedPsbts<
         throw new Error('This chained output was already spent by this wallet.')
       }
       const cached = batchOutputs.get(point)
-      // An optional payout can have a known value but untraceable inscriptions.
       if (
         walletCoins.has(point) ||
-        (cached && (!required || cached.previous.inscriptions !== null))
+        (cached?.previous && (!required || cached.previous.traceComplete))
       )
         continue
 
@@ -110,10 +111,19 @@ export async function reviewChainedPsbts<
       const raw = parent.tx.outputs[vout]
       if (!output || !raw) continue
       const owner = output.address && ownAddress(output.address)
+      // The child's full funding transaction already hashes to this parent. Link it even
+      // when normal funding reads must supply its co-signer's amount and asset status.
+      const supplied = !owner && suppliedTxids.has(id)
+      if (supplied && !cached) batchOutputs.set(point, { parent })
       if (!parent.untraceable) {
         const needsWalletCoin = owner && required
-        // A co-signer can still supply their own funding proof for a partial parent.
-        if (!needsWalletCoin && review.commitment !== 'whole') continue
+        // A mixed request may include a signature that fixes every input and output.
+        if (!site.signing.some(({ commitment }) => commitment === 'whole') || review.fee === null) {
+          if (!needsWalletCoin) continue
+          throw new Error('A chained PSBT requires a parent that commits to the whole transaction.')
+        }
+        const problem = psbtParentProblem(parent.tx, review, networks[network])
+        if (problem && (!required || supplied)) continue
         if (parent.published === undefined) {
           const { esplora } = await chainClients(network)
           parent.published = (await esplora.transaction(id).catch(rethrowAsChainRead)) !== null
@@ -128,22 +138,16 @@ export async function reviewChainedPsbts<
           if (!needsWalletCoin) continue
           throw new Error('A chained parent spends an unverified unpublished input.')
         }
-        const problem = psbtParentProblem(parent.tx, review, networks[network])
-        if (problem) {
-          if (!required) continue
-          throw new Error(problem)
-        }
+        if (problem) throw new Error(problem)
         const indexed = new Set(
           site.signing.filter(({ coin }) => coin.indexed).map(({ index }) => index),
         )
-        parent.untraceable = untraceableChainedOutputs(
-          review,
-          (input) =>
-            input.inscriptions !== null &&
-            (input.signs
-              ? indexed.has(input.index) || !!batchOutputs.get(input.outpoint)?.coin
-              : previousOutputs.has(input.outpoint)),
-        )
+        parent.untraceable = untraceableChainedOutputs(review, (input) => {
+          if (input.inscriptions === null) return false
+          const batch = batchOutputs.get(input.outpoint)
+          if (batch?.previous) return batch.previous.traceComplete
+          return input.signs ? indexed.has(input.index) : previousOutputs.has(input.outpoint)
+        })
       }
       const traced = !parent.untraceable.has(vout)
       const walletInscriptions = review.walletInscriptionsByOutput?.get(vout)
@@ -155,12 +159,13 @@ export async function reviewChainedPsbts<
               maximumInscriptionsPerCoin,
             )
           : output.inscriptions
-      const previous: PreviousOutput = {
+      const previous = {
         value: output.value,
         scriptPubKey: hex.encode(raw.script),
-        inscriptions: traced ? inscriptions : null,
-        inscriptionCount: traced ? output.inscriptionCount : 0,
-        ...(traced && walletInscriptions && { walletInscriptions }),
+        traceComplete: traced,
+        inscriptions: traced || inscriptions.length ? inscriptions : null,
+        inscriptionCount: output.inscriptionCount,
+        ...(walletInscriptions && { walletInscriptions }),
       }
       const batch: BatchOutput = { parent, previous }
       batchOutputs.set(point, batch)

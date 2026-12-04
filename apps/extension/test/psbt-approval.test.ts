@@ -321,7 +321,7 @@ describe('a whole transaction’s window', () => {
       { length: maximumInscriptionsPerCoin + 1 },
       (_, i) => `${parent.txid}i${i}`,
     )
-    child.spendsBatchOutput = true
+    child.batchInputSources = [{ psbt: 1, outputs: 1 }]
     child.inputs = child.inputs.map((input) =>
       input.own
         ? input
@@ -355,6 +355,7 @@ describe('a whole transaction’s window', () => {
     expect(outputsOf(crowded)?.querySelectorAll('li')).toHaveLength(firstOutputCount)
     expect(outputsOf(short)?.querySelectorAll('li')).toHaveLength(2)
     const details = short?.querySelector('details')
+    expect(details?.textContent).toContain('1 output from PSBT 1')
     expect(details?.textContent).toContain(ids[maximumInscriptionsPerCoin - 1])
     expect(details?.textContent).not.toContain(ids[maximumInscriptionsPerCoin])
     expect(details?.textContent).toContain('4 more inscriptions not shown')

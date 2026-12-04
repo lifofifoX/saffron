@@ -78,10 +78,21 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
           ) : (
             <TransactionDetails psbt={psbt} layout={view.layout} />
           )}
-          {psbt.spendsBatchOutput && (
+          {psbt.batchInputSources && (
             <details>
               <summary class="cursor-pointer text-sm font-medium">Transaction inputs</summary>
+              <p class="text-xs text-content-muted">
+                {psbt.batchInputSources
+                  .map(
+                    ({ psbt, outputs }) =>
+                      `${outputs} ${outputs === 1 ? 'output' : 'outputs'} from PSBT ${psbt}`,
+                  )
+                  .join(', ')}
+              </p>
               <InputRows inputs={psbt.inputs} txid={psbt.txid} />
+              <p class="text-xs text-content-muted">
+                Unconfirmed outputs may contain unindexed inscriptions or runes.
+              </p>
             </details>
           )}
         </div>
@@ -100,8 +111,8 @@ function commitmentLabelOf(commitment: ApprovalPsbt['commitment']): string {
 // Only independent whole transactions can be summed. An incoming payment can settle separately.
 function Summary({ psbts, layout }: { psbts: ApprovalPsbt[]; layout: WalletLayout }) {
   const canTotal = psbts.every(
-    ({ commitment, sharesInput, spendsBatchOutput, leaving }) =>
-      commitment === 'whole' && !sharesInput && !spendsBatchOutput && leaving !== null,
+    ({ commitment, sharesInput, batchInputSources, leaving }) =>
+      commitment === 'whole' && !sharesInput && !batchInputSources && leaving !== null,
   )
   let wholeSpend = 0n
   const payments: { number: number; proposed: boolean; leaving: string | null }[] = []
