@@ -505,38 +505,36 @@ export function readPreviousOutputs(
 }
 
 // One PSBT (or batch) can spend both a wallet input and an unsigned input from the same parent.
-// Share the verified download only for those shared txids, and retain raw hex only when an input
-// needs it attached so single-reader reveals are freed as soon as they are verified.
-function readingSharedParentsOnce(
+// Share only in-flight downloads for those shared txids, and retain raw hex only when an input
+// needs it attached so completed transactions and their witnesses are freed as soon as they settle.
+export function readingSharedParentsOnce(
   esplora: EsploraClient,
   sharedTxids: ReadonlySet<string>,
   needsRawTxids: ReadonlySet<string>,
 ): EsploraClient {
-  const sharedWithRaw = new Map<string, Promise<VerifiedTransaction>>()
-  const sharedDecoded = new Map<string, Promise<VerifiedTransaction['transaction']>>()
+  const inFlightWithRaw = new Map<string, Promise<VerifiedTransaction>>()
+  const inFlightDecoded = new Map<string, Promise<VerifiedTransaction['transaction']>>()
 
-  function readWithRaw(txid: string) {
-    const existing = sharedWithRaw.get(txid)
-    if (existing) {
-      sharedWithRaw.delete(txid)
-      return existing
-    }
-    const read = esplora.verifiedTransaction(txid)
-    sharedWithRaw.set(txid, read)
+  function shareInFlight<T>(
+    map: Map<string, Promise<T>>,
+    txid: string,
+    start: () => Promise<T>,
+  ): Promise<T> {
+    const existing = map.get(txid)
+    if (existing) return existing
+    const read: Promise<T> = start().finally(() => {
+      if (map.get(txid) === read) map.delete(txid)
+    })
+    map.set(txid, read)
     return read
   }
 
-  function readDecoded(txid: string) {
-    if (needsRawTxids.has(txid)) return readWithRaw(txid).then(({ transaction }) => transaction)
-    const existing = sharedDecoded.get(txid)
-    if (existing) {
-      sharedDecoded.delete(txid)
-      return existing
-    }
-    const read = esplora.decodedTransaction(txid)
-    sharedDecoded.set(txid, read)
-    return read
-  }
+  const readWithRaw = (txid: string) =>
+    shareInFlight(inFlightWithRaw, txid, () => esplora.verifiedTransaction(txid))
+  const readDecoded = (txid: string) =>
+    needsRawTxids.has(txid)
+      ? readWithRaw(txid).then(({ transaction }) => transaction)
+      : shareInFlight(inFlightDecoded, txid, () => esplora.decodedTransaction(txid))
 
   return {
     ...esplora,

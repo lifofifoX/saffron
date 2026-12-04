@@ -29,7 +29,11 @@ import {
   prepareSiteCoinPreviousTransactions,
 } from '../src/background/services/previous-transactions'
 import * as psbtSigning from '../src/background/services/psbt-signing'
-import { readPreviousOutputs, reviewSitePsbts } from '../src/background/services/psbt-signing'
+import {
+  readingSharedParentsOnce,
+  readPreviousOutputs,
+  reviewSitePsbts,
+} from '../src/background/services/psbt-signing'
 import { checkActivityFirst, spentMeanwhileMessage } from '../src/background/services/send'
 import { lock, unlock } from '../src/background/services/session'
 import { siteWindow } from '../src/background/services/site-window'
@@ -2141,5 +2145,32 @@ describe('previous transaction and batch signing fast paths', () => {
     expect(
       chain.requests.slice(before).filter((url) => url === `${esploraUrl}tx/${sharedTxid}/hex`),
     ).toHaveLength(1)
+  })
+
+  it('releases completed shared parent reads immediately instead of waiting for a second reader', async () => {
+    const txid = 'ab'.repeat(32)
+    const gate = Promise.withResolvers<void>()
+    let calls = 0
+    const decoded = new Transaction()
+    const base = {
+      decodedTransaction: vi.fn(async () => {
+        calls += 1
+        if (calls === 1) await gate.promise
+        return decoded
+      }),
+    } as unknown as Parameters<typeof readingSharedParentsOnce>[0]
+    const shared = readingSharedParentsOnce(base, new Set([txid]), new Set())
+
+    // Two concurrent readers share the single in-flight read.
+    const first = shared.decodedTransaction(txid)
+    const second = shared.decodedTransaction(txid)
+    expect(calls).toBe(1)
+    gate.resolve()
+    expect(await Promise.all([first, second])).toEqual([decoded, decoded])
+
+    // Once settled, nothing stays retained in the map even if only one reader ran.
+    await shared.decodedTransaction(txid)
+    await shared.decodedTransaction(txid)
+    expect(calls).toBe(3)
   })
 })
