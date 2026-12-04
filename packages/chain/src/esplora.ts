@@ -13,6 +13,7 @@ import {
   readTextWithRetries,
   requestText,
   type TrackChainRead,
+  untrackedRead,
 } from './http'
 import { checkTipAge } from './stale-tip'
 
@@ -158,21 +159,23 @@ export function createEsploraClient(
   fetcher: Fetcher = defaultFetcher,
   timeoutMilliseconds = defaultTimeoutMilliseconds,
   retryDelaysMilliseconds = defaultRetryDelaysMilliseconds,
-  trackRead?: TrackChainRead,
+  trackRead: TrackChainRead = untrackedRead,
 ): EsploraClient {
-  function readText(path: string, init: RequestInit = {}): Promise<string> {
+  const trackHex: TrackChainRead = (read) => trackRead(read, 'transaction-hex')
+
+  function readText(path: string, init: RequestInit = {}, track = trackRead): Promise<string> {
     return readTextWithRetries(
       fetcher,
       joinUrl(baseUrl, path),
       init,
       timeoutMilliseconds,
       retryDelaysMilliseconds,
-      trackRead,
+      track,
     )
   }
 
   async function verifiedTransaction(txid: string) {
-    const raw = (await readText(`tx/${txid}/hex`)).trim()
+    const raw = (await readText(`tx/${txid}/hex`, {}, trackHex)).trim()
     const transaction = transactionWithId(raw, txid)
 
     if (!transaction) throw invalidTransaction(baseUrl)

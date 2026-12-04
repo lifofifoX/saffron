@@ -1,7 +1,7 @@
 export type Fetcher = (input: string, init?: RequestInit) => Promise<Response>
 
 // A review can group related reads and wait for their response bodies on failure.
-export type TrackChainRead = <T>(read: () => Promise<T>) => Promise<T>
+export type TrackChainRead = <T>(read: () => Promise<T>, kind?: 'transaction-hex') => Promise<T>
 export const untrackedRead: TrackChainRead = (read) => read()
 
 export const defaultFetcher: Fetcher = (input, init) => fetch(input, init)

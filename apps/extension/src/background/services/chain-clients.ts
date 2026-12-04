@@ -4,6 +4,7 @@ import {
   createOrdClient,
   type EsploraClient,
   type OrdClient,
+  requestConcurrency,
   type TrackChainRead,
 } from '@saffron/chain'
 import { type BitcoinNetwork, networks } from '@saffron/core'
@@ -43,6 +44,8 @@ export async function withFundingReads<T>(
 ): Promise<T> {
   const stopped = new AbortController()
   const active = new Set<Promise<unknown>>()
+  const waiting: (() => void)[] = []
+  let freeDownloads = requestConcurrency
   const track: TrackChainRead = async (read) => {
     stopped.signal.throwIfAborted()
     const pending = read()
@@ -55,7 +58,20 @@ export async function withFundingReads<T>(
   }
 
   try {
-    return await review(track)
+    return await review(async (read, kind) => {
+      if (kind !== 'transaction-hex') return track(read)
+
+      stopped.signal.throwIfAborted()
+      if (freeDownloads > 0) freeDownloads -= 1
+      else await new Promise<void>((resolve) => waiting.push(resolve))
+      try {
+        return await track(read)
+      } finally {
+        const next = waiting.shift()
+        if (next) next()
+        else freeDownloads += 1
+      }
+    })
   } catch (error) {
     // Abort without reusing `error` so stopped reads never mistake it for a 404 or retryable status.
     stopped.abort()

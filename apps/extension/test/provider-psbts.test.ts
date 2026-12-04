@@ -1647,7 +1647,8 @@ describe('previous transaction and batch signing fast paths', () => {
     )
     const queued = chain.fund(externalAddress, 11_000n)
     const [queuedId] = queued.split(':')
-    const held = active.map((point) => chain.hold(`tx/${point.split(':')[0]}/hex`))
+    // Hold the status responses so the cached parent's existence check can still download its hex.
+    const held = active.map((point) => chain.hold(`tx/${point.split(':')[0]}/status`))
     const missing = chain.hold(`tx/${cachedId}/hex`)
     let failed = false
     const review = readPreviousOutputs([cached, ...active, queued], 'regtest')
@@ -1670,6 +1671,55 @@ describe('previous transaction and batch signing fast paths', () => {
     expect.soft(failedWithActiveRead).toBe(false)
     expect(chain.requests).not.toContain(`${esploraUrl}tx/${queuedId}/status`)
     expect(chain.requests).not.toContain(`${esploraUrl}tx/${queuedId}/hex`)
+  })
+
+  it('stops queued funding downloads when the outspend check finds a spent market root', async () => {
+    const spent = chain.fund(externalAddress, 12_000n)
+    chain.spend(spent)
+    const roots = [
+      spent,
+      ...Array.from({ length: 2 * requestConcurrency - 1 }, () =>
+        chain.fund(externalAddress, 10_000n),
+      ),
+    ]
+    const txids = roots.map((root) => root.split(':')[0])
+    const spenders = chain.hold(`txs/outspends?txids=${txids.join(',')}`)
+    const held = Array.from({ length: requestConcurrency }, () => chain.hold('/hex'))
+    const before = chain.requests.length
+    const result = expect(
+      readPreviousOutputs(roots, 'regtest', { marketRoots: true }),
+    ).rejects.toThrow('A market package root is already spent.')
+
+    await Promise.all([spenders.held, ...held.map((read) => read.held)])
+    spenders.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    for (const read of held) read.release()
+    await result
+
+    const downloads = chain.requests.slice(before).filter((url) => url.endsWith('/hex'))
+    expect(downloads).toHaveLength(requestConcurrency)
+  })
+
+  it('shares the hex download limit between cached mempool parents and uncached parents', async () => {
+    const cached = Array.from({ length: 19 }, () =>
+      chain.fund(externalAddress, 10_000n, { confirmed: false }),
+    )
+    await readPreviousOutputs(cached, 'regtest')
+    const fresh = chain.fund(externalAddress, 11_000n, { confirmed: false })
+    const before = chain.requests.length
+    const held = Array.from({ length: requestConcurrency }, () => chain.hold('/hex'))
+    const reading = readPreviousOutputs([...cached, fresh], 'regtest')
+
+    await Promise.all(held.map((read) => read.held))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const inFlight = chain.requests.slice(before)
+    for (const read of held) read.release()
+
+    expect((await reading).size).toBe(cached.length + 1)
+    expect(inFlight.filter((url) => url.endsWith('/status')).length).toBeGreaterThan(
+      requestConcurrency,
+    )
+    expect(inFlight.filter((url) => url.endsWith('/hex'))).toHaveLength(requestConcurrency)
   })
 
   it('checks tx status + hex without full tx JSON, reuses confirmed outputs until lock, and still checks mempool existence', async () => {

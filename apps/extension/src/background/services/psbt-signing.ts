@@ -534,17 +534,19 @@ async function loadPreviousOutputs(
       }
     }
   }
-  // Cached entries only ask tx/<txid>/status while confirmed, a small answer like address stats,
-  // so more of them can run side by side than full transaction hex reads.
-  const [, , spenders] = await Promise.all([
+  async function requireUnspentRoots() {
+    const spenders = await esplora.outputSpenders(outpoints).catch(rethrowAsChainRead)
+    if (outpoints.some((outpoint) => spenders.get(outpoint) !== null)) {
+      throw new Error('A market package root is already spent.')
+    }
+  }
+
+  // Cached entries start with a small status read. Any hex they need shares the download limit.
+  await Promise.all([
     mapWithConcurrency(cachedEntries, statsConcurrency, readGroup),
     mapWithConcurrency(uncachedEntries, requestConcurrency, readGroup),
-    marketRoots ? esplora.outputSpenders(outpoints).catch(rethrowAsChainRead) : null,
+    marketRoots ? requireUnspentRoots() : null,
   ])
-
-  if (spenders && outpoints.some((outpoint) => spenders.get(outpoint) !== null)) {
-    throw new Error('A market package root is already spent.')
-  }
 
   const assets = await readCoinAssets(ord, coins, marketRoots ? network : undefined).catch(
     rethrowAsChainRead,
