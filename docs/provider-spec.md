@@ -256,6 +256,10 @@ The broadcaster’s node applies its relay policy when the transaction is submit
 - Saffron signs its coins on their key path only, so `disableTweakSigner`, `useTweakedSigner: false` and `tapLeafHashToSign` answer `-32602`.
 - `signPsbts` takes 1 to 20 PSBTs and an optional options list of at most one entry per PSBT.
   It reviews each as `signPsbt` does, against the same read, in one window, and signs all or none.
+  A later PSBT can spend a wallet output created by an earlier PSBT in the same request, before either transaction is broadcast.
+  Saffron verifies the parent’s whole transaction and final txid, checks the child’s prevout against the parent output and traces its inscriptions from the parent’s inputs.
+  For a native or wrapped SegWit parent, Saffron can reconstruct its final txid before collecting the witness signatures.
+  The window shows the inscriptions already traced to the output and warns that ord can identify newly created inscriptions and runes once the parent is indexed.
   If signatures in different PSBTs commit to spending the same coin, each affected PSBT shows a warning.
 
 The window reviews the PSBT under the rules below.
@@ -312,7 +316,7 @@ When a PSBT also proposes a payment, the window shows the listed coin, its price
 - For a Taproot or Ledger signature with `ANYONECANPAY`, Saffron reads the funding transactions of other inputs that omit their coin.
   An input that already supplies its coin needs no extra lookup for that signature.
 
-**Several PSBTs.** If every PSBT signs a whole transaction and they spend distinct inputs, the window totals the outgoing payments.
+**Several PSBTs.** If every PSBT signs an independent whole transaction and they spend distinct inputs, the window totals the outgoing payments.
 Incoming payments do not reduce that total.
 For any other batch, the window shows each payment by PSBT number with its amount, or **Spend unknown** when it cannot be calculated.
 Amounts for partial signatures are marked as proposed.

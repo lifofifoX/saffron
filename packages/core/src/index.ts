@@ -238,6 +238,12 @@ export {
   verifiedPreviousOutput,
 } from './transactions/psbt'
 export {
+  type PsbtParent,
+  psbtParent,
+  untraceableChainedOutputs,
+  verifyPsbtParent,
+} from './transactions/psbt-parent'
+export {
   childFee,
   feeRateOf,
   outbids,

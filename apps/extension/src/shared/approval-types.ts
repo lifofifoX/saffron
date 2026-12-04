@@ -99,6 +99,7 @@ export type BroadcastInscriptionTransfer = SpentInscriptionNames & {
 export type ApprovalPsbt = {
   txid: string
   commitment: SignatureCommitment
+  spendsBatchOutput?: true
   sharesInput: boolean // another PSBT in the batch commits to a spend of the same coin
   inputs: {
     index: number

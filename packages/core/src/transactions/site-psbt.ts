@@ -79,6 +79,7 @@ export type PreviousOutput = Pick<CoinAssets, 'hasRunes'> & {
   value: bigint
   scriptPubKey: string
   inscriptions: string[] | null
+  inscriptionCount?: number // a batch parent may retain only the first few names
   unpublished?: boolean
   unconfirmed?: boolean // Esplora verified the transaction in its mempool
 }
@@ -369,7 +370,7 @@ export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtRe
       signs: signed.has(index),
       inscriptions,
       inscriptionCount:
-        coin?.inscriptionCount ??
+        previous?.inscriptionCount ??
         (previous ? inscriptions?.length : otherCoin?.inscriptionCount) ??
         0,
     }

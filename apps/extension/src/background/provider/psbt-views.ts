@@ -127,7 +127,12 @@ export function broadcastView(
   }
 }
 
-function approvalPsbt({ review, sharesInput, named }: ReviewedPsbt): ApprovalPsbt {
+function approvalPsbt({
+  review,
+  sharesInput,
+  spendsBatchOutput,
+  named,
+}: ReviewedPsbt): ApprovalPsbt {
   const namedCoin = (spent: SpentInscriptions): SpentInscriptionNames => ({
     ...spent,
     inscriptions: spent.inscriptions.map(named),
@@ -137,6 +142,7 @@ function approvalPsbt({ review, sharesInput, named }: ReviewedPsbt): ApprovalPsb
     txid: review.txid,
     commitment: review.commitment,
     sharesInput,
+    ...(spendsBatchOutput && { spendsBatchOutput }),
     inputs: review.inputs.map((input) => ({ ...input, value: input.value?.toString() ?? null })),
     outputs: review.outputs.map((output) => ({
       ...output,

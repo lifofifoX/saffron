@@ -303,7 +303,10 @@ signPsbts(psbts: string[], options?: SignPsbtOptions[]): Promise<string[]>
 
 Signs 1 to 20 PSBTs in one window, all or none.
 Each follows `signPsbt`'s rules, with the options at the same index.
-The window totals outgoing payments only when every PSBT signs a whole transaction and they spend distinct inputs.
+To spend a wallet payout before broadcast, pass its parent first and the child second.
+Saffron checks the parent’s final txid, the payout and any inscriptions it carries.
+The window shows each payment separately for a linked batch.
+It totals outgoing payments when every PSBT signs an independent whole transaction and they spend distinct inputs.
 Other batches show payments by PSBT number, with a warning on each PSBT whose signatures commit to a shared input.
 
 ## Marketplace packages

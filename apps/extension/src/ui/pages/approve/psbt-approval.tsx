@@ -94,8 +94,8 @@ function commitmentLabelOf(commitment: ApprovalPsbt['commitment']): string {
 // Only independent whole transactions can be summed. An incoming payment can settle separately.
 function Summary({ psbts, layout }: { psbts: ApprovalPsbt[]; layout: WalletLayout }) {
   const canTotal = psbts.every(
-    ({ commitment, sharesInput, leaving }) =>
-      commitment === 'whole' && !sharesInput && leaving !== null,
+    ({ commitment, sharesInput, spendsBatchOutput, leaving }) =>
+      commitment === 'whole' && !sharesInput && !spendsBatchOutput && leaving !== null,
   )
   let wholeSpend = 0n
   const payments: { number: number; proposed: boolean; leaving: string | null }[] = []

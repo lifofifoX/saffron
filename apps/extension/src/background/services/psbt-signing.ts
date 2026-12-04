@@ -38,6 +38,7 @@ import { loadWalletState } from '../state/state-store'
 import { accountStateFor, type WalletRecord, type WalletState } from '../state/wallet-state'
 import { ownAddressesForAccount } from './address-discovery'
 import { type ChainClients, chainClients, withFundingReads } from './chain-clients'
+import { type BatchCoin, reviewChainedPsbts } from './chained-psbts'
 import { requireUnlockedCoins } from './coin-control'
 import { type InscriptionNamer, readInscriptionNamer } from './inscription-names'
 import { ledgerPsbtSignatures } from './ledger-signing'
@@ -66,6 +67,7 @@ export type ReviewedPsbt = {
   review: SitePsbtReview
   committedInputs: string[]
   sharesInput: boolean
+  spendsBatchOutput?: true
   previousOutputs: ReadonlyMap<string, PreviousOutput>
   named: InscriptionNamer // numbers from the read it was reviewed against, and from ord
 }
@@ -99,8 +101,97 @@ export async function reviewSitePsbts(
     tipMedianTime: sync.tipMedianTime,
   }
 
-  const parsed = requests.map((request) => {
-    const site = readSitePsbt({ psbt: request.psbt, toSign: request.toSign, coins })
+  const reviewed = await reviewChainedPsbts(
+    requests,
+    network,
+    sync.addresses,
+    ownAddress,
+    pending,
+    new Set(coins.map(outpointOf)),
+    (group, batchCoins) =>
+      reviewPsbtGroup(group, batchCoins, {
+        record,
+        network,
+        state,
+        context,
+        coins,
+        ownAddress,
+        forBroadcast,
+      }),
+  )
+  const spenders = new Map<string, number[]>()
+  for (const [position, item] of reviewed.entries()) {
+    for (const outpoint of item.committedInputs) {
+      const numbers = spenders.get(outpoint)
+      if (numbers) numbers.push(position + 1)
+      else spenders.set(outpoint, [position + 1])
+    }
+  }
+
+  for (const [position, item] of reviewed.entries()) {
+    const peers = new Set(item.committedInputs.flatMap((point) => spenders.get(point) ?? []))
+    peers.delete(position + 1)
+    if (!peers.size) continue
+
+    const message = sameCoinMessage([...peers].sort((a, b) => a - b))
+    if (forBroadcast) throw new Error(`PSBT ${position + 1}: ${message}`)
+    item.sharesInput = true
+    item.review.ownNotices.push(message)
+  }
+
+  // Optional inputs and the destinations traced from them use the names in the snapshot.
+  const { ord } = await chainClients(network)
+  const named = await readInscriptionNamer(
+    reviewed.flatMap(({ review, previousOutputs }) => {
+      const verified = review.inputs.filter(
+        (input) => input.signs || previousOutputs.has(input.outpoint),
+      )
+      const incoming =
+        verified.length === review.inputs.length && review.fee !== null
+          ? review.outputs.filter((output) => output.own !== null)
+          : []
+      return [
+        ...verified.flatMap((input) => (input.own ? (input.inscriptions ?? []) : [])),
+        ...incoming.flatMap((output) => output.inscriptions),
+      ]
+    }),
+    sync.snapshot,
+    ord,
+  )
+
+  return reviewed.map((psbt) => ({ ...psbt, named }))
+}
+
+async function reviewPsbtGroup(
+  group: readonly SitePsbtRequest[],
+  batchCoins: ReadonlyMap<string, BatchCoin>,
+  {
+    record,
+    network,
+    state,
+    context,
+    coins,
+    ownAddress,
+    forBroadcast,
+  }: {
+    record: WalletRecord
+    network: WalletNetwork
+    state: WalletState
+    context: SitePsbtCheck['context']
+    coins: WalletUtxo[]
+    ownAddress: SitePsbtCheck['ownAddress']
+    forBroadcast: boolean
+  },
+): Promise<Omit<ReviewedPsbt, 'named'>[]> {
+  const availableCoins = batchCoins.size
+    ? [...coins, ...[...batchCoins.values()].map(({ coin }) => coin)]
+    : coins
+  const parsed = group.map((request) => {
+    const site = readSitePsbt({
+      psbt: request.psbt,
+      toSign: request.toSign,
+      coins: availableCoins,
+    })
     const needsInputCoins = site.signsTaproot || record.kind === 'ledger'
     const readOutpoints = site.otherInputs
       .filter(
@@ -120,8 +211,12 @@ export async function reviewSitePsbts(
     return { request, site, readOutpoints }
   })
 
-  const allSigningCoins = parsed.flatMap(({ site }) => site.signing.map(({ coin }) => coin))
-  const allReadOutpoints = [...new Set(parsed.flatMap(({ readOutpoints }) => readOutpoints))]
+  const allSigningCoins = parsed
+    .flatMap(({ site }) => site.signing.map(({ coin }) => coin))
+    .filter((coin) => !batchCoins.has(outpointOf(coin)))
+  const allReadOutpoints = [
+    ...new Set(parsed.flatMap(({ readOutpoints }) => readOutpoints)),
+  ].filter((point) => !batchCoins.has(point))
   const suppliedParents = new Map<
     string,
     SitePsbt['suppliedParents'] extends ReadonlyMap<string, infer Value> ? Value : never
@@ -152,7 +247,7 @@ export async function reviewSitePsbts(
   const needsOtherWallets = parsed.some(
     ({ site }) => site.requiresPreviousOutputs && site.otherInputs.length > 0,
   )
-  const [coinFundingHexes, allPreviousOutputs, otherWallets, { ord }] = await withFundingReads(
+  const [coinFundingHexes, allPreviousOutputs, otherWallets] = await withFundingReads(
     (trackRead) => {
       const sharedClients =
         sharedTxids.size > 0
@@ -178,15 +273,11 @@ export async function reviewSitePsbts(
           sharedClients,
         ),
         needsOtherWallets ? otherWalletsOf(state, record, network) : null,
-        chainClients(network),
       ])
     },
   )
 
-  const reviewed: Omit<ReviewedPsbt, 'named'>[] = []
-  const spenders = new Map<string, number[]>()
-
-  for (const [position, { request, site, readOutpoints }] of parsed.entries()) {
+  return parsed.map(({ request, site, readOutpoints }) => {
     const siteWithFunding: SitePsbt = {
       ...site,
       signing: site.signing.map((entry) => {
@@ -203,13 +294,14 @@ export async function reviewSitePsbts(
     const previousOutputs = new Map<string, PreviousOutput>()
 
     for (const outpoint of readOutpoints) {
-      const output = allPreviousOutputs.get(outpoint)
+      const batchCoin = batchCoins.get(outpoint)?.coin
+      const output = batchCoin ?? allPreviousOutputs.get(outpoint)
 
       if (!output) continue
 
       const [txid = ''] = outpoint.split(':')
 
-      if (output.unpublished && !site.suppliedParents.has(txid)) {
+      if ('unpublished' in output && output.unpublished && !site.suppliedParents.has(txid)) {
         throw new Error(
           `This PSBT spends a coin of ${txid}, which isn't on the network yet, so Saffron can't check it.`,
         )
@@ -222,60 +314,38 @@ export async function reviewSitePsbts(
     if (siteWithFunding.requiresPreviousOutputs) {
       for (const { outpoint } of siteWithFunding.otherInputs) committedInputs.push(outpoint)
     }
-    for (const outpoint of committedInputs) {
-      const numbers = spenders.get(outpoint)
-      if (numbers) numbers.push(position + 1)
-      else spenders.set(outpoint, [position + 1])
-    }
 
-    reviewed.push({
+    const review = reviewSitePsbt(siteWithFunding, {
+      previousOutputs,
+      context,
+      network: networks[network],
+      ownAddress,
+      otherWalletName: otherWallets ?? noOtherWallet,
+      forBroadcast,
+    })
+    const dependencies = review.inputs.flatMap((input) => {
+      const parent = batchCoins.get(input.outpoint)
+      return parent
+        ? [
+            `Input ${input.index} spends output ${parent.coin.vout} of PSBT ${parent.position + 1} in this request.`,
+          ]
+        : []
+    })
+    if (dependencies.length)
+      review.ownNotices.push(
+        ...dependencies,
+        'These outputs have not been indexed by ord. The parent may create additional inscriptions or transfer runes.',
+      )
+    return {
       request,
       site: siteWithFunding,
       committedInputs,
       sharesInput: false,
-      review: reviewSitePsbt(siteWithFunding, {
-        previousOutputs,
-        context,
-        network: networks[network],
-        ownAddress,
-        otherWalletName: otherWallets ?? noOtherWallet,
-        forBroadcast,
-      }),
+      ...(dependencies.length > 0 && { spendsBatchOutput: true as const }),
+      review,
       previousOutputs,
-    })
-  }
-
-  for (const [position, item] of reviewed.entries()) {
-    const peers = new Set(item.committedInputs.flatMap((point) => spenders.get(point) ?? []))
-    peers.delete(position + 1)
-    if (!peers.size) continue
-
-    const message = sameCoinMessage([...peers].sort((a, b) => a - b))
-    if (forBroadcast) throw new Error(`PSBT ${position + 1}: ${message}`)
-    item.sharesInput = true
-    item.review.ownNotices.push(message)
-  }
-
-  // Optional inputs and the destinations traced from them use the names in the snapshot.
-  const named = await readInscriptionNamer(
-    reviewed.flatMap(({ review, previousOutputs }) => {
-      const verified = review.inputs.filter(
-        (input) => input.signs || previousOutputs.has(input.outpoint),
-      )
-      const incoming =
-        verified.length === review.inputs.length && review.fee !== null
-          ? review.outputs.filter((output) => output.own !== null)
-          : []
-      return [
-        ...verified.flatMap((input) => (input.own ? (input.inscriptions ?? []) : [])),
-        ...incoming.flatMap((output) => output.inscriptions),
-      ]
-    }),
-    sync.snapshot,
-    ord,
-  )
-
-  return reviewed.map((psbt) => ({ ...psbt, named }))
+    }
+  })
 }
 
 type OtherWallets = SitePsbtCheck['otherWalletName']
