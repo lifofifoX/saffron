@@ -4,6 +4,8 @@ import { RawOldTx } from '@scure/btc-signer/script.js'
 import { equalBytes, hash160 } from '@scure/btc-signer/utils.js'
 import { parseAddress } from '../addresses/parse'
 import type { BitcoinNetwork } from '../networks'
+import type { WalletUtxo } from '../utxos/types'
+import { inputUpdate } from './psbt'
 import { traceSatFlow } from './sat-flow'
 import type { SitePsbtReview } from './site-psbt'
 import { transactionIdOf } from './transaction-id'
@@ -12,18 +14,31 @@ export type PsbtParent = {
   txid: string
   rawHex: string
   inputs: readonly { finalScriptSig: Uint8Array }[]
-  outputs: readonly { script: Uint8Array }[]
+  outputs: readonly { amount: bigint; script: Uint8Array }[]
 }
 
 // A tentative txid for matching inputs in later PSBTs. A nested witness input acquires
 // its single redeem-script push on finalization. Verify that against every actual prevout
 // before using any output of this transaction as a wallet coin.
-export function psbtParent(transaction: Transaction): PsbtParent {
+export function psbtParent(
+  transaction: Transaction,
+  coinAt: (outpoint: string) => WalletUtxo | undefined,
+  network: BitcoinNetwork,
+): PsbtParent {
   const raw = RawOldTx.decode(transaction.unsignedTx)
   for (const [index, entry] of raw.inputs.entries()) {
     const input = transaction.getInput(index)
-    if (input.finalScriptSig?.length) entry.finalScriptSig = input.finalScriptSig
-    else if (input.redeemScript) entry.finalScriptSig = Script.encode([input.redeemScript])
+    if (input.finalScriptSig?.length) {
+      entry.finalScriptSig = input.finalScriptSig
+      continue
+    }
+    let redeem = input.redeemScript
+    if (!redeem) {
+      const coin = coinAt(`${hex.encode(entry.txid)}:${entry.index}`)
+      if (coin?.spend.kind === 'key' && coin.spend.scriptType === 'p2sh-p2wpkh')
+        redeem = inputUpdate(coin, network).redeemScript
+    }
+    if (redeem) entry.finalScriptSig = Script.encode([redeem])
   }
   const rawHex = hex.encode(RawOldTx.encode(raw))
   return { txid: transactionIdOf(rawHex), rawHex, inputs: raw.inputs, outputs: raw.outputs }

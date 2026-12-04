@@ -259,7 +259,8 @@ The broadcaster’s node applies its relay policy when the transaction is submit
   A later PSBT can spend a wallet output created by an earlier PSBT in the same request, before either transaction is broadcast.
   Saffron verifies the parent’s whole transaction and final txid, checks the child’s prevout against the parent output and traces its inscriptions from the parent’s inputs.
   For a native or wrapped SegWit parent, Saffron can reconstruct its final txid before collecting the witness signatures.
-  The window shows the inscriptions already traced to the output and warns that ord can identify newly created inscriptions and runes once the parent is indexed.
+  The child can also spend a co-signer’s output from the same parent.
+  The window shows traced inscriptions on wallet inputs even when the site asks Saffron to sign only another input, and warns that ord can identify newly created inscriptions and runes once the parent is indexed.
   If signatures in different PSBTs commit to spending the same coin, each affected PSBT shows a warning.
 
 The window reviews the PSBT under the rules below.

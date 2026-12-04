@@ -44,8 +44,10 @@ export async function recheckIncompleteAssets(
       site.signing.some(({ coin }) => !coin.indexed) ||
       site.otherInputs.some(({ coin }) => coin?.indexed === false),
   )
-  const pendingOther = reviewed.some(({ previousOutputs }) =>
-    [...previousOutputs.values()].some(({ inscriptions }) => inscriptions === null),
+  const pendingOther = reviewed.some(
+    ({ spendsBatchOutput, previousOutputs }) =>
+      spendsBatchOutput ||
+      [...previousOutputs.values()].some(({ inscriptions }) => inscriptions === null),
   )
   if (!pendingOwn && !pendingOther) return reviewed
 

@@ -38,7 +38,7 @@ import { loadWalletState } from '../state/state-store'
 import { accountStateFor, type WalletRecord, type WalletState } from '../state/wallet-state'
 import { ownAddressesForAccount } from './address-discovery'
 import { type ChainClients, chainClients, withFundingReads } from './chain-clients'
-import { type BatchCoin, reviewChainedPsbts } from './chained-psbts'
+import { type BatchOutput, reviewChainedPsbts } from './chained-psbts'
 import { requireUnlockedCoins } from './coin-control'
 import { type InscriptionNamer, readInscriptionNamer } from './inscription-names'
 import { ledgerPsbtSignatures } from './ledger-signing'
@@ -107,9 +107,9 @@ export async function reviewSitePsbts(
     sync.addresses,
     ownAddress,
     pending,
-    new Set(coins.map(outpointOf)),
-    (group, batchCoins) =>
-      reviewPsbtGroup(group, batchCoins, {
+    new Map(coins.map((coin) => [outpointOf(coin), coin])),
+    (group, batchOutputs) =>
+      reviewPsbtGroup(group, batchOutputs, {
         record,
         network,
         state,
@@ -164,7 +164,7 @@ export async function reviewSitePsbts(
 
 async function reviewPsbtGroup(
   group: readonly SitePsbtRequest[],
-  batchCoins: ReadonlyMap<string, BatchCoin>,
+  batchOutputs: ReadonlyMap<string, BatchOutput>,
   {
     record,
     network,
@@ -183,8 +183,8 @@ async function reviewPsbtGroup(
     forBroadcast: boolean
   },
 ): Promise<Omit<ReviewedPsbt, 'named'>[]> {
-  const availableCoins = batchCoins.size
-    ? [...coins, ...[...batchCoins.values()].map(({ coin }) => coin)]
+  const availableCoins = batchOutputs.size
+    ? [...coins, ...[...batchOutputs.values()].flatMap(({ coin }) => coin ?? [])]
     : coins
   const parsed = group.map((request) => {
     const site = readSitePsbt({
@@ -195,8 +195,10 @@ async function reviewPsbtGroup(
     const needsInputCoins = site.signsTaproot || record.kind === 'ledger'
     const readOutpoints = site.otherInputs
       .filter(
-        ({ hasPreviousOutput }) =>
-          site.requiresPreviousOutputs || (needsInputCoins && !hasPreviousOutput),
+        ({ hasPreviousOutput, outpoint }) =>
+          site.requiresPreviousOutputs ||
+          (needsInputCoins && !hasPreviousOutput) ||
+          batchOutputs.get(outpoint)?.parent.verifiedUnpublished,
       )
       .map(({ outpoint }) => outpoint)
 
@@ -213,10 +215,10 @@ async function reviewPsbtGroup(
 
   const allSigningCoins = parsed
     .flatMap(({ site }) => site.signing.map(({ coin }) => coin))
-    .filter((coin) => !batchCoins.has(outpointOf(coin)))
+    .filter((coin) => !batchOutputs.get(outpointOf(coin))?.coin)
   const allReadOutpoints = [
     ...new Set(parsed.flatMap(({ readOutpoints }) => readOutpoints)),
-  ].filter((point) => !batchCoins.has(point))
+  ].filter((point) => !batchOutputs.get(point)?.parent.verifiedUnpublished)
   const suppliedParents = new Map<
     string,
     SitePsbt['suppliedParents'] extends ReadonlyMap<string, infer Value> ? Value : never
@@ -227,6 +229,10 @@ async function reviewPsbtGroup(
       if (!suppliedParents.has(txid)) suppliedParents.set(txid, outputs)
     }
   }
+
+  // An earlier PSBT can supply a co-signer's funding transaction just as nonWitnessUtxo can.
+  for (const { parent } of batchOutputs.values())
+    suppliedParents.set(parent.tx.txid, parent.tx.outputs)
 
   const attach =
     record.kind === 'ledger' ? needsPreviousTransaction : needsPreviousTransactionToBuild
@@ -283,7 +289,8 @@ async function reviewPsbtGroup(
       signing: site.signing.map((entry) => {
         const previousTransactionHex =
           attach(entry.coin) && !entry.coin.previousTransactionHex
-            ? coinFundingHexes.get(entry.coin.txid)
+            ? (batchOutputs.get(outpointOf(entry.coin))?.parent.tx.rawHex ??
+              coinFundingHexes.get(entry.coin.txid))
             : undefined
 
         return previousTransactionHex
@@ -294,14 +301,17 @@ async function reviewPsbtGroup(
     const previousOutputs = new Map<string, PreviousOutput>()
 
     for (const outpoint of readOutpoints) {
-      const batchCoin = batchCoins.get(outpoint)?.coin
-      const output = batchCoin ?? allPreviousOutputs.get(outpoint)
+      const batch = batchOutputs.get(outpoint)
+      let output = allPreviousOutputs.get(outpoint)
+      if (batch?.parent.verifiedUnpublished) output = batch.previous
+      // A supplied parent can explain known inscriptions while its final txid is still unverified.
+      else if (batch && output?.unpublished) output = { ...batch.previous, unpublished: true }
 
       if (!output) continue
 
       const [txid = ''] = outpoint.split(':')
 
-      if ('unpublished' in output && output.unpublished && !site.suppliedParents.has(txid)) {
+      if (output.unpublished && !batch && !site.suppliedParents.has(txid)) {
         throw new Error(
           `This PSBT spends a coin of ${txid}, which isn't on the network yet, so Saffron can't check it.`,
         )
@@ -324,10 +334,10 @@ async function reviewPsbtGroup(
       forBroadcast,
     })
     const dependencies = review.inputs.flatMap((input) => {
-      const parent = batchCoins.get(input.outpoint)
-      return parent
+      const batch = batchOutputs.get(input.outpoint)
+      return batch
         ? [
-            `Input ${input.index} spends output ${parent.coin.vout} of PSBT ${parent.position + 1} in this request.`,
+            `Input ${input.index} spends output ${batch.vout} of PSBT ${batch.parent.position + 1} in this request.`,
           ]
         : []
     })

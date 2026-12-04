@@ -327,7 +327,7 @@ export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtRe
   }
   if (site.otherInputs.some(({ outpoint }) => check.previousOutputs.get(outpoint)?.unpublished)) {
     policyWarning(
-      'A funding transaction is not on the network yet. Its inscriptions are unknown and it must be published before this transaction can confirm.',
+      'A funding transaction is not on the network yet. It must be published before this transaction can confirm, and ord can verify its inscriptions once it is indexed.',
     )
   }
   const inputs = range(transaction.inputsLength).map((index): ReviewedInput => {
@@ -734,7 +734,7 @@ function landInscriptions(
     const listed = input.inscriptions ?? []
     const room = maximumInscriptionsPerCoin - output.inscriptions.length
     output.inscriptions.push(...listed.slice(0, room))
-    output.inscriptionCount += Math.max(input.own ? input.inscriptionCount : 0, listed.length)
+    output.inscriptionCount += input.inscriptionCount
   }
 
   const othersSign = inputs.some(({ signs }) => !signs)
