@@ -1,14 +1,17 @@
 import {
+  maximumInscriptionsPerCoin,
   networks,
   type OwnAddress,
   type PreviousOutput,
   type PsbtParent,
   psbtParent,
+  psbtParentProblem,
   readPsbt,
   type SitePsbt,
   type SitePsbtReview,
+  signsAllInputs,
+  type ToSignInput,
   untraceableChainedOutputs,
-  verifyPsbtParent,
   type WalletUtxo,
 } from '@saffron/core'
 import { hex } from '@scure/base'
@@ -21,7 +24,7 @@ type Parent = {
   position: number
   tx: PsbtParent
   untraceable?: Set<number>
-  verifiedUnpublished?: true
+  published?: boolean
 }
 type Review = {
   review: SitePsbtReview
@@ -30,14 +33,16 @@ type Review = {
 }
 export type BatchOutput = {
   parent: Parent
-  vout: number
   previous: PreviousOutput
   coin?: WalletUtxo
 }
 
 // Keep independent PSBTs together so their chain reads are still shared. At a dependent
 // input, finish reviewing the preceding group before deriving any coins from its outputs.
-export async function reviewChainedPsbts<T extends { psbt: Uint8Array }, R extends Review>(
+export async function reviewChainedPsbts<
+  T extends { psbt: Uint8Array; toSign: readonly ToSignInput[] | null },
+  R extends Review,
+>(
   requests: readonly T[],
   network: WalletNetwork,
   addresses: WalletAddresses,
@@ -57,6 +62,14 @@ export async function reviewChainedPsbts<T extends { psbt: Uint8Array }, R exten
   let start = 0
   for (const [position, request] of requests.entries()) {
     const transaction = readPsbt(request.psbt)
+    // With ANYONECANPAY on every requested signature, other inputs are optional.
+    const requested = request.toSign?.map(({ index }) => index)
+    const committedIndexes = requested?.every((index) => {
+      const sighash = transaction.getInput(index).sighashType
+      return sighash !== undefined && !signsAllInputs(sighash)
+    })
+      ? new Set(requested)
+      : null
     for (let index = 0; index < transaction.inputsLength; index++) {
       const { txid, index: vout } = transaction.getInput(index)
       if (!txid || vout === undefined) continue
@@ -64,8 +77,11 @@ export async function reviewChainedPsbts<T extends { psbt: Uint8Array }, R exten
       const parent = parents.get(id)
       if (!parent) continue
       const point = `${id}:${vout}`
-      if (pending.has(point))
+      const required = !committedIndexes || committedIndexes.has(index)
+      if (pending.has(point)) {
+        if (!required) continue
         throw new Error('This chained output was already spent by this wallet.')
+      }
       if (walletCoins.has(point) || batchOutputs.has(point)) continue
 
       if (parent.position >= start) {
@@ -79,7 +95,29 @@ export async function reviewChainedPsbts<T extends { psbt: Uint8Array }, R exten
       const raw = parent.tx.outputs[vout]
       if (!output || !raw) continue
       const owner = output.address && ownAddress(output.address)
-      if (!parent.untraceable && review.commitment === 'whole') {
+      if (!parent.untraceable) {
+        const needsWalletCoin = owner && required
+        // A co-signer can still supply their own funding proof for a partial parent.
+        if (!needsWalletCoin && review.commitment !== 'whole') continue
+        if (parent.published === undefined) {
+          const { esplora } = await chainClients(network)
+          parent.published = (await esplora.transaction(id).catch(rethrowAsChainRead)) !== null
+        }
+        if (parent.published) {
+          if (!needsWalletCoin) continue
+          throw new Error(
+            'This published parent output is missing from the wallet’s available coins.',
+          )
+        }
+        if ([...previousOutputs.values()].some((previous) => previous.unpublished)) {
+          if (!needsWalletCoin) continue
+          throw new Error('A chained parent spends an unverified unpublished input.')
+        }
+        const problem = psbtParentProblem(parent.tx, review, networks[network])
+        if (problem) {
+          if (!required) continue
+          throw new Error(problem)
+        }
         const indexed = new Set(
           site.signing.filter(({ coin }) => coin.indexed).map(({ index }) => index),
         )
@@ -92,29 +130,31 @@ export async function reviewChainedPsbts<T extends { psbt: Uint8Array }, R exten
               : previousOutputs.has(input.outpoint)),
         )
       }
-      const traced = parent.untraceable && !parent.untraceable.has(vout)
+      const traced = !parent.untraceable.has(vout)
+      const walletInscriptions = review.walletInscriptionsByOutput?.get(vout)
+      // Preserve wallet IDs for later warnings even if other inputs fill the parent's display list.
+      const inscriptions =
+        walletInscriptions && output.inscriptionCount > maximumInscriptionsPerCoin
+          ? [...new Set([...walletInscriptions, ...output.inscriptions])].slice(
+              0,
+              maximumInscriptionsPerCoin,
+            )
+          : output.inscriptions
       const previous: PreviousOutput = {
         value: output.value,
         scriptPubKey: hex.encode(raw.script),
-        inscriptions: traced ? output.inscriptions : null,
+        inscriptions: traced ? inscriptions : null,
         inscriptionCount: traced ? output.inscriptionCount : 0,
+        ...(traced && walletInscriptions && { walletInscriptions }),
       }
-      const batch: BatchOutput = { parent, vout, previous }
+      const batch: BatchOutput = { parent, previous }
       batchOutputs.set(point, batch)
       if (!owner) continue
 
-      if (!parent.verifiedUnpublished) {
-        if ([...previousOutputs.values()].some((previous) => previous.unpublished))
-          throw new Error('A chained parent spends an unverified unpublished input.')
-        verifyPsbtParent(parent.tx, review, networks[network])
-        const { esplora } = await chainClients(network)
-        if (await esplora.transaction(id).catch(rethrowAsChainRead))
-          throw new Error(
-            'This published parent output is missing from the wallet’s available coins.',
-          )
-        parent.verifiedUnpublished = true
+      if (!traced) {
+        if (!required) continue
+        throw new Error('Saffron cannot trace the inscriptions in this chained output.')
       }
-      if (!traced) throw new Error('Saffron cannot trace the inscriptions in this chained output.')
       const key =
         owner.role === 'ordinals'
           ? addresses.ordinals(owner.index)
@@ -128,7 +168,7 @@ export async function reviewChainedPsbts<T extends { psbt: Uint8Array }, R exten
         confirmations: 0,
         lockStartTime: null,
         indexed: false,
-        inscriptions: output.inscriptions,
+        inscriptions,
         inscriptionCount: output.inscriptionCount,
       }
     }

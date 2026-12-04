@@ -78,6 +78,12 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
           ) : (
             <TransactionDetails psbt={psbt} layout={view.layout} />
           )}
+          {psbt.spendsBatchOutput && (
+            <details>
+              <summary class="cursor-pointer text-sm font-medium">Transaction inputs</summary>
+              <InputRows inputs={psbt.inputs} txid={psbt.txid} />
+            </details>
+          )}
         </div>
       ))}
     </ApprovalLayout>
@@ -255,10 +261,34 @@ function ListingDetails({ psbt, layout }: DetailsProps) {
   )
 }
 
+function InputRows({ inputs, txid }: Pick<ApprovalPsbt, 'inputs' | 'txid'>) {
+  const { shown, showAll } = useFirstRows(inputs, txid, firstOutputCount)
+  return (
+    <>
+      <ul class={`flex flex-col divide-y divide-line ${groupClass}`}>
+        {shown.map((input) => (
+          <li key={input.index} class="flex flex-col gap-1 px-3.5 py-2.5 text-xs">
+            <span class="font-medium tabular-nums">
+              Input {input.index}
+              {input.value !== null && ` · ${formatBitcoin(BigInt(input.value))} BTC`}
+            </span>
+            <span class="break-all font-mono text-content-muted">{input.outpoint}</span>
+            {input.inscriptions?.map((id) => (
+              <span key={id} class="break-all font-mono">
+                Inscription {id}
+              </span>
+            ))}
+          </li>
+        ))}
+      </ul>
+      {showAll}
+    </>
+  )
+}
+
 function TransactionDetails({ psbt, layout }: DetailsProps) {
   const partial = psbt.commitment === 'partial'
   const signing = psbt.inputs.filter(({ signs }) => signs)
-  const signingRows = useFirstRows(signing, psbt.txid, firstOutputCount)
   const { shown, showAll } = useFirstRows(psbt.outputs, psbt.txid, firstOutputCount)
   const signingTotal = signing.reduce((total, input) => total + BigInt(input.value ?? 0), 0n)
   const leaving = psbt.leaving === null ? null : BigInt(psbt.leaving)
@@ -313,22 +343,7 @@ function TransactionDetails({ psbt, layout }: DetailsProps) {
       </div>
       {partial && signing.length > 0 && (
         <Section label="Signed inputs">
-          <ul class={`flex flex-col divide-y divide-line ${groupClass}`}>
-            {signingRows.shown.map((input) => (
-              <li key={input.index} class="flex flex-col gap-1 px-3.5 py-2.5 text-xs">
-                <span class="font-medium tabular-nums">
-                  Input {input.index} · {formatBitcoin(BigInt(input.value ?? 0))} BTC
-                </span>
-                <span class="break-all font-mono text-content-muted">{input.outpoint}</span>
-                {input.inscriptions?.map((id) => (
-                  <span key={id} class="break-all font-mono">
-                    Inscription {id}
-                  </span>
-                ))}
-              </li>
-            ))}
-          </ul>
-          {signingRows.showAll}
+          <InputRows inputs={signing} txid={psbt.txid} />
         </Section>
       )}
       {!partial && <Warnings warnings={psbt.ownNotices} />}

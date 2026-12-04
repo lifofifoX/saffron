@@ -216,9 +216,16 @@ it.each(['native', 'wrapped'])(
         {
           fee: '1000',
           spendsBatchOutput: true,
+          ownNotices: expect.arrayContaining(['Spends 2 outputs from PSBT 1 in this request.']),
           inputs: [
-            { signs: true, value: '48500', inscriptionCount: 0 },
-            { signs: false, own: false, value: '1000', inscriptionCount: 0 },
+            { outpoint: `${authorized.id}:2`, signs: true, value: '48500', inscriptionCount: 0 },
+            {
+              outpoint: `${authorized.id}:3`,
+              signs: false,
+              own: false,
+              value: '1000',
+              inscriptionCount: 0,
+            },
           ],
         },
       ],
@@ -240,38 +247,60 @@ it.each(['native', 'wrapped'])(
   },
 )
 
-it('marks a payment that depends only on an external output of the earlier PSBT', async () => {
+it('traces a carrier through a co-signer output and a later wallet spend', async () => {
   const address = await paymentAddress('receive', 0)
   const carrier = chain.fund(address, 10_000n)
+  const walletId = fakeInscriptionId('wallet carrier')
+  chain.inscribe(carrier, walletId)
+  const foreign = chain.fund(externalAddress, 1_000n)
   const count = maximumInscriptionsPerCoin + 1
-  for (let i = 0; i < count; i++) chain.inscribe(carrier, fakeInscriptionId(`batch carrier ${i}`))
+  for (let i = 0; i < maximumInscriptionsPerCoin; i++) {
+    chain.inscribe(foreign, fakeInscriptionId(`co-signer carrier ${i}`))
+  }
   const first = await coin(carrier)
+  const combined = first.value + 1_000n
   const second = await coin(chain.fund(address, 13_000n))
+  const [foreignTxid = ''] = foreign.split(':')
   const [txid = ''] = chain.fund(externalAddress, 40_000n).split(':')
   const parent = new Transaction()
+  parent.addInput({ txid: foreignTxid, index: 0 })
   parent.addInput(inputOf(first))
   parent.addInput({ txid, index: 0 })
-  pay(parent, externalAddress, first.value)
+  pay(parent, externalAddress, combined)
   pay(parent, address, 20_000n)
   pay(parent, externalAddress, 19_000n)
   const child = new Transaction()
   child.addInput({ txid: parent.id, index: 0, nonWitnessUtxo: parent.unsignedTx })
   child.addInput(inputOf(second))
-  pay(child, address, first.value)
+  pay(child, address, combined)
   pay(child, externalAddress, 12_500n)
+  const grandchild = new Transaction()
+  grandchild.addInput({ txid: child.id, index: 0 })
+  grandchild.addInput(inputOf(await coin(chain.fund(address, 500n))))
+  pay(grandchild, externalAddress, combined)
 
   const { view } = await approved('signPsbts', {
-    psbts: [parent, child].map((tx) => hex.encode(tx.toPSBT())),
+    psbts: [parent, child, grandchild].map((tx) => hex.encode(tx.toPSBT())),
   })
   expect(view).toMatchObject({
     kind: 'sign-psbt',
     psbts: [
       { leaving: '-10000', sharesInput: false },
       {
-        leaving: '3000',
+        leaving: '2000',
         sharesInput: false,
         spendsBatchOutput: true,
         outputs: [{ inscriptionCount: count }, {}],
+      },
+      {
+        spendsBatchOutput: true,
+        leavingInscriptions: [
+          {
+            input: 0,
+            inscriptionCount: count,
+            inscriptions: expect.arrayContaining([expect.objectContaining({ id: walletId })]),
+          },
+        ],
       },
     ],
   })
@@ -575,6 +604,29 @@ describe('signing a listing', () => {
     expect(broadcast.view).toMatchObject({
       kind: 'broadcast',
       outputs: [{ address: next, own: 'receive' }],
+    })
+  })
+
+  it('refuses a grandchild that also spends its ancestorâ€™s funding input', async () => {
+    const address = await paymentAddress('receive', 0)
+    const funding = await coin(chain.fund(address, 10_000n))
+    const parent = new Transaction()
+    parent.addInput(inputOf(funding))
+    pay(parent, address, 9_000n)
+    const child = new Transaction()
+    child.addInput({ txid: parent.id, index: 0 })
+    pay(child, address, 8_000n)
+    const grandchild = new Transaction()
+    grandchild.addInput({ txid: child.id, index: 0 })
+    grandchild.addInput(inputOf(funding))
+    pay(grandchild, externalAddress, 17_000n)
+
+    const { view } = await refusal('signPsbts', {
+      psbts: [parent, child, grandchild].map((tx) => hex.encode(tx.toPSBT())),
+    })
+    expect(view).toMatchObject({
+      kind: 'refused',
+      problem: 'PSBT 3 depends on PSBT 1 but spends one of its inputs again.',
     })
   })
 
@@ -1218,7 +1270,16 @@ describe('signing for a private key wallet', () => {
     })
     const { answer } = await approved('signPsbt', { psbt: spend })
 
-    expect(Transaction.fromPSBT(hex.decode(answer as string)).isFinal).toBe(true)
+    const unsignedId = Transaction.fromPSBT(hex.decode(spend)).id
+    expect(completedTxid(answer)).not.toBe(unsignedId)
+    const feeCoin = await coin(chain.fund(funding.address, 1_000n))
+    const child = psbtHex((tx) => {
+      tx.addInput({ txid: unsignedId, index: 0 })
+      tx.addInput({ txid: feeCoin.txid, index: feeCoin.vout })
+      pay(tx, funding.address, 49_000n)
+    })
+    const { failure } = await refusal('signPsbts', { psbts: [spend, child] })
+    expect(failure.message).toMatch(/final transaction ID/)
   })
 
   it('uses the finalized txid for chained and broadcast spends of a nested SegWit coin', async () => {
@@ -1407,6 +1468,21 @@ it('names the chained inscription leaving when the wallet signs only the childâ€
       },
     ],
   })
+})
+
+it('signs only the child fee input when a listing payout is optional', async () => {
+  const feeCoin = await coin(chain.fund(await paymentAddress('receive', 0), 500n))
+  const { params } = await chainedInscriptionPayment(8_000n, feeCoin)
+  const [parentHex = ''] = params.psbts
+  const parent = Transaction.fromPSBT(hex.decode(parentHex))
+  parent.updateInput(0, { sighashType: listingSighash })
+  params.psbts[0] = hex.encode(parent.toPSBT())
+
+  const { answer } = await approved('signPsbts', params)
+  const [, childHex] = answer as [string, string]
+  const child = Transaction.fromPSBT(hex.decode(childHex))
+  expect(child.getInput(0).partialSig).toBeUndefined()
+  expect(child.getInput(1).partialSig?.[0]?.[1].at(-1)).toBe(SigHash.ALL_ANYONECANPAY)
 })
 
 it('refuses a child whose witness value differs from the reviewed parent output', async () => {

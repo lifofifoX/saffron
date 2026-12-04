@@ -240,8 +240,8 @@ export {
 export {
   type PsbtParent,
   psbtParent,
+  psbtParentProblem,
   untraceableChainedOutputs,
-  verifyPsbtParent,
 } from './transactions/psbt-parent'
 export {
   childFee,
@@ -268,6 +268,7 @@ export {
   type SignatureCommitment,
   sighashCommitment,
   sighashMessages,
+  signsAllInputs,
 } from './transactions/sighash'
 export {
   finalizeWithSignatures,

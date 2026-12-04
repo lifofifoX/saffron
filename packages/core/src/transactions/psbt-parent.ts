@@ -44,13 +44,13 @@ export function psbtParent(
   return { txid: transactionIdOf(rawHex), rawHex, inputs: raw.inputs, outputs: raw.outputs }
 }
 
-export function verifyPsbtParent(
+export function psbtParentProblem(
   parent: PsbtParent,
   review: SitePsbtReview,
   network: BitcoinNetwork,
-): void {
+): string | null {
   if (review.commitment !== 'whole' || review.fee === null)
-    throw new Error('A chained PSBT requires a parent that commits to the whole transaction.')
+    return 'A chained PSBT requires a parent that commits to the whole transaction.'
 
   for (const input of review.inputs) {
     const scriptSig = parent.inputs[input.index]?.finalScriptSig
@@ -80,8 +80,9 @@ export function verifyPsbtParent(
           continue
       }
     }
-    throw new Error(`Can't verify the final transaction ID of the parent at input ${input.index}.`)
+    return `Can't verify the final transaction ID of the parent at input ${input.index}.`
   }
+  return null
 }
 
 // Never turn an unknown or split inscription carrier into an apparently empty payout.

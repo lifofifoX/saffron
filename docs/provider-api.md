@@ -307,7 +307,9 @@ To spend a wallet payout before broadcast, pass its parent first and the child s
 Saffron checks the parent’s final txid, the payout and any inscriptions it carries.
 The window shows each payment separately for a linked batch.
 It totals outgoing payments when every PSBT signs an independent whole transaction and they spend distinct inputs.
-Other batches show payments by PSBT number, with a warning on each PSBT whose signatures commit to a shared input.
+Other batches show payments by PSBT number.
+Independent alternatives that spend the same input receive a warning.
+A child that commits to spending a required ancestor’s input again is refused.
 
 ## Marketplace packages
 

@@ -66,6 +66,7 @@ export type ReviewedPsbt = {
   site: SitePsbt
   review: SitePsbtReview
   committedInputs: string[]
+  committedParents: number[]
   sharesInput: boolean
   spendsBatchOutput?: true
   previousOutputs: ReadonlyMap<string, PreviousOutput>
@@ -128,10 +129,25 @@ export async function reviewSitePsbts(
     }
   }
 
+  const ancestors: Set<number>[] = []
   for (const [position, item] of reviewed.entries()) {
+    const required = new Set<number>()
+    for (const parent of item.committedParents) {
+      required.add(parent + 1)
+      for (const ancestor of ancestors[parent] ?? []) required.add(ancestor)
+    }
+    ancestors.push(required)
+
     const peers = new Set(item.committedInputs.flatMap((point) => spenders.get(point) ?? []))
     peers.delete(position + 1)
     if (!peers.size) continue
+    for (const ancestor of required) {
+      if (peers.has(ancestor)) {
+        throw new Error(
+          `PSBT ${position + 1} depends on PSBT ${ancestor} but spends one of its inputs again.`,
+        )
+      }
+    }
 
     const message = sameCoinMessage([...peers].sort((a, b) => a - b))
     if (forBroadcast) throw new Error(`PSBT ${position + 1}: ${message}`)
@@ -198,7 +214,7 @@ async function reviewPsbtGroup(
         ({ hasPreviousOutput, outpoint }) =>
           site.requiresPreviousOutputs ||
           (needsInputCoins && !hasPreviousOutput) ||
-          batchOutputs.get(outpoint)?.parent.verifiedUnpublished,
+          batchOutputs.has(outpoint),
       )
       .map(({ outpoint }) => outpoint)
 
@@ -218,7 +234,7 @@ async function reviewPsbtGroup(
     .filter((coin) => !batchOutputs.get(outpointOf(coin))?.coin)
   const allReadOutpoints = [
     ...new Set(parsed.flatMap(({ readOutpoints }) => readOutpoints)),
-  ].filter((point) => !batchOutputs.get(point)?.parent.verifiedUnpublished)
+  ].filter((point) => !batchOutputs.has(point))
   const suppliedParents = new Map<
     string,
     SitePsbt['suppliedParents'] extends ReadonlyMap<string, infer Value> ? Value : never
@@ -229,10 +245,6 @@ async function reviewPsbtGroup(
       if (!suppliedParents.has(txid)) suppliedParents.set(txid, outputs)
     }
   }
-
-  // An earlier PSBT can supply a co-signer's funding transaction just as nonWitnessUtxo can.
-  for (const { parent } of batchOutputs.values())
-    suppliedParents.set(parent.tx.txid, parent.tx.outputs)
 
   const attach =
     record.kind === 'ledger' ? needsPreviousTransaction : needsPreviousTransactionToBuild
@@ -301,17 +313,13 @@ async function reviewPsbtGroup(
     const previousOutputs = new Map<string, PreviousOutput>()
 
     for (const outpoint of readOutpoints) {
-      const batch = batchOutputs.get(outpoint)
-      let output = allPreviousOutputs.get(outpoint)
-      if (batch?.parent.verifiedUnpublished) output = batch.previous
-      // A supplied parent can explain known inscriptions while its final txid is still unverified.
-      else if (batch && output?.unpublished) output = { ...batch.previous, unpublished: true }
+      const output = batchOutputs.get(outpoint)?.previous ?? allPreviousOutputs.get(outpoint)
 
       if (!output) continue
 
       const [txid = ''] = outpoint.split(':')
 
-      if (output.unpublished && !batch && !site.suppliedParents.has(txid)) {
+      if (output.unpublished && !site.suppliedParents.has(txid)) {
         throw new Error(
           `This PSBT spends a coin of ${txid}, which isn't on the network yet, so Saffron can't check it.`,
         )
@@ -333,25 +341,32 @@ async function reviewPsbtGroup(
       otherWalletName: otherWallets ?? noOtherWallet,
       forBroadcast,
     })
-    const dependencies = review.inputs.flatMap((input) => {
-      const batch = batchOutputs.get(input.outpoint)
-      return batch
-        ? [
-            `Input ${input.index} spends output ${batch.vout} of PSBT ${batch.parent.position + 1} in this request.`,
-          ]
-        : []
-    })
-    if (dependencies.length)
+    const parentCounts = new Map<number, number>()
+    for (const { outpoint } of review.inputs) {
+      const batch = batchOutputs.get(outpoint)
+      if (batch) {
+        const position = batch.parent.position
+        parentCounts.set(position, (parentCounts.get(position) ?? 0) + 1)
+      }
+    }
+    if (parentCounts.size) {
+      for (const [position, count] of parentCounts)
+        review.ownNotices.push(
+          `Spends ${count} ${count === 1 ? 'output' : 'outputs'} from PSBT ${position + 1} in this request.`,
+        )
       review.ownNotices.push(
-        ...dependencies,
         'These outputs have not been indexed by ord. The parent may create additional inscriptions or transfer runes.',
       )
+    }
     return {
       request,
       site: siteWithFunding,
       committedInputs,
+      committedParents: committedInputs.flatMap(
+        (point) => batchOutputs.get(point)?.parent.position ?? [],
+      ),
       sharesInput: false,
-      ...(dependencies.length > 0 && { spendsBatchOutput: true as const }),
+      ...(parentCounts.size > 0 && { spendsBatchOutput: true as const }),
       review,
       previousOutputs,
     }

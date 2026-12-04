@@ -80,6 +80,7 @@ export type PreviousOutput = Pick<CoinAssets, 'hasRunes'> & {
   scriptPubKey: string
   inscriptions: string[] | null
   inscriptionCount?: number // a batch parent may retain only the first few names
+  walletInscriptions?: string[] // known wallet IDs carried through a co-signer's batch output
   unpublished?: boolean
   unconfirmed?: boolean // Esplora verified the transaction in its mempool
 }
@@ -127,6 +128,7 @@ export type SitePsbtReview = {
   commitment: SignatureCommitment
   inputs: ReviewedInput[]
   outputs: ReviewedOutput[]
+  walletInscriptionsByOutput?: Map<number, string[]>
   listings: PsbtListing[]
   fee: bigint | null
   feeRate: number | null // for a whole signature, erring high
@@ -461,6 +463,7 @@ export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtRe
   const landings = landInscriptions(
     inputs,
     outputs,
+    check.previousOutputs,
     site.commitment,
     check.forBroadcast === true,
     policyNotices,
@@ -711,10 +714,12 @@ export function reviewInscriptionDestinations(
 function landInscriptions(
   inputs: ReviewedInput[],
   outputs: ReviewedOutput[],
+  previousOutputs: SitePsbtCheck['previousOutputs'],
   commitment: SignatureCommitment,
   forBroadcast: boolean,
   policyNotices: string[],
 ): {
+  walletInscriptionsByOutput: Map<number, string[]>
   atRiskInscriptions: SpentInscriptions[]
   leavingInscriptions: SpentInscriptions[]
   possibleParents: SpentInscriptions[]
@@ -727,6 +732,7 @@ function landInscriptions(
   )
   if (forBroadcast && blocking.length > 0) throw new AssetAtRiskError(blocking)
 
+  const walletInscriptionsByOutput = new Map<number, string[]>()
   for (const input of inputs) {
     const index = wholeOutputs[input.index]
     const output = index == null ? null : outputs[index]
@@ -735,6 +741,12 @@ function landInscriptions(
     const room = maximumInscriptionsPerCoin - output.inscriptions.length
     output.inscriptions.push(...listed.slice(0, room))
     output.inscriptionCount += input.inscriptionCount
+    const walletIds = input.own ? listed : previousOutputs.get(input.outpoint)?.walletInscriptions
+    if (walletIds?.length) {
+      const kept = walletInscriptionsByOutput.get(output.index) ?? []
+      kept.push(...walletIds.slice(0, maximumInscriptionsPerCoin - kept.length))
+      walletInscriptionsByOutput.set(output.index, kept)
+    }
   }
 
   const othersSign = inputs.some(({ signs }) => !signs)
@@ -758,6 +770,7 @@ function landInscriptions(
   }
 
   return {
+    walletInscriptionsByOutput,
     atRiskInscriptions,
     leavingInscriptions: leaving,
     possibleParents,
