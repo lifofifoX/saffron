@@ -19,6 +19,7 @@ import {
   networks,
   outpointOf,
   type PreviousOutput,
+  type readPsbt,
   readSitePsbt,
   reviewSitePsbt,
   type SitePsbt,
@@ -144,13 +145,14 @@ export async function reviewSitePsbts(
     ownAddress,
     pending,
     new Map(coins.map((coin) => [outpointOf(coin), coin])),
+    (request, transaction, batchOutputs) =>
+      parseSitePsbt(request, transaction, batchOutputs, { record, context, coins }),
     (group, batchOutputs) =>
       reviewPsbtGroup(group, batchOutputs, {
         record,
         network,
         state,
         context,
-        coins,
         ownAddress,
         forBroadcast,
       }),
@@ -204,15 +206,66 @@ export async function reviewSitePsbts(
   return reviewed.map((psbt) => ({ ...psbt, named }))
 }
 
+type ParsedSitePsbt = {
+  request: SitePsbtRequest
+  site: SitePsbt
+  readOutpoints: string[]
+  fundingParents: Map<string, SuppliedParentOutputs>
+}
+
+// A PSBT as its group's review takes it: its inputs matched to the wallet's coins and the ones
+// derived from earlier PSBTs, and the coins of the other inputs to read.
+function parseSitePsbt(
+  request: SitePsbtRequest,
+  transaction: ReturnType<typeof readPsbt>,
+  batchOutputs: ReadonlyMap<string, BatchOutput>,
+  {
+    record,
+    context,
+    coins,
+  }: { record: WalletRecord; context: SitePsbtCheck['context']; coins: WalletUtxo[] },
+): ParsedSitePsbt {
+  const site = readSitePsbt({
+    psbt: request.psbt,
+    toSign: request.toSign,
+    transaction,
+    coins: batchOutputs.size
+      ? [...coins, ...[...batchOutputs.values()].flatMap(({ coin }) => coin ?? [])]
+      : coins,
+  })
+  const needsInputCoins = site.signsTaproot || record.kind === 'ledger'
+  const fundingParents = new Map(site.suppliedParents)
+  const readOutpoints: string[] = []
+  for (const { hasPreviousOutput, outpoint } of site.otherInputs) {
+    const batch = batchOutputs.get(outpoint)
+    const needsPrevout = needsInputCoins && !hasPreviousOutput
+    if (site.requiresPreviousOutputs || needsPrevout || batch?.previous)
+      readOutpoints.push(outpoint)
+    if (needsPrevout && !site.requiresPreviousOutputs && batch && !batch.previous) {
+      const { txid, outputs } = batch.parent.tx
+      if (!fundingParents.has(txid)) fundingParents.set(txid, outputs)
+    }
+  }
+
+  if (outpointsByTransaction(readOutpoints).size > maximumOtherTransactions) {
+    throw new Error(
+      `This PSBT spends coins Saffron doesn't sign from more than ${maximumOtherTransactions} transactions.`,
+    )
+  }
+
+  assertUnlockedSiteInputs(site, context.lockedOutpoints)
+
+  return { request, site, readOutpoints, fundingParents }
+}
+
 async function reviewPsbtGroup(
-  group: readonly SitePsbtRequest[],
+  parsed: readonly ParsedSitePsbt[],
   batchOutputs: ReadonlyMap<string, BatchOutput>,
   {
     record,
     network,
     state,
     context,
-    coins,
     ownAddress,
     forBroadcast,
   }: {
@@ -220,45 +273,10 @@ async function reviewPsbtGroup(
     network: WalletNetwork
     state: WalletState
     context: SitePsbtCheck['context']
-    coins: WalletUtxo[]
     ownAddress: SitePsbtCheck['ownAddress']
     forBroadcast: boolean
   },
 ): Promise<Omit<ReviewedPsbt, 'named'>[]> {
-  const availableCoins = batchOutputs.size
-    ? [...coins, ...[...batchOutputs.values()].flatMap(({ coin }) => coin ?? [])]
-    : coins
-  const parsed = group.map((request) => {
-    const site = readSitePsbt({
-      psbt: request.psbt,
-      toSign: request.toSign,
-      coins: availableCoins,
-    })
-    const needsInputCoins = site.signsTaproot || record.kind === 'ledger'
-    const fundingParents = new Map(site.suppliedParents)
-    const readOutpoints: string[] = []
-    for (const { hasPreviousOutput, outpoint } of site.otherInputs) {
-      const batch = batchOutputs.get(outpoint)
-      const needsPrevout = needsInputCoins && !hasPreviousOutput
-      if (site.requiresPreviousOutputs || needsPrevout || batch?.previous)
-        readOutpoints.push(outpoint)
-      if (needsPrevout && !site.requiresPreviousOutputs && batch && !batch.previous) {
-        const { txid, outputs } = batch.parent.tx
-        if (!fundingParents.has(txid)) fundingParents.set(txid, outputs)
-      }
-    }
-
-    if (outpointsByTransaction(readOutpoints).size > maximumOtherTransactions) {
-      throw new Error(
-        `This PSBT spends coins Saffron doesn't sign from more than ${maximumOtherTransactions} transactions.`,
-      )
-    }
-
-    assertUnlockedSiteInputs(site, context.lockedOutpoints)
-
-    return { request, site, readOutpoints, fundingParents }
-  })
-
   const allSigningCoins = parsed
     .flatMap(({ site }) => site.signing.map(({ coin }) => coin))
     .filter((coin) => !batchOutputs.get(outpointOf(coin))?.coin)

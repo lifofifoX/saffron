@@ -40,8 +40,11 @@ export type BatchOutput = {
 
 // Keep independent PSBTs together so their chain reads are still shared. At a dependent
 // input, finish reviewing the preceding group before deriving any coins from its outputs.
+// parseRequest takes the transaction this pass decoded, once the coins its inputs derive from
+// earlier PSBTs are known, so linking the batch decodes no PSBT a second time.
 export async function reviewChainedPsbts<
   T extends { psbt: Uint8Array; toSign: readonly ToSignInput[] | null },
+  P,
   R extends Review,
 >(
   requests: readonly T[],
@@ -50,17 +53,27 @@ export async function reviewChainedPsbts<
   ownAddress: (address: string) => OwnAddress | null,
   pending: ReadonlySet<string>,
   walletCoins: ReadonlyMap<string, WalletUtxo>,
+  parseRequest: (
+    request: T,
+    transaction: ReturnType<typeof readPsbt>,
+    batchOutputs: ReadonlyMap<string, BatchOutput>,
+  ) => P,
   reviewGroup: (
-    group: readonly T[],
+    group: readonly P[],
     batchOutputs: ReadonlyMap<string, BatchOutput>,
   ) => Promise<R[]>,
 ): Promise<{ reviews: R[]; parentTxids: string[] }> {
   const batchOutputs = new Map<string, BatchOutput>()
   const parentTxids: string[] = []
-  if (requests.length === 1)
-    return { reviews: await reviewGroup(requests, batchOutputs), parentTxids }
+  if (requests.length === 1) {
+    const only = requests.map((request) =>
+      parseRequest(request, readPsbt(request.psbt), batchOutputs),
+    )
+    return { reviews: await reviewGroup(only, batchOutputs), parentTxids }
+  }
 
   const parents = new Map<string, Parent>()
+  const parsed: P[] = []
   const reviews: R[] = []
   let start = 0
   for (const [position, request] of requests.entries()) {
@@ -117,7 +130,7 @@ export async function reviewChainedPsbts<
         continue
 
       if (parent.position >= start) {
-        reviews.push(...(await reviewGroup(requests.slice(start, position), batchOutputs)))
+        reviews.push(...(await reviewGroup(parsed.slice(start, position), batchOutputs)))
         start = position
       }
       const result = reviews[parent.position]
@@ -218,7 +231,8 @@ export async function reviewChainedPsbts<
       parents.set(tx.txid, { position, tx })
       parentTxids.push(tx.txid)
     }
+    parsed.push(parseRequest(request, transaction, batchOutputs))
   }
-  reviews.push(...(await reviewGroup(requests.slice(start), batchOutputs)))
+  reviews.push(...(await reviewGroup(parsed.slice(start), batchOutputs)))
   return { reviews, parentTxids }
 }

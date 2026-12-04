@@ -1590,7 +1590,9 @@ it.each(['optional', 'supplied', 'shared wallet input', 'shared co-signer input'
               { value: '6000', inscriptions: null },
               {},
             ],
-            ownNotices: expect.arrayContaining([expect.stringMatching(/not on the network yet/)]),
+            ownNotices: expect.arrayContaining([
+              'A funding transaction is not on the network yet. Its inscriptions are unknown and it must be published before this transaction can confirm.',
+            ]),
           },
         ],
       })
@@ -1628,6 +1630,9 @@ it('names a whole carrier in a partially traced payout and refuses a child that 
         leavingInscriptions: [
           { input: 0, inscriptionCount: 1, inscriptions: [{ id: inscription }] },
         ],
+        otherNotices: [
+          "Saffron couldn't trace every inscription into input 0's coin, so some may not be shown",
+        ],
       },
     ],
   })
@@ -1639,6 +1644,82 @@ it('names a whole carrier in a partially traced payout and refuses a child that 
     options: [...params.options, params.options[1]],
   })
   expect(view).toMatchObject({ kind: 'refused', problem: expect.stringContaining('cannot trace') })
+})
+
+it('refuses a child that needs the payout of a parent signed only as a listing', async () => {
+  const { params } = await chainedInscriptionPayment(8_000n)
+  const [parentHex = ''] = params.psbts
+  const parent = Transaction.fromPSBT(hex.decode(parentHex))
+  parent.updateInput(0, { sighashType: listingSighash })
+  params.psbts[0] = hex.encode(parent.toPSBT())
+
+  const { view } = await refusal('signPsbts', params)
+  expect(view).toMatchObject({
+    kind: 'refused',
+    problem: 'A chained PSBT requires a parent that commits to the whole transaction.',
+  })
+})
+
+it('refuses a child whose parent output a broadcast of this wallet already spent', async () => {
+  const { params } = await chainedInscriptionPayment(8_000n)
+  const [parentHex = ''] = params.psbts
+  const wallet = await requireActiveWallet()
+  await recordPendingSpends({ walletId: wallet.id, network: 'regtest' }, 'other', [
+    `${Transaction.fromPSBT(hex.decode(parentHex)).id}:0`,
+  ])
+
+  const { view } = await refusal('signPsbts', params)
+  expect(view).toMatchObject({
+    kind: 'refused',
+    problem: 'This chained output was already spent by this wallet.',
+  })
+})
+
+// The wallet's read can be up to 15 seconds old, so Esplora may know a parent the read doesn't.
+it('refuses a child of a parent Esplora already has when the wallet lacks its payout', async () => {
+  const address = await paymentAddress('receive', 0)
+  const parent = new Transaction()
+  parent.addInput(inputOf(await coin(chain.fund(address, 9_000n))))
+  pay(parent, address, 8_000n)
+  await fetch(`${esploraUrl}tx`, { method: 'POST', body: hex.encode(parent.unsignedTx) })
+  chain.applyBroadcast(parent.id)
+  const child = new Transaction()
+  child.addInput({ txid: parent.id, index: 0 })
+  pay(child, externalAddress, 7_500n)
+
+  const { view } = await refusal('signPsbts', {
+    psbts: [parent, child].map((tx) => hex.encode(tx.toPSBT())),
+  })
+  expect(view).toMatchObject({
+    kind: 'refused',
+    problem: 'This published parent output is missing from the wallet’s available coins.',
+  })
+})
+
+it('refuses a child whose parent spends a coin that is not on the network', async () => {
+  const address = await paymentAddress('receive', 0)
+  const cosigner = parsePrivateKey('4'.padStart(64, '0'))
+  const funding = new Transaction()
+  funding.addInput({ txid: 'ab'.repeat(32), index: 0 })
+  funding.addOutput({
+    script: p2wpkh(cosigner.publicKey, network.addressFormat).script,
+    amount: 5_000n,
+  })
+  const parent = new Transaction()
+  parent.addInput(inputOf(await coin(chain.fund(address, 9_000n))))
+  parent.addInput({ txid: funding.id, index: 0, nonWitnessUtxo: funding.unsignedTx })
+  pay(parent, address, 13_000n)
+  const child = new Transaction()
+  child.addInput({ txid: parent.id, index: 0 })
+  pay(child, externalAddress, 12_500n)
+
+  const { view } = await refusal('signPsbts', {
+    psbts: [parent, child].map((tx) => hex.encode(tx.toPSBT())),
+  })
+  expect(view).toMatchObject({
+    kind: 'refused',
+    problem: 'A chained parent spends an unverified unpublished input.',
+  })
 })
 
 describe('refusing', () => {

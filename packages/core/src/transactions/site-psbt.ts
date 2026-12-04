@@ -81,6 +81,7 @@ export type PreviousOutput = Pick<CoinAssets, 'hasRunes'> & {
   inscriptions: string[] | null
   inscriptionCount?: number // a batch parent may retain only the first few names
   walletInscriptions?: string[] // known wallet IDs carried through a co-signer's batch output
+  traceComplete?: boolean // false when a batch parent's inscriptions can't all be traced into it
   unpublished?: boolean
   unconfirmed?: boolean // Esplora verified the transaction in its mempool
 }
@@ -170,12 +171,13 @@ export function readSitePsbt({
   psbt,
   toSign,
   coins,
+  transaction = readPsbt(psbt),
 }: {
   psbt: Uint8Array
   toSign: readonly ToSignInput[] | null
   coins: readonly WalletUtxo[]
+  transaction?: Transaction // the PSBT, when the caller has read it already
 }): SitePsbt {
-  const transaction = readPsbt(psbt)
   const byOutpoint = new Map(coins.map((coin) => [outpointOf(coin), coin]))
   const suppliedParents = new Map<string, ParentOutputs>()
   const inputs = range(transaction.inputsLength).map((index) => {
@@ -328,7 +330,9 @@ export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtRe
     policyNotices.push(message)
   }
   if (site.otherInputs.some(({ outpoint }) => check.previousOutputs.get(outpoint)?.unpublished)) {
-    policyWarning('A funding transaction is not on the network yet.')
+    policyWarning(
+      'A funding transaction is not on the network yet. Its inscriptions are unknown and it must be published before this transaction can confirm.',
+    )
   }
   const inputs = range(transaction.inputsLength).map((index): ReviewedInput => {
     const input = transaction.getInput(index)
@@ -780,6 +784,14 @@ function landInscriptions(
           .filter(({ value, inscriptions }) => value !== null && inscriptions === null)
           .map(({ index }) => index),
       ),
+      ...untracedNotices(
+        inputs
+          .filter(
+            ({ outpoint, inscriptions }) =>
+              inscriptions !== null && previousOutputs.get(outpoint)?.traceComplete === false,
+          )
+          .map(({ index }) => index),
+      ),
     ],
   }
 }
@@ -809,6 +821,22 @@ function unindexedNotices(indexes: number[]): string[] {
 
   return [
     `ord hasn't indexed the coins of ${indexes.length.toLocaleString('en-US')} inputs yet, so their inscriptions aren't shown`,
+  ]
+}
+
+// So do the coins of an earlier PSBT in the batch that hold more than the names traced into them.
+function untracedNotices(indexes: number[]): string[] {
+  const [first] = indexes
+
+  if (first === undefined) return []
+  if (indexes.length === 1) {
+    return [
+      `Saffron couldn't trace every inscription into input ${first}'s coin, so some may not be shown`,
+    ]
+  }
+
+  return [
+    `Saffron couldn't trace every inscription into the coins of ${indexes.length.toLocaleString('en-US')} inputs, so some may not be shown`,
   ]
 }
 
