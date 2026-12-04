@@ -27,7 +27,7 @@ export function besideToolbar(
   popupHeight: number = approvalWindow.height,
   area?: ScreenArea,
 ): { left: number; top: number } | null {
-  const { left, top, width, state } = browserWindow ?? {}
+  const { left, top, width, height, state } = browserWindow ?? {}
 
   if (state === 'minimized' || left === undefined || top === undefined || width === undefined) {
     return null
@@ -36,7 +36,15 @@ export function besideToolbar(
   const rawLeft = Math.round(left + width - popupWidth - approvalWindow.margin)
   const rawTop = Math.round(top + approvalWindow.toolbarOffset)
 
-  if (!area) return { left: rawLeft, top: rawTop }
+  // Without screen bounds, only place the popup when it stays within the browser window's frame
+  // so it can't spill onto an adjacent display.
+  if (!area) {
+    if (height === undefined || rawLeft < left || rawTop + popupHeight > top + height) {
+      return null
+    }
+
+    return { left: rawLeft, top: rawTop }
+  }
 
   return {
     left: Math.round(

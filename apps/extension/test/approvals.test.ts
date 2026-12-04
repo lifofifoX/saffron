@@ -591,6 +591,19 @@ describe('approval window placement', () => {
 
     await rejectApproval(secondId)
     await second.catch(() => undefined)
+
+    // A popup that extends past a short browser frame opens unplaced so it stays on that display.
+    vi.spyOn(fakeBrowser.windows, 'getLastFocused').mockImplementation((async () =>
+      fakeWindow({ left: 0, top: 384, width: 1366, height: 384 })) as never)
+    const third = slowRequest(deferred(), 'https://short.example')
+    const thirdId = await waitingRequest(3)
+    const unplacedCall = createMock.mock.calls.at(-1)?.[0]
+
+    expect(unplacedCall).not.toHaveProperty('left')
+    expect(unplacedCall).not.toHaveProperty('top')
+
+    await rejectApproval(thirdId)
+    await third.catch(() => undefined)
   })
 
   it('skips moving when already at the target position and clamps when overhanging the screen', async () => {
