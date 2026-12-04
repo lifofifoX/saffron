@@ -1,8 +1,14 @@
-import { type TrackChainRead, transactionHexes } from '@saffron/chain'
+import {
+  mapWithConcurrency,
+  requestConcurrency,
+  type TrackChainRead,
+  transactionHexes,
+} from '@saffron/chain'
 import {
   addPreviousTransactions,
   attachPreviousTransactions,
-  checkPreviousTransactions,
+  checkPreviousTransaction,
+  inputsByPreviousTransaction,
   needsPreviousTransaction,
   needsPreviousTransactionToBuild,
   outpointOf,
@@ -139,50 +145,43 @@ async function verifyAndFetchCoinPreviousTransactions(
   needsHex: (utxo: WalletUtxo) => boolean,
   trackRead?: TrackChainRead,
 ): Promise<Map<string, string>> {
-  const needed = coins.filter(needsPreviousTransaction)
-
-  if (needed.length === 0) return new Map()
-
+  const groups = inputsByPreviousTransaction(coins)
+  const attachments = new Map<string, string>()
   const startedGeneration = cacheGeneration
-  // A funding transaction already attached is checked as it is, not read again.
-  const attached = new Map(
-    needed.flatMap(({ txid, previousTransactionHex }) =>
-      previousTransactionHex ? [[txid, previousTransactionHex] as const] : [],
-    ),
-  )
-  const cachedOutputs = new Map<string, VerifiedPreviousOutput>()
+  let clients: ReturnType<typeof chainClients> | undefined
 
-  for (const utxo of needed) {
-    if (attached.has(utxo.txid)) continue
-
-    const point = outpointOf(utxo)
-    const cached = verifiedOutputs.get(point)
-
-    if (cached) cachedOutputs.set(point, cached)
+  async function fetchParent(txid: string, needsAttachment: boolean) {
+    clients ??= chainClients(network, trackRead)
+    const { esplora } = await clients
+    return needsAttachment ? esplora.transactionHex(txid) : esplora.decodedTransaction(txid)
   }
 
-  const toFetch = needed.filter(
-    (utxo) => !attached.has(utxo.txid) && (needsHex(utxo) || !cachedOutputs.has(outpointOf(utxo))),
-  )
-  const fetched = await fetchPreviousTransactions(toFetch, network, trackRead)
-  const byTxid = new Map([...attached, ...fetched])
-  const newlyVerified = checkPreviousTransactions(coins, byTxid, cachedOutputs)
+  await mapWithConcurrency([...groups], requestConcurrency, async ([txid, inputs]) => {
+    const coins = inputs.map(({ utxo }) => utxo)
+    const attached = coins.find((coin) => coin.previousTransactionHex)?.previousTransactionHex
+    const needsAttachment = coins.some((coin) => needsHex(coin) && !coin.previousTransactionHex)
+    const missing = coins.some((coin) => !verifiedOutputs.has(outpointOf(coin)))
+    const parent =
+      attached ||
+      (needsAttachment || missing ? await fetchParent(txid, needsAttachment) : undefined)
 
-  for (const [point, output] of newlyVerified) {
-    rememberTransactionOutput(point, output, startedGeneration)
-  }
+    // Always check an attached parent against its txid, even when its outputs were cached.
+    const checked = checkPreviousTransaction(inputs, parent, attached ? undefined : verifiedOutputs)
+    for (const [point, output] of checked)
+      rememberTransactionOutput(point, output, startedGeneration)
+    if (needsAttachment && typeof parent === 'string') attachments.set(txid, parent)
+  })
 
-  return byTxid
+  return attachments
 }
 
 async function fetchPreviousTransactions(
   utxos: WalletUtxo[],
   network: WalletNetwork,
-  trackRead?: TrackChainRead,
 ): Promise<Map<string, string>> {
   if (utxos.length === 0) return new Map()
 
-  const { esplora } = await chainClients(network, trackRead)
+  const { esplora } = await chainClients(network)
 
   return transactionHexes(
     esplora,

@@ -165,16 +165,10 @@ export function verifiedPreviousOutput(
   }
 }
 
-// The amount check once for each funding transaction rather than once for each input, for a PSBT
-// that stays with Saffron's own signing and so needn't carry a copy in each input. Each must hash
-// to its txid and pay each of its coins the script and amount the coin claims.
-export function checkPreviousTransactions(
-  inputs: readonly WalletUtxo[],
-  previousTransactions: ReadonlyMap<string, string>,
-  verifiedOutputs?: ReadonlyMap<string, VerifiedPreviousOutput>,
-): Map<string, VerifiedPreviousOutput> {
-  const verified = new Map<string, VerifiedPreviousOutput>()
-  const byTransaction = new Map<string, { inputIndex: number; utxo: WalletUtxo }[]>()
+type PreviousTransactionInput = { inputIndex: number; utxo: WalletUtxo }
+
+export function inputsByPreviousTransaction(inputs: readonly WalletUtxo[]) {
+  const byTransaction = new Map<string, PreviousTransactionInput[]>()
 
   for (const [inputIndex, utxo] of inputs.entries()) {
     if (!needsPreviousTransaction(utxo)) continue
@@ -186,48 +180,56 @@ export function checkPreviousTransactions(
     else byTransaction.set(utxo.txid, [entry])
   }
 
-  for (const group of byTransaction.values()) {
-    let transaction: Transaction | undefined
+  return byTransaction
+}
 
-    for (const { inputIndex, utxo } of group) {
-      const point = outpointOf(utxo)
-      let output = verified.get(point) ?? verifiedOutputs?.get(point)
+// Check every claim against its funding output and keep only the outpoints the caller used.
+export function checkPreviousTransaction(
+  inputs: readonly PreviousTransactionInput[],
+  parent: string | Transaction | undefined,
+  verifiedOutputs?: ReadonlyMap<string, VerifiedPreviousOutput>,
+): Map<string, VerifiedPreviousOutput> {
+  const verified = new Map<string, VerifiedPreviousOutput>()
+  let transaction: Transaction | undefined
+  let parentId: string | undefined
 
-      if (!output) {
-        transaction ??= readPreviousTransaction(inputIndex, utxo, previousTransactions)
-        if (utxo.vout < transaction.outputsLength) {
-          output = verifiedPreviousOutput(transaction.getOutput(utxo.vout))
-          verified.set(point, output)
-        }
+  for (const { inputIndex, utxo } of inputs) {
+    const point = outpointOf(utxo)
+    let output = verified.get(point) ?? verifiedOutputs?.get(point)
+
+    if (!output) {
+      if (!parent) throw new Error(`Input ${inputIndex} (${point}) needs its previous transaction`)
+
+      transaction ??= typeof parent === 'string' ? readRawTransaction(parent) : parent
+      parentId ??= transaction.id
+      if (parentId !== utxo.txid) {
+        throw new Error(`The previous transaction of input ${inputIndex} isn't ${utxo.txid}`)
       }
-
-      if (output?.amount !== utxo.value || output.scriptPubKey !== utxo.scriptPubKey) {
-        throw new Error(`Input ${inputIndex} (${point}) isn't what its previous transaction pays`)
+      if (utxo.vout < transaction.outputsLength) {
+        output = verifiedPreviousOutput(transaction.getOutput(utxo.vout))
+        verified.set(point, output)
       }
+    }
+
+    if (output?.amount !== utxo.value || output.scriptPubKey !== utxo.scriptPubKey) {
+      throw new Error(`Input ${inputIndex} (${point}) isn't what its previous transaction pays`)
     }
   }
 
   return verified
 }
 
-function readPreviousTransaction(
-  inputIndex: number,
-  utxo: WalletUtxo,
+export function checkPreviousTransactions(
+  inputs: readonly WalletUtxo[],
   previousTransactions: ReadonlyMap<string, string>,
-): Transaction {
-  const transactionHex = previousTransactions.get(utxo.txid)
-
-  if (!transactionHex) {
-    throw new Error(`Input ${inputIndex} (${outpointOf(utxo)}) needs its previous transaction`)
+  verifiedOutputs?: ReadonlyMap<string, VerifiedPreviousOutput>,
+): Map<string, VerifiedPreviousOutput> {
+  const verified = new Map<string, VerifiedPreviousOutput>()
+  for (const [txid, group] of inputsByPreviousTransaction(inputs)) {
+    const outputs = checkPreviousTransaction(group, previousTransactions.get(txid), verifiedOutputs)
+    for (const [point, output] of outputs) verified.set(point, output)
   }
-
-  const transaction = readRawTransaction(transactionHex)
-
-  if (transaction.id !== utxo.txid) {
-    throw new Error(`The previous transaction of input ${inputIndex} isn't ${utxo.txid}`)
-  }
-
-  return transaction
+  return verified
 }
 
 export function assertPreviousTransactions(

@@ -1149,7 +1149,7 @@ It runs on sites' PSBTs too, for every signature that commits to the whole trans
   A coin the user locked is sent all the same, since asking to send its inscription confirms the coin, as picking a locked coin by hand does; the check before Saffron cosigns a portal proposal (section 9) and a site's `sendInscription` (a site asking confirms nothing) use the same rule without that confirmation, so there a lock refuses it.
 - Every non-Taproot input carries its full previous transaction, fetched after coin selection (before it for P2PKH coins, which can't go into a PSBT without one), written without its witnesses: the txid doesn't cover them, and they can be far larger, such as an inscription's reveal, which a Ledger would read on every pass.
   A segwit v0 signature commits only to its own input's amount, so without it a server that lies about amounts could get a hidden fee signed.
-  A miniscript PSBT stays with Saffron's own signing, so its signer checks each `wsh` coin's funding transaction once (`checkPreviousTransactions` in core): it must hash to its txid and pay each of its coins the script and amount the coin claims.
+  A miniscript PSBT stays with Saffron's own signing, so its signer checks each `wsh` coin's funding transaction once (`checkPreviousTransaction` in core): it must hash to its txid and pay each of its coins the script and amount the coin claims.
   None is copied into its inputs: a portal transaction's are read for its window, which shows the error, and a send's right before the seed signs, so a send of many coins from one large transaction stays small in session storage.
 
 ## 9. Miniscript wallets
@@ -2361,6 +2361,7 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
   - **Own inputs.** An input is the wallet's when its outpoint is a coin of the latest sync, and its explicit selection allows a plain dust input under Send's rules for picked coins (`spendProblem`, `inscriptionCoinProblem`).
     Pending or protected coins get a signing warning. User locks are enforced again on approval.
     Saffron writes those inputs' fields itself from the coin and its checked funding transaction (`inputUpdate`, `prepareSiteCoinPreviousTransactions`, which batches and deduplicates across all PSBTs in a request and reuses verified outputs from the current unlocked session), every one before it signs, preserving opaque records, sequence, PSBTv2 lock times and the requested sighash, and refuses an input whose `witnessUtxo` claims another coin.
+    It checks each parent’s outputs as the parent arrives and keeps its raw transaction only when a Legacy or Ledger input needs it attached.
   - **Outputs.** An output has an address only when its script is, byte for byte, the script that address writes (`addressOfScript` in core).
     btc-signer reads a push however it is written, so `00 4c 14 <hash>` decodes to the same P2WPKH address as `00 14 <hash>`, though by consensus it is no witness program and anyone can spend it.
     Such an output shows its script and counts toward wallet spend. The approval warns if a wallet inscription or a listing payment lands there.

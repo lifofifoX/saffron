@@ -23,6 +23,10 @@ import { setOutpointLocked } from '../src/background/services/coin-control'
 import { localPayouts } from '../src/background/services/local-payouts'
 import * as miniscriptAddressService from '../src/background/services/miniscript-addresses'
 import { recordPendingSpends } from '../src/background/services/pending-spends'
+import {
+  cachedTransactionOutputs,
+  prepareSiteCoinPreviousTransactions,
+} from '../src/background/services/previous-transactions'
 import * as psbtSigning from '../src/background/services/psbt-signing'
 import { readPreviousOutputs, reviewSitePsbts } from '../src/background/services/psbt-signing'
 import { checkActivityFirst, spentMeanwhileMessage } from '../src/background/services/send'
@@ -1636,6 +1640,29 @@ describe('an output that only reads like the wallet’s address', () => {
 })
 
 describe('previous transaction and batch signing fast paths', () => {
+  it('verifies software payment inputs as their parents arrive and keeps raw parents for Ledger', async () => {
+    const address = await paymentAddress('receive', 0)
+    const first = await coin(chain.fund(address, 11_000n))
+    const second = await coin(chain.fund(address, 12_000n))
+    const inputs = [first, second]
+    const held = chain.hold(`tx/${second.txid}/hex`)
+    const software = prepareSiteCoinPreviousTransactions(inputs, 'regtest', false)
+
+    await held.held
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const verified = cachedTransactionOutputs([{ outpoint: outpointOf(first), vout: first.vout }])
+    held.release()
+
+    expect.soft(await software).toEqual(new Map())
+    expect
+      .soft(verified?.get(first.vout))
+      .toEqual({ amount: first.value, scriptPubKey: first.scriptPubKey })
+    const ledger = await prepareSiteCoinPreviousTransactions(inputs, 'regtest', true)
+    for (const { txid } of inputs) {
+      expect(Transaction.fromRaw(hex.decode(ledger.get(txid) ?? '')).id).toBe(txid)
+    }
+  })
+
   it('drains active funding reads and stops queued reads when a cached parent disappears', async () => {
     const cached = chain.fund(externalAddress, 9_000n, { confirmed: false })
     const [cachedId = ''] = cached.split(':')
