@@ -10,6 +10,7 @@ import {
   coinsByAddress,
   describePaymentAddress,
   type PaymentAddressState,
+  payoutAddressLabel,
   usedAddressesNote,
 } from '../../format/address-holdings'
 
@@ -59,7 +60,7 @@ export function PaymentAddressesScreen({
               <AddressRow
                 entry={entry}
                 shown={isShown}
-                fresh={entry.index === fresh && !entry.used}
+                fresh={entry.index === fresh && !entry.used && !entry.unavailable}
                 available={!entry.unavailable && (limit === undefined || entry.index <= limit)}
                 holdings={holdings}
                 button={(element) => {
@@ -134,7 +135,7 @@ function AddressRow({ entry, shown, fresh, available, holdings, button, onShow }
               aria-hidden="true"
               data-testid="payment-address-state"
             />
-            <span class="truncate">{note}</span>
+            <span class="truncate">{payoutAddressLabel(entry) ?? note}</span>
           </span>
         </span>
         {value !== null && <CoinAmount sats={value} />}

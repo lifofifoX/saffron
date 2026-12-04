@@ -5,7 +5,7 @@ import type { ListedPaymentAddress, ReceiveAnswer } from '../../../shared/wallet
 import { Screen } from '../../components/screen'
 import { SyncErrorCard } from '../../components/sync-error-card'
 import { ReceivePlaceholder } from '../../components/syncing-placeholder'
-import { usedAddressNote } from '../../format/address-holdings'
+import { payoutAddressLabel, usedAddressNote } from '../../format/address-holdings'
 import { usePeriodicSync } from '../../hooks/periodic-sync'
 import {
   activeWallet,
@@ -246,6 +246,7 @@ export function ReceiveScreen() {
     lane === 'payment' &&
     (shownPayment?.unavailable ||
       (limit !== undefined && addressIndex !== undefined && addressIndex > limit))
+  const payoutLabel = shownPayment && payoutAddressLabel(shownPayment)
   const offersNew = !singleAddress && lane === 'payment' && !gapReached
   const lists = lane === 'ordinals' && addresses?.ordinalsChain === true
   const listsPayments = lane === 'payment' && !singleAddress
@@ -302,7 +303,11 @@ export function ReceiveScreen() {
 
       {!failed && lane === 'payment' && gapReached && !shownPayment && (
         <>
-          <Notice tone="info">{receiveWindowFullMessage}</Notice>
+          <Notice tone="info">
+            {payments.some((entry) => !entry.unavailable)
+              ? receiveWindowFullMessage
+              : 'There is no available Bitcoin address in the recovery window. Sync after a payment confirms.'}
+          </Notice>
           {payments.length > 0 && (
             <Button variant="secondary" onClick={openList} ref={opener}>
               Bitcoin addresses
@@ -314,8 +319,8 @@ export function ReceiveScreen() {
         <div class="flex flex-col items-center gap-3">
           {historicalOnly ? (
             <Notice tone="warning">
-              History only. A wallet restored from your backup could miss a payment to this address.
-              For a new payment, choose an address with a copy button in Bitcoin addresses.
+              {payoutLabel ??
+                'History only. A wallet restored from your backup could miss a payment to this address. For a new payment, choose an address with a copy button in Bitcoin addresses.'}
             </Notice>
           ) : (
             <div class="rounded-group border border-edge bg-white p-3">

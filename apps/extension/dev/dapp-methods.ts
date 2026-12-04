@@ -1,11 +1,12 @@
 import type {
   CommonRequests,
+  MarketRequests,
   WalletInfoRequests,
   WbipMethod,
   WbipRequests,
 } from '@saffron/provider'
 
-type SiteRequests = CommonRequests & WalletInfoRequests
+type SiteRequests = CommonRequests & WalletInfoRequests & MarketRequests
 
 // Every common method Saffron documents, and its own getWalletInfo, with the arguments the page
 // starts with. The type keeps the page in step with @saffron/provider: a new method doesn't build
@@ -26,6 +27,13 @@ export const dappMethods: { [Method in keyof SiteRequests]: Parameters<SiteReque
   getBitcoinUtxos: [0, 10],
   getVersion: [],
   getWalletInfo: [],
+  getMarketAccount: [],
+  getMarketFundingUtxos: [{ cursor: 0, size: 100 }],
+  getMarketDestinations: [{ purpose: 'payout', count: 1 }],
+  signMarketMessages: [
+    { ordinals: { address: '', message: '' }, payment: { address: '', message: '' } },
+  ],
+  signMarketPackage: [{ version: 1, kind: 'listing', psbts: [], parents: [] }],
   signMessage: ['Hello from the test dApp', 'ecdsa'],
   multiSignMessage: [
     [

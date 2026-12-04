@@ -8,8 +8,11 @@ import { act } from 'preact/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { handlers } from '../src/background/handlers'
+import { connectSite } from '../src/background/provider/connections'
+import { commitDestinations, previewDestinations } from '../src/background/provider/market-account'
 import { createRouter } from '../src/background/router'
-import { newReceiveAddress } from '../src/background/services/receive'
+import { reserveLocalPayouts } from '../src/background/services/local-payouts'
+import { currentReceiveAddresses, newReceiveAddress } from '../src/background/services/receive'
 import {
   esploraUnreachableMessage,
   readWalletCoins,
@@ -1459,6 +1462,63 @@ describe('Receive screen with a real background', () => {
       `Address 1${shortenAddress(first)}1 coin0.00025`,
       `Address 2${shortenAddress(second)}FreshUnusedShown on Receive`,
     ])
+  })
+
+  it('keeps reserved marketplace payouts out of the copy and QR flows when the gap fills', async () => {
+    await currentReceiveAddresses() // Address 1 was issued for an ordinary payment.
+    const wallet = {
+      record: await requireActiveWallet(),
+      network: 'regtest' as const,
+      lockedSince: () => false,
+    }
+    const origin = 'https://market.example'
+    const seller = await ordinalsAddress()
+    await connectSite(wallet, origin, seller)
+    for (const count of [gapLimit - 2, 1]) {
+      const payouts = await previewDestinations(wallet, origin, 'payout', count)
+      const listings = payouts.map((address) => ({
+        address,
+        outpoint: chain.fund(seller, 1_000n),
+        value: '5000',
+        signedAt: Date.now(),
+      }))
+      const coins = listings.map(({ outpoint }) => outpoint)
+      await commitDestinations(wallet, origin, seller, payouts, listings, coins, new Set(coins))
+      // Publishing the transfers spends the listed coins before their payouts arrive.
+      for (const point of coins) chain.spend(point)
+    }
+
+    watchShownAddress()
+    await show(h(ReceiveScreen, {}))
+    await settle()
+    expect(shownAddress()).toBeNull()
+    await click(buttonNamed('Bitcoin addresses'))
+    expect(copyMarks()).toEqual(['Copy address 1'])
+    const firstPayout = paymentRows()[1]
+    expect(firstPayout?.textContent).toContain('Reserved for payout')
+    await click(firstPayout)
+    expect(shownAddress()).toBe(await paymentAddress('receive', 1))
+    expect(buttonNamed('Copy address')).toBeUndefined()
+    expect(screen().querySelector('[aria-label^="QR code for "]')).toBeNull()
+
+    await click(paymentPlace())
+    await click(paymentRows()[0])
+    const ordinary = await paymentAddress('receive', 0)
+    const qr = () => screen().querySelector(`[aria-label="QR code for ${ordinary}"]`)
+    expect(qr()).not.toBeNull()
+    await act(() =>
+      reserveLocalPayouts(
+        wallet.network,
+        [{ address: ordinary }],
+        wallet.lockedSince,
+        'market-payout',
+      ),
+    )
+    await settle()
+    expect(qr()).toBeNull()
+    expect(buttonNamed('Copy address')).toBeUndefined()
+    await click(paymentPlace())
+    expect(copyMarks()).toEqual([])
   })
 
   it('adds a protected address, makes it the primary, and removes it again', async () => {

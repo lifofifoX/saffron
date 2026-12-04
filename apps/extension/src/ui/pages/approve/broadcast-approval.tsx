@@ -1,9 +1,16 @@
-import { AddressText, formatBitcoin, groupClass, Notice } from '@saffron/ui'
+import {
+  AddressText,
+  formatBitcoin,
+  formatFeeRate,
+  groupClass,
+  InscriptionNames,
+  Notice,
+} from '@saffron/ui'
 import type { ApprovalView } from '../../../shared/approval-types'
 import { firstOutputCount, useFirstRows } from '../../hooks/first-rows'
 import type { ApprovalActions } from './approval-app'
 import { ApprovalLayout, Section } from './approval-layout'
-import { OutputAddress } from './output-address'
+import { OutputRow } from './output-address'
 
 type BroadcastView = Extract<ApprovalView, { kind: 'broadcast' }>
 
@@ -27,16 +34,36 @@ export function BroadcastApproval({
       actions={actions}
     >
       {view.spendsOwn && <Notice tone="warning">It spends coins of {view.walletName}.</Notice>}
+      <Section label="Network fee">
+        <p class="text-sm tabular-nums" data-testid="approval-broadcast-fee">
+          {view.fee
+            ? `${formatBitcoin(BigInt(view.fee.amount))} BTC, ${formatFeeRate(view.fee.rate)}`
+            : 'Unknown'}
+        </p>
+      </Section>
+      {view.inscriptionWarnings.map((warning) => (
+        <Notice key={warning} tone="warning">
+          {warning}
+        </Notice>
+      ))}
+      {view.inscriptionTransfers.map(
+        ({ input, address, message, inscriptions, inscriptionCount }) => (
+          <Notice key={input} tone="warning">
+            <div class="flex flex-col gap-1">
+              <p>{message}</p>
+              {address !== null && <AddressText address={address} />}
+              {address === null && inscriptionCount > 1 && (
+                <p>{inscriptionCount.toLocaleString('en-US')} inscriptions</p>
+              )}
+              <InscriptionNames inscriptions={inscriptions} count={inscriptionCount} />
+            </div>
+          </Notice>
+        ),
+      )}
       <Section label="Pays">
         <ul class={`flex flex-col divide-y divide-line ${groupClass}`}>
           {shown.map((output, position) => (
-            <li key={`${position}-${output.address}`} class="flex flex-col gap-1 px-3 py-2.5">
-              <span class="flex justify-between gap-3 text-xs">
-                <span class="font-medium">{output.own ? 'This wallet' : 'Someone else'}</span>
-                <span class="tabular-nums">{formatBitcoin(BigInt(output.value))} BTC</span>
-              </span>
-              <OutputAddress address={output.address} script={output.script} />
-            </li>
+            <OutputRow key={`${position}-${output.address}`} output={output} layout={null} />
           ))}
         </ul>
         {showAll}

@@ -288,20 +288,12 @@ Signs the wallet's inputs in the Sign PSBT window and resolves to the PSBT.
   `toSignInputs` takes at most 2,500 of them, and `sighashTypes` at most 16 types.
   Without `toSignInputs`, Saffron signs every input that is the wallet's coin.
 
-Saffron signs:
-
-- Coins a send could spend: confirmed and not locked.
-- Taproot coins on their key path only.
-- **A whole signature**, `SIGHASH_DEFAULT` or `SIGHASH_ALL`.
-  It must cover every input that is the wallet's coin.
-- **A listing signature**, `SIGHASH_SINGLE|ANYONECANPAY` (`0x83`), set in the input's `sighashType` field.
-- One kind of signature in a PSBT, never both.
-
-It rejects with:
-
-- `-1002`: an inscription would be burned or split.
-- `-32602`: the review refuses the PSBT, and the message names the problem.
-- `4200`: the wallet is a miniscript wallet.
+Saffron signs verified inputs it controls after approval and rechecks user locks before returning signatures.
+It supports `ALL`, `SINGLE` and `NONE`, each with or without `ANYONECANPAY`, and `DEFAULT` on the Taproot key path.
+The approval explains what can change after signing, including for mixed sighashes.
+It warns about risks such as unusually high fees, unconfirmed coins and inscription loss.
+Malformed PSBTs and conflicting input or signing details return `-32602`.
+Miniscript wallets use their own signing methods (`4200` here).
 
 ### signPsbts
 
@@ -311,7 +303,40 @@ signPsbts(psbts: string[], options?: SignPsbtOptions[]): Promise<string[]>
 
 Signs 1 to 20 PSBTs in one window, all or none.
 Each follows `signPsbt`'s rules, with the options at the same index.
-Each coin is signed in at most one of them: two PSBTs that sign the same coin are refused with `-32602`.
+The window totals outgoing payments only when every PSBT signs a whole transaction and they spend distinct inputs.
+Other batches show payments by PSBT number, with a warning on each PSBT whose signatures commit to a shared input.
+
+## Marketplace packages
+
+A connected recovery-phrase wallet exposes these methods on `window.saffron`.
+Feature-detect all five.
+Other wallet kinds cannot use them.
+
+| Method | Answer |
+|---|---|
+| `getMarketAccount()` | `{ version: 1, ordinals: { address, publicKey }, payment: { address, publicKey } }`. The first is the current protected address. The stable payment identity is the first BIP84 receive address. Both keys are compressed hex. |
+| `signMarketMessages({ ordinals, payment })` | Each entry is `{ address, message }` for its role. Both must use the six-line challenge for the calling host and matching address. The title is `Wallet verification` or `ORD.NET wallet verification`. See the [proof format](provider-spec.md#marketplace-identity-and-packages). One approval returns `{ ordinals, payment }`, each a base64 BIP322 witness. |
+| `getMarketDestinations({ purpose, count })` | For `'payout'`, 1–20 fresh Bitcoin receive addresses in order. For `'change'`, ask for one. Change answers `[]` once the wallet has no address index left, for a purchase spending its exact inputs. A payout request that does not fit rejects. |
+| `getMarketFundingUtxos({ cursor, size })` | `{ utxos, nextCursor }` with confirmed, unlocked and indexed P2WPKH receive and change outputs free of inscriptions and known rune balances. Each UTXO carries `txid`, `vout`, `satoshis`, `address`, `pubkey` and `scriptPk`. Start at zero, use a size from 1 to 100 and follow `nextCursor` even on an empty or short page. A null cursor means the scan is complete. |
+| `signMarketPackage({ version: 1, kind, psbts, parents })` | The partially signed base64 PSBTs in input order. A `'listing'` supplies its transfer PSBTs, combined settlement and recovery, and an empty `parents` array. A `'purchase'` supplies one settlement PSBT, the unsigned transfer transactions in hex, and a positive integer `expectedSpendSats` that must equal the total wallet payment after change. Saffron reviews the package in one window. |
+
+Use the stable payment identity to verify the account.
+Use `getMarketFundingUtxos` for market purchases, keeping the address and key of each input.
+Use fresh destinations for each listing payout or purchase change.
+A quote holds no addresses in reserve.
+Once a signature commits to an address, Saffron reserves it before returning the signatures.
+If another request took the same address, ask for a fresh quote.
+A reserved address is never quoted again, so list the same inscription again with a new destination.
+A restore from the recovery phrase stops after 20 consecutive unused Bitcoin addresses. If 20 listings remain unpaid and only the next one sells, the original installation finds the payout using its saved reservations. A fresh installation can show a lower balance even after that payout confirms. The same limit applies to purchase change.
+
+For packages Saffron verifies each root with Esplora and reads confirmed assets from ord.
+Its ord server must index inscriptions.
+Without a rune index the wallet can discover funding and sign packages, and approval warns when rune balances are unknown.
+Roots must be unspent, and inscription carriers must be confirmed and indexed.
+Saffron warns when ord cannot identify the assets in an unconfirmed anchor or buyer funding coin.
+The approval identifies rune-bearing roots and warns that the package could transfer or burn their runes.
+
+The marketplace holds the signed return from the listing's holding address. If it broadcasts the transfer and loses the recovery, the seller's recovery phrase alone cannot bring the inscription back. To keep separately priced items independently recoverable after a partial sale, request one listing per item. A lot sells and recovers as one.
 
 ## Broadcasting
 
@@ -323,7 +348,7 @@ pushPsbt(psbt: string): Promise<string>
 
 Broadcasts a PSBT whose inputs are all finalized, and resolves to the txid.
 
-- A transaction Saffron completed in this session goes out without a window, the first time.
+- A completed transaction approved for broadcast in this session goes out without a window the first time. A signing-only risk warning requires a separate broadcast approval.
 - A site can have up to 20 pushes being checked for that match, across `pushPsbt` and `pushTx` together.
 - Any other opens the Broadcast window.
 - `-1005`: the push may have gone out.
@@ -483,7 +508,7 @@ Signs a PSBT, as `signPsbt` does.
 
 - `signInputs` maps up to 2,500 addresses to their input indexes, with at most 2,500 indexes in all.
 - Saffron finalizes its inputs only with `broadcast: true`, and then broadcasts and answers the `txid`.
-- With `broadcast`, every other input must be final already, and a listing is refused.
+- With `broadcast`, the requested signatures must cover the whole transaction, every other input must be final, and the transaction must pass the wallet’s broadcast checks.
 
 ### sendTransfer
 

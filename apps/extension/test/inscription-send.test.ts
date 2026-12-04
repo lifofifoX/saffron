@@ -1,7 +1,14 @@
+import { gapLimit } from '@saffron/core'
 import { h } from 'preact'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { confirmSend, prepareInscriptionSend } from '../src/background/services/send'
-import { ordUnreachableMessage } from '../src/background/services/sync'
+import { reserveLocalPayouts } from '../src/background/services/local-payouts'
+import {
+  confirmSend,
+  prepareInscriptionSend,
+  uncheckedRecipientMessage,
+} from '../src/background/services/send'
+import { watchForLock } from '../src/background/services/session'
+import { ordUnreachableMessage, syncActiveWallet } from '../src/background/services/sync'
 import { inscriptionGoneMessage } from '../src/shared/missing-inscription'
 import { ReviewScreen } from '../src/ui/pages/popup/send/review-screen'
 import { externalAddress, type FakeChain, fakeInscriptionId } from './fake-chain'
@@ -26,10 +33,10 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-function sendInscription() {
+function sendInscription(recipient = externalAddress) {
   return prepareInscriptionSend({
     inscriptionId: sentInscription,
-    recipient: externalAddress,
+    recipient,
     feeRate: 2,
     pathIndex: null,
     preimages: [],
@@ -45,6 +52,19 @@ async function fundWrongLane(): Promise<string> {
 }
 
 describe('sending an inscription', () => {
+  it('requires confirmation for the payment lane after a payout extends its receive window', async () => {
+    chain.fund(await paymentAddress('change', 0), 20_000n)
+    await syncActiveWallet()
+    const payout = await paymentAddress('receive', gapLimit - 1)
+    await reserveLocalPayouts('regtest', [{ address: payout }], watchForLock())
+
+    const review = await sendInscription(await paymentAddress('receive', gapLimit))
+    expect(review.recipientCheck).toEqual({ kind: 'own', lane: 'payment' })
+    expect(review.needsRecipientCheck).toBe(true)
+    expect(review.leaving).toBe(review.fee)
+    await expect(confirmSend(review.planId)).rejects.toThrow(uncheckedRecipientMessage)
+  })
+
   it('pays the fee with a clean payment coin before one carrying an inscription', async () => {
     await fundWrongLane()
 

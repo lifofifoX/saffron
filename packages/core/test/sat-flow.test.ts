@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { findAssetRisks, type SatFlowInput, traceSatFlow } from '../src'
+import { reviewSatFlow } from '../src/transactions/sat-flow'
 
 function input(value: bigint, overrides: Partial<SatFlowInput> = {}): SatFlowInput {
   return {
@@ -36,6 +37,32 @@ describe('traceSatFlow', () => {
 })
 
 describe('findAssetRisks', () => {
+  it('uses the same ordered flow for inscription landings and risks', () => {
+    let reads = 0
+    const outputs = [0n, 600n, 200n].map((value) => ({
+      get value() {
+        reads++
+        return value
+      },
+    }))
+    const { ranges, risks } = reviewSatFlow(
+      [input(300n, inscribed), input(0n), input(600n, inscribed)],
+      outputs,
+    )
+
+    expect(ranges).toEqual([
+      [{ inputIndex: 0, outputIndex: 1, start: 0n, length: 300n }],
+      [],
+      [
+        { inputIndex: 2, outputIndex: 1, start: 0n, length: 300n },
+        { inputIndex: 2, outputIndex: 2, start: 300n, length: 200n },
+        { inputIndex: 2, outputIndex: null, start: 500n, length: 100n },
+      ],
+    ])
+    expect(risks).toMatchObject([{ inputIndex: 2, outcome: 'burned-as-fee', severity: 'warn' }])
+    expect(reads).toBe(outputs.length)
+  })
+
   it('ignores inputs without inscriptions, even when they pay the fee', () => {
     expect(findAssetRisks([input(1_000n, { protected: true })], [{ value: 500n }])).toEqual([])
   })

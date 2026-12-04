@@ -1,4 +1,4 @@
-import { isCount, outpointOf, transactionIdOf, virtualSizeOf } from '@saffron/core'
+import { isCount, outpointOf, readRawTransaction, virtualSizeOf } from '@saffron/core'
 import { chunksOf, mapWithConcurrency, requestConcurrency } from './concurrency'
 import type { BuildNetwork } from './default-endpoints'
 import {
@@ -76,6 +76,7 @@ export type EsploraClient = {
   usedAddresses(addresses: readonly string[]): Promise<Set<string>>
   // the raw transaction, refused unless it hashes to the txid, so no reader takes the server's word
   transactionHex(txid: string): Promise<string>
+  decodedTransaction(txid: string): Promise<ReturnType<typeof readRawTransaction>>
   // null when Esplora doesn't know the transaction, in a block or its mempool
   transaction(txid: string): Promise<EsploraTransaction | null>
   // by outpoint, the transaction spending each output, or null while it's unspent
@@ -156,6 +157,15 @@ export function createEsploraClient(
       timeoutMilliseconds,
       retryDelaysMilliseconds,
     )
+  }
+
+  async function verifiedTransaction(txid: string) {
+    const raw = (await readText(`tx/${txid}/hex`)).trim()
+    const transaction = transactionWithId(raw, txid)
+
+    if (!transaction) throw invalidTransaction(baseUrl)
+
+    return { raw, transaction }
   }
 
   async function getJson<Value>(path: string): Promise<Value> {
@@ -409,11 +419,11 @@ export function createEsploraClient(
     },
 
     async transactionHex(txid) {
-      const transactionHex = (await readText(`tx/${txid}/hex`)).trim()
+      return (await verifiedTransaction(txid)).raw
+    },
 
-      if (!isTransaction(transactionHex, txid)) throw invalidTransaction(baseUrl)
-
-      return transactionHex
+    async decodedTransaction(txid) {
+      return (await verifiedTransaction(txid)).transaction
     },
 
     // tx/<txid>/status answers for a transaction Esplora never saw, so the whole one is read.
@@ -483,7 +493,7 @@ export function createEsploraClient(
       )
       const txid = answer.trim()
 
-      if (!isTransaction(transactionHex, txid)) {
+      if (!transactionWithId(transactionHex, txid)) {
         throw new ChainError(
           `Esplora answered a broadcast without the transaction's ID from ${baseUrl}`,
         )
@@ -635,11 +645,13 @@ function outputOf(
   return { address, value: BigInt(raw.value) }
 }
 
-function isTransaction(transactionHex: string, txid: string): boolean {
+function transactionWithId(raw: string, txid: string) {
   try {
-    return transactionIdOf(transactionHex) === txid
+    const transaction = readRawTransaction(raw)
+
+    return transaction.id === txid ? transaction : null
   } catch {
-    return false
+    return null
   }
 }
 

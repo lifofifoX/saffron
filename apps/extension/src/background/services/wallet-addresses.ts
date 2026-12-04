@@ -84,13 +84,10 @@ export function chainAddresses(
 
 // The addresses a wallet knows as its own. A single-address wallet's one address holds its
 // inscriptions too, so it reads as the ordinals address.
-export function ownAddressesOf({
-  addresses,
-  used,
-}: {
-  addresses: WalletAddresses
-  used: UsedIndexes
-}): (address: string) => OwnAddress | null {
+export function ownAddressesAtIndexes(
+  addresses: WalletAddresses,
+  used: UsedIndexes,
+): (address: string) => OwnAddress | null {
   if (addresses.layout === 'single-address') {
     const single: OwnAddress = { role: 'ordinals', index: 0, used: true }
 

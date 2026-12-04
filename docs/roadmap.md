@@ -199,6 +199,8 @@ Each milestone ships with its tests and docs in its own commit.
   The test dApp (`pnpm --filter @saffron/extension dapp`, on `localhost:5175`) calls every built method, the common ones and WBIP's, and runs an ord.net-style marketplace (`dev/marketplace.ts`): `provider.spec.ts` drives the methods, and `marketplace.spec.ts` lists an inscription with `SIGHASH_SINGLE|ANYONECANPAY`, buys it with two 600-sat bump coins and completes an offer between two Saffron profiles on regtest.
   `@saffron/provider` builds for npm as one ESM file and one declaration file with no dependencies, and a test checks the packed package.
   `getWalletInfo()` tells a connected site the wallet's kind and, for a miniscript wallet, its BIP388 template. [developers.md](developers.md) is the guide for dApp developers.
+  The marketplace methods (`getMarketAccount`, `signMarketMessages`, `getMarketFundingUtxos`, `getMarketDestinations`, `signMarketPackage`) prove a recovery-phrase wallet's two addresses and sign checked fixed-price listing and purchase packages, tested against the fake chain.
+  `provider.spec.ts` drives the proof and finds confirmed funding on regtest, including with the shared stack’s inscription-only index.
 
 ## Phase 4: Ledger for standard wallets
 
@@ -287,6 +289,7 @@ Not needed for launch; each gets its own plan when it starts.
   BIP329 label import and export, with locks as `spendable: false`.
   Rare-sat awareness, using the sat index `node.ord.net` already has.
 - **More on pending transactions.** A send and its replacements shown as one item, of which only one can confirm; a stuck alert when a send has waited several blocks below the next block's fee rate; and a sync as soon as a pending send confirms (ideas from the [research notes](research/rabby.md)).
+- **Restores past the gap.** A restore from the recovery phrase that scans further than 20 addresses past the last confirmed payment, so it shows a marketplace payout reserved past that gap before earlier payments reach it.
 - **Recipients in Send.** Send's first step offering the addresses the wallet paid before, from the past recipients Review's check already reads, once it is settled how a lookalike among them is kept from being offered.
 - **Silent payments.** Sending to `sp1…` addresses, computed locally, and receiving through a BlindBit-style tweak server, so the scan key stays on the client.
 - **Reminders outside the app.** A calendar file or a notification before a miniscript wallet's coins open.

@@ -62,12 +62,26 @@ function publishWindow(
   return next
 }
 
+export function lastReservedReceiveIndex(account: AccountState): number {
+  return Math.max(account.reservedReceiveIndex, account.reservedReceiveIndexes.at(-1) ?? -1)
+}
+
+export function withReservedReceiveIndexes(
+  account: AccountState,
+  indexes: readonly number[],
+): AccountState {
+  const reserved = new Set(account.reservedReceiveIndexes)
+  for (const index of indexes) reserved.add(index)
+  if (reserved.size === account.reservedReceiveIndexes.length) return account
+  return { ...account, reservedReceiveIndexes: [...reserved].sort((a, b) => a - b) }
+}
+
 // The payment address Receive shows: the issued one while it is unused, otherwise the one after
 // the last used or reserved for a payout.
 export function shownPaymentIndex(accountState: AccountState): number {
   return Math.max(
     accountState.issuedReceiveIndex,
-    accountState.reservedReceiveIndex + 1,
+    lastReservedReceiveIndex(accountState) + 1,
     highestIndex(accountState.usedReceiveIndexes) + 1,
   )
 }
@@ -95,8 +109,11 @@ export async function updateAddresses(
       const paymentIndex = shownOf(next)
       const windowChanged = next.confirmedReceiveIndex !== current.confirmedReceiveIndex
       const ordinalsChanged = next.confirmedOrdinalsIndex !== current.confirmedOrdinalsIndex
-      if (windowChanged || ordinalsChanged || paymentIndex !== shownOf(current)) {
+      const reservedReceiveCount = next.reservedReceiveIndexes.length
+      const payoutsChanged = reservedReceiveCount !== current.reservedReceiveIndexes.length
+      if (windowChanged || ordinalsChanged || payoutsChanged || paymentIndex !== shownOf(current)) {
         told = { walletId, network, paymentIndex }
+        if (payoutsChanged) told.reservedReceiveCount = reservedReceiveCount
         if (windowChanged)
           told.lastRecoverableIndex = lastRecoverableIndex(next.confirmedReceiveIndex)
         if (ordinalsChanged) {

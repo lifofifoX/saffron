@@ -26,6 +26,9 @@ docker compose --env-file .env.mainnet logs -f ord
   On mainnet, Saffron's Settings refuse it while its tip is more than 6 hours behind the clock (architecture.md, section 7, **Stale tips**).
 - The ord image is the official amd64 release binary built from `../regtest/ord/Dockerfile`.
   Run it on amd64 hosts: under emulation, `--index-sats` would take far longer.
+- Saffron's marketplace methods work with ord's inscription index alone.
+  To check rune balances too, set `ORD_INDEX_RUNES=true` in the env file before ord first starts, as `.env.example` does.
+  Adding rune indexing later requires rebuilding the index.
 - `bitcoin/bitcoin` and `mempool/electrs` are pinned by digest.
   Bump them deliberately and re-run the regtest e2e suite.
 

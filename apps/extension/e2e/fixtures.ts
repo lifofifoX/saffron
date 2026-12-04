@@ -5,6 +5,8 @@ import { type BrowserContext, test as base, chromium } from '@playwright/test'
 import { defaultEndpoints } from '@saffron/chain'
 import {
   collectionsApiUrl,
+  marketEsploraUrl,
+  marketOrdUrl,
   portalUrl,
   proxiedEsploraUrl,
   relayOrigin,
@@ -24,6 +26,8 @@ export const extensionPath = resolve(import.meta.dirname, '../.output/chrome-mv3
 const allowedOrigins = new Set([
   ...Object.values(defaultEndpoints.regtest).map((url) => new URL(url).origin),
   new URL(proxiedEsploraUrl).origin,
+  marketEsploraUrl,
+  marketOrdUrl,
   new URL(portalUrl).origin,
   relayOrigin,
   selfHostedPortalUrl,

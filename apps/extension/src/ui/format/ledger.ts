@@ -41,7 +41,7 @@ export function ledgerPsbtPassMessage(
 
 // It holds for the whole request, so a window with listings says it once.
 export const ledgerListingNotice =
-  "A Ledger signs a listing only with Sighash types turned on in its Bitcoin app's settings."
+  'For these signature types, turn on Sighash types in your Ledger Bitcoin app’s settings.'
 
 export function ledgerMessageStep(position: number, count: number): string {
   if (count === 1) return 'Check the message on your Ledger and sign it.'

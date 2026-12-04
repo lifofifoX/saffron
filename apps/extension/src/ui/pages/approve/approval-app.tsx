@@ -20,6 +20,7 @@ import { ConnectApproval } from './connect-approval'
 import { KeyApproval } from './key-approval'
 import { KeyProofApproval } from './key-proof-approval'
 import { LoadingApproval } from './loading-approval'
+import { MarketApproval } from './market-approval'
 import { MessageApproval } from './message-approval'
 import { PsbtApproval } from './psbt-approval'
 import { RefusedApproval } from './refused-approval'
@@ -163,6 +164,8 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
       return <ConnectApproval view={view.value} actions={actions} />
     case 'sign-message':
       return <MessageApproval view={view.value} actions={actions} />
+    case 'market-package':
+      return <MarketApproval view={view.value} actions={actions} />
     case 'sign-psbt':
       return <PsbtApproval view={view.value} actions={actions} />
     case 'broadcast':

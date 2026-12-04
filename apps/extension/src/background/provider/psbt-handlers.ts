@@ -11,6 +11,8 @@ import {
 import { requireSameSession, watchForLock } from '../services/session'
 import { loadSettings } from '../services/settings'
 import { type BroadcastReview, broadcastForSite, reviewBroadcast } from '../services/site-broadcast'
+import { siteWindow } from '../services/site-window'
+import { staleError } from '../services/stale-review'
 import type { WalletRecord } from '../state/wallet-state'
 import { RequestProblem, requestApproval } from './approvals'
 import {
@@ -30,7 +32,13 @@ import {
   type SitePsbtCall,
   sitePsbtOf,
 } from './psbt-params'
-import { broadcastOrRefused, broadcastView, psbtView, reviewedOrRefused } from './psbt-views'
+import {
+  broadcastOrRefused,
+  broadcastView,
+  psbtView,
+  recheckIncompleteAssets,
+  reviewedOrRefused,
+} from './psbt-views'
 import { heardFailure } from './site-failures'
 import { siteProblemOf } from './site-problems'
 import { siteKeyWallet, siteWallet } from './site-views'
@@ -88,6 +96,11 @@ function requireCompleted(reviewed: ReviewedPsbt[]): void {
   if (reviewed.some(({ site }) => site.commitment === 'listing')) {
     throw new RequestProblem(listingBroadcastMessage)
   }
+  if (reviewed.some(({ site }) => site.commitment === 'partial')) {
+    throw new RequestProblem(
+      'These signatures leave parts of the transaction open. Ask the site to request signing without broadcasting.',
+    )
+  }
 
   if (!reviewed.every(({ site }) => completesTransaction(site))) {
     throw new RequestProblem(notCompletedMessage)
@@ -107,7 +120,7 @@ export async function signPsbtsForSite(
   await requireKeyWalletUnlessLocked(origin)
 
   let calls: SitePsbtCall[] = []
-  let shown: { walletId: string; network: WalletNetwork; reviewed: ReviewedPsbt[] } | null = null
+  let shown: { view: ReturnType<typeof psbtView>; reviewed: ReviewedPsbt[] } | null = null
 
   return requestApproval(
     {
@@ -118,27 +131,24 @@ export async function signPsbtsForSite(
       },
       view: async () => {
         const { record, network } = await siteKeyWallet(origin)
-        const reviewed = await reviewedOrRefused(record, network, calls)
+        const reviewed = await reviewedOrRefused(record, network, calls, broadcast)
 
         if (broadcast) requireCompleted(reviewed)
 
-        shown = { walletId: record.id, network, reviewed }
-
-        return psbtView(origin, record, network, reviewed, broadcast)
+        const view = psbtView(origin, record, network, reviewed, broadcast)
+        shown = { view, reviewed }
+        return view
       },
       perform: async ({ ledger }) => {
         if (!shown) throw switchedError()
 
         const lockedSince = watchForLock()
-        const record = await requireActiveSite(shown.walletId, shown.network, origin)
-        const signed = await signReviewedPsbts(
-          record,
-          shown.network,
-          shown.reviewed,
-          ledger,
-          lockedSince,
-        )
-        await requireActiveSite(record.id, shown.network, origin)
+        const { network, walletId } = shown.view
+        const record = await requireActiveSite(walletId, network, origin)
+        const reviewed = await recheckIncompleteAssets(record, shown.reviewed, shown.view)
+        requireSameSession(lockedSince)
+        const signed = await signReviewedPsbts(record, network, reviewed, ledger, lockedSince)
+        await requireActiveSite(record.id, network, origin)
         requireSameSession(lockedSince)
         const answers: SignedForSite[] = []
 
@@ -151,13 +161,13 @@ export async function signPsbtsForSite(
           }
           if (!completed) throw new Error(notCompletedMessage)
 
-          await takeSignedForSite({ walletId: record.id, network: shown.network }, completed.txid)
+          await takeSignedForSite({ walletId: record.id, network }, completed.txid)
           answers.push({
             psbt: text,
             txid: await broadcastSigned(
               origin,
               record,
-              shown.network,
+              network,
               completed.transactionHex,
               lockedSince,
             ),
@@ -219,7 +229,7 @@ async function pushForSite(
     ).catch(answeredAsWindow)
   }
 
-  let shown: { walletId: string; network: WalletNetwork; review: BroadcastReview } | null = null
+  let shown: { view: ReturnType<typeof broadcastView>; review: BroadcastReview } | null = null
 
   return requestApproval(
     {
@@ -239,16 +249,25 @@ async function pushForSite(
         const { record, network } = await siteWallet(origin)
         const review = await broadcastOrRefused(record, network, await transactionHex())
 
-        shown = { walletId: record.id, network, review }
-
-        return broadcastView(origin, record, network, review)
+        const view = broadcastView(origin, record, network, review)
+        shown = { view, review }
+        return view
       },
       perform: async () => {
         if (!shown) throw switchedError()
 
         const lockedSince = watchForLock()
-        await requireActiveSite(shown.walletId, shown.network, origin)
-        return broadcastForSite(origin, shown.walletId, shown.network, shown.review, lockedSince)
+        const { walletId, network } = shown.view
+        const record = await requireActiveSite(walletId, network, origin)
+        let { review } = shown
+        if (review.paid === null || review.inscriptionWarnings.length > 0) {
+          review = await broadcastOrRefused(record, network, review.transactionHex)
+          const currentView = broadcastView(origin, record, network, review)
+          if (JSON.stringify(currentView) !== JSON.stringify(shown.view)) {
+            throw staleError('The broadcast review changed while this window was open.', siteWindow)
+          }
+        }
+        return broadcastForSite(origin, walletId, network, review, lockedSince)
       },
     },
     requesterGone,
@@ -286,7 +305,7 @@ async function broadcastSigned(
   transactionHex: string,
   lockedSince: () => boolean,
 ): Promise<string> {
-  const review = await reviewBroadcast(record, network, transactionHex)
+  const review = await reviewBroadcast(record, network, transactionHex, false)
   return broadcastForSite(origin, record.id, network, review, lockedSince)
 }
 

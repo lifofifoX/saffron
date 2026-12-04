@@ -1,3 +1,4 @@
+import type { Transaction } from '@scure/btc-signer'
 import type { OutputType } from '../addresses/parse'
 import { requiredScriptPath, type ScriptType, type Spend } from '../utxos/types'
 
@@ -41,6 +42,11 @@ export function oversizedMessage(virtualSize: number): string {
 export const minimumFeeRate = 0.001
 export const maximumFeeRate = 5_000
 
+export function highFeeWarning(feeRate: number): string | null {
+  if (feeRate <= maximumFeeRate) return null
+  return `Estimated fee rate up to ${Math.ceil(feeRate).toLocaleString('en-US')} sat/vB, above Saffron’s limit of ${maximumFeeRate.toLocaleString('en-US')} sat/vB for sending.`
+}
+
 export function isValidFeeRate(feeRate: number): boolean {
   return feeRate >= minimumFeeRate && feeRate <= maximumFeeRate
 }
@@ -76,6 +82,11 @@ export function leastVirtualSize({ inputs, outputScripts }: LeastSizeEstimate): 
 
 export function virtualSizeOf(weight: number): number {
   return Math.ceil(weight / 4)
+}
+
+// Bytes outside the witnesses count four times toward transaction weight.
+export function rawTransactionVirtualSize(transaction: Transaction, byteLength: number): number {
+  return virtualSizeOf(transaction.toBytes(true, false).length * 3 + byteLength)
 }
 
 export function feeForVirtualSize(virtualSize: number, feeRate: number): bigint {

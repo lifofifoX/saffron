@@ -1,23 +1,26 @@
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js'
 import { hex } from '@scure/base'
 import { Script, SigHash, Transaction } from '@scure/btc-signer'
+import { RawPSBTV2 } from '@scure/btc-signer/psbt.js'
 import { describe, expect, it } from 'vitest'
 import {
   AssetAtRiskError,
   addressForScriptType,
+  committedSiteOutputs,
   maximumInscriptionsPerCoin,
   type OwnAddress,
   outpointOf,
   type PreviousOutput,
   parseAddress,
+  readRawTransaction,
   readSitePsbt,
   reviewSitePsbt,
   type SitePsbtCheck,
-  sighashMessages,
   signSitePsbt,
   type ToSignInput,
   type WalletUtxo,
 } from '../src'
+import { maximumStandardVirtualSize } from '../src/transactions/size'
 import {
   external,
   type FixtureKey,
@@ -209,13 +212,16 @@ describe('a listing', () => {
     expect(review(listing, [inscribed]).review.ownNotices).toEqual([])
   })
 
-  it('refuses a payment to an output with no address, which nobody could pay', () => {
+  it('warns that an OP_RETURN listing payout pays the seller zero and shows its script', () => {
     const listing = psbtOf((transaction) => {
       transaction.addInput(input(inscribed, { sighashType: listingSighash }))
-      transaction.addOutput({ script: opReturn, amount: 0n })
+      transaction.addOutput({ script: opReturn, amount: 50_000n })
     })
 
-    expect(() => review(listing, [inscribed])).toThrow(/output 0, which has no address/)
+    const { review: reviewed } = review(listing, [inscribed])
+    expect(reviewed.ownNotices).toContainEqual(expect.stringContaining('You receive 0 SATS'))
+    expect(reviewed.ownNotices).toContainEqual(expect.stringContaining(hex.encode(opReturn)))
+    expect(reviewed.listings[0]?.payment.address).toBeNull()
   })
 
   it('needs, for a Taproot signature, every other input’s coin, which btc-signer reads', () => {
@@ -423,6 +429,59 @@ describe('a buy', () => {
   })
 })
 
+describe('whole PSBT relay policy', () => {
+  it('signs a dust input, warns when pending and respects a wallet lock', () => {
+    const dust = signableUtxo(9, keys.receive, 100n)
+    const psbt = psbtOf((transaction) => {
+      transaction.addInput(input(dust))
+      addOutput(transaction, external.segwit, 99n)
+    })
+    const { site } = review(psbt, [dust])
+    expect(signSitePsbt(site, new Map(), privateKeys, true, network).completed).not.toBeNull()
+    expect(review(psbt, [{ ...dust, confirmations: 0 }]).review.ownNotices).toContainEqual(
+      expect.stringMatching(/pending/),
+    )
+    expect(review(psbt, [{ ...dust, indexed: false }]).review.ownNotices).toContainEqual(
+      expect.stringMatching(/pending/),
+    )
+    const locked = check()
+    locked.context.lockedOutpoints = new Set([outpointOf(dust)])
+    expect(() => reviewSitePsbt(site, locked)).toThrow(/locked/)
+  })
+
+  it('signs a whole PSBT with a nonstandard transaction version and size', () => {
+    const transaction = new Transaction({
+      version: 4,
+      allowUnknownVersion: true,
+      allowUnknownOutputs: true,
+    })
+    transaction.addInput(input(funding))
+    addOutput(transaction, external.segwit, funding.value - 1_000n)
+    transaction.addOutput({
+      script: Script.encode(['RETURN', new Uint8Array(maximumStandardVirtualSize)]),
+      amount: 0n,
+    })
+    const { site } = review(transaction.toPSBT(), [funding])
+    const { completed } = signSitePsbt(site, new Map(), privateKeys, true, network)
+    const signed = readRawTransaction(completed?.transactionHex ?? '')
+    expect(signed.version).toBe(4)
+    expect(signed.vsize).toBeGreaterThan(maximumStandardVirtualSize)
+  })
+
+  it('signs a zero-fee whole PSBT and refuses outputs above its input value', () => {
+    const paying = (value: bigint) =>
+      psbtOf((transaction) => {
+        transaction.addInput(input(funding))
+        addOutput(transaction, external.segwit, value)
+      })
+    const { site, review: reviewed } = review(paying(funding.value), [funding])
+    expect(reviewed.fee).toBe(0n)
+    expect(reviewed.feeRate).toBe(0)
+    expect(signSitePsbt(site, new Map(), privateKeys, true, network).completed).not.toBeNull()
+    expect(() => review(paying(funding.value + 1n), [funding])).toThrow(/more than the inputs hold/)
+  })
+})
+
 describe('refusing', () => {
   const plain = signableUtxo(9, keys.receive, 50_000n)
 
@@ -434,19 +493,69 @@ describe('refusing', () => {
     })
   }
 
-  it('refuses NONE and ALL|ANYONECANPAY', () => {
-    expect(() => review(spendPlain(SigHash.NONE), [plain])).toThrow(sighashMessages.none)
-    expect(() => review(spendPlain(SigHash.ALL_ANYONECANPAY), [plain])).toThrow(
-      sighashMessages.allAnyoneCanPay,
-    )
-  })
+  it.each([
+    [SigHash.NONE, 2],
+    [SigHash.NONE_ANYONECANPAY, 3],
+    [SigHash.SINGLE, 4],
+    [SigHash.ALL_ANYONECANPAY, 1],
+  ] as const)(
+    'signs with sighash %i, warns about the commitment and preserves its PSBTv2 permissions',
+    (sighash, expectedFlags) => {
+      const original = RawPSBTV2.decode(Transaction.fromPSBT(spendPlain(sighash)).toPSBT(2))
+      original.global.txModifiable = 3
+      const [funding] = original.inputs
+      if (!funding) throw new Error('The PSBT needs its funding input')
+      funding.proprietary = [[Uint8Array.of(1, 0x6d, 0), Uint8Array.of(17)]]
+      const { site, review: checked } = review(RawPSBTV2.encode(original), [plain])
+      expect(checked.commitment).toBe('partial')
+      expect(checked.ownNotices.join(' ')).toContain('Input 0')
+      const paysOutput = sighash === SigHash.ALL_ANYONECANPAY || sighash === SigHash.SINGLE
+      expect(committedSiteOutputs(site, checked)).toHaveLength(paysOutput ? 1 : 0)
+      const { psbt, completed } = signSitePsbt(site, new Map(), privateKeys, false, network)
+      const result = RawPSBTV2.decode(psbt)
+      expect(result.inputs[0]?.partialSig?.[0]?.[1].at(-1)).toBe(sighash)
+      expect(result.inputs[0]?.proprietary).toEqual(funding.proprietary)
+      expect(result.global.txModifiable).toBe(expectedFlags)
+      expect(completed).toBeNull()
+    },
+  )
 
-  it('refuses a listing signature and a whole one in one PSBT', () => {
+  it('signs mixed sighashes and preserves the listing that can be used separately', () => {
     const mixed = spendPlain(undefined, (transaction) => {
       transaction.addInput(input(inscribed, { sighashType: listingSighash }))
+      addOutput(transaction, keys.receive.address, 5_000n)
     })
+    const { site, review: checked } = review(mixed, [plain, inscribed])
+    expect(checked.commitment).toBe('partial')
+    expect(checked.listings.map(({ input }) => input)).toEqual([1])
+    expect(checked.ownNotices.join(' ')).toContain('SINGLE|ANYONECANPAY')
+    expect(committedSiteOutputs(site, checked)).toEqual(checked.outputs)
+    const { psbt, completed } = signSitePsbt(site, new Map(), privateKeys, true, network)
+    const signed = Transaction.fromPSBT(psbt)
+    expect(signed.getInput(0).finalScriptWitness?.[0]?.at(-1)).toBe(SigHash.ALL)
+    expect(signed.getInput(1).finalScriptWitness?.[0]?.at(-1)).toBe(listingSighash)
+    expect(completed).toBeNull()
+  })
 
-    expect(() => review(mixed, [plain, inscribed])).toThrow(sighashMessages.mixed)
+  it('checks whether each SINGLE signature can pay its own output', () => {
+    const fixedInputs = plain.value + inscribed.value
+    const pair = (sighashType: number, payout: bigint) =>
+      spendPlain(SigHash.SINGLE, (transaction) => {
+        transaction.addInput(input(inscribed, { sighashType }))
+        addOutput(transaction, keys.receive.address, payout)
+      })
+
+    const { site, review: checked } = review(pair(listingSighash, fixedInputs + 1n), [
+      plain,
+      inscribed,
+    ])
+    expect(checked.ownNotices).toContainEqual(expect.stringMatching(/outputs spend more/))
+    const signed = signSitePsbt(site, new Map(), privateKeys, true, network)
+    expect(Transaction.fromPSBT(signed.psbt).isFinal).toBe(true)
+    expect(() => review(pair(SigHash.SINGLE, fixedInputs), [plain, inscribed])).not.toThrow()
+    expect(() => review(pair(SigHash.SINGLE, fixedInputs + 1n), [plain, inscribed])).toThrow(
+      /more than the inputs hold/,
+    )
   })
 
   it('refuses inputs toSignInputs names wrongly', () => {
@@ -469,7 +578,7 @@ describe('refusing', () => {
     ).toBe(1_000n)
   })
 
-  it('refuses coins Send wouldn’t spend', () => {
+  it('requires an unlock for a locked coin and warns for a protected coin', () => {
     const stray = walletUtxo(10, keys.ordinals, 20_000n)
     const locked = {
       ...check(),
@@ -487,10 +596,16 @@ describe('refusing', () => {
     expect(() =>
       reviewSitePsbt(readSitePsbt({ psbt: listing, toSign: null, coins: [inscribed] }), locked),
     ).toThrow(/locked/i)
-    expect(() => review(strayPsbt, [stray])).toThrow(/wouldn't spend \(protected\)/)
+    const { site, review: reviewed } = review(strayPsbt, [stray])
+    expect(reviewed.ownNotices).toContainEqual(expect.stringMatching(/protected/))
+    expect(() => reviewSitePsbt(site, { ...check(), forBroadcast: true })).toThrow(/protected/)
+    expect(review(strayPsbt, [{ ...stray, indexed: false }]).review.ownNotices).toEqual([
+      expect.stringContaining('protected address'),
+      expect.stringMatching(/inscriptions may not be shown/),
+    ])
   })
 
-  it('blocks an inscription of Saffron’s that would go to the fee or be split', () => {
+  it('warns before signing and blocks broadcasting when a wallet inscription goes to the fee or splits', () => {
     const toFee = psbtOf((transaction) => {
       transaction.addInput(input(plain))
       transaction.addInput(input(inscribed))
@@ -503,11 +618,21 @@ describe('refusing', () => {
       addOutput(transaction, external.segwit, 54_000n)
     })
 
-    expect(() => review(toFee, [plain, inscribed])).toThrow(AssetAtRiskError)
-    expect(() => review(split, [plain, inscribed])).toThrow(AssetAtRiskError)
+    for (const [psbt, risk] of [
+      [toFee, /lost to the fee/],
+      [split, /split across outputs/],
+    ] as const) {
+      const { site, review: reviewed } = review(psbt, [plain, inscribed])
+      expect(reviewed.ownNotices).toContainEqual(expect.stringMatching(risk))
+      expect(reviewed.requiresBroadcastApproval).toBe(true)
+      expect(signSitePsbt(site, new Map(), privateKeys, true, network).completed).not.toBeNull()
+      expect(() => reviewSitePsbt(site, { ...check(), forBroadcast: true })).toThrow(
+        AssetAtRiskError,
+      )
+    }
   })
 
-  it('blocks an inscription of Saffron’s landing whole in an output with no address', () => {
+  it('warns about an inscription of Saffron’s landing whole in an output with no address', () => {
     for (const script of [opReturn, anyoneCanSpend]) {
       const unaddressed = psbtOf((transaction) => {
         transaction.addInput(input(inscribed))
@@ -516,7 +641,9 @@ describe('refusing', () => {
         addOutput(transaction, keys.change.address, 49_000n)
       })
 
-      expect(() => review(unaddressed, [inscribed, plain])).toThrow(AssetAtRiskError)
+      expect(review(unaddressed, [inscribed, plain]).review.ownNotices).toContainEqual(
+        expect.stringMatching(/land in an output with no address/),
+      )
     }
   })
 
@@ -635,31 +762,41 @@ describe('refusing', () => {
     expect(reviewed.ownNotices).toEqual(['Your inscription on input 1 goes to someone else'])
   })
 
-  it('refuses one larger than nodes relay, sizing other inputs at the least an input takes', () => {
-    const large = signableUtxo(11, keys.receive, 2_000_000n)
-    const crowded = psbtOf((transaction) => {
-      transaction.addInput(input(large))
-      for (let output = 0; output < 4_000; output++) {
-        addOutput(transaction, external.segwit, 1_000n)
-      }
+  it('shows the minimum fee for each ALL|ANYONECANPAY signature when another input is unknown', () => {
+    const large = signableUtxo(11, keys.receive, 1_000_000n)
+    const psbt = psbtOf((transaction) => {
+      transaction.addInput(input(large, { sighashType: SigHash.ALL_ANYONECANPAY }))
+      transaction.addInput(input(sellerCoin))
+      transaction.addInput(input(funding, { sighashType: SigHash.ALL_ANYONECANPAY }))
+      addOutput(transaction, external.segwit, 900n)
+      addOutput(transaction, keys.change.address, 1_100n)
     })
+    const { review: reviewed } = review(psbt, [large, funding])
 
-    expect(() => readSitePsbt({ psbt: crowded, toSign: null, coins: [large] })).toThrow(
-      /larger than nodes relay/,
-    )
+    expect(reviewed.inputs[1]?.value).toBeNull()
+    expect(reviewed.fee).toBeNull()
+    expect(reviewed.feeRate).toBeNull()
+    expect(reviewed.ownNotices.filter((notice) => notice.includes('pays at least'))).toEqual([
+      'Any transaction using the signature for input 0 pays at least 998,000 SATS in fees.',
+      'Any transaction using the signature for input 2 pays at least 98,000 SATS in fees.',
+    ])
   })
 
-  it('refuses a fee past the highest rate', () => {
+  it('warns about a high fee and keeps the limit for broadcast', () => {
     const large = signableUtxo(11, keys.receive, 2_000_000n)
     const tiny = psbtOf((transaction) => {
       transaction.addInput(input(large))
       addOutput(transaction, external.segwit, 1_000n)
     })
 
-    expect(() => review(tiny, [large])).toThrow(/past what Saffron allows/)
+    const { site, review: reviewed } = review(tiny, [large])
+    expect(reviewed.ownNotices).toContainEqual(expect.stringMatching(/above Saffron’s limit/))
+    expect(() => reviewSitePsbt(site, { ...check(), forBroadcast: true })).toThrow(
+      /above Saffron’s limit/,
+    )
   })
 
-  it('caps the fee rate whatever the other inputs and outputs are', () => {
+  it('warns for excessive fees whatever the other inputs and outputs are', () => {
     const large = signableUtxo(11, keys.receive, 2_000_000n)
     const vault = walletUtxo(20, keys.change, 10_000n)
     const vaultScript = hex.encode(Script.encode([0, new Uint8Array(32)]))
@@ -677,8 +814,12 @@ describe('refusing', () => {
       addOutput(transaction, external.segwit, 1_000n)
     })
 
-    expect(() => review(withReturn, [large])).toThrow(/past what Saffron allows/)
-    expect(() => review(withVault, [large], null, vaultCoin)).toThrow(/past what Saffron allows/)
+    expect(review(withReturn, [large]).review.ownNotices).toContainEqual(
+      expect.stringMatching(/above Saffron’s limit/),
+    )
+    expect(review(withVault, [large], null, vaultCoin).review.ownNotices).toContainEqual(
+      expect.stringMatching(/above Saffron’s limit/),
+    )
   })
 
   it('sizes an output with no address from its script', () => {
@@ -991,17 +1132,26 @@ describe('a coin of this wallet that Saffron isn’t signing', () => {
     })
   }
 
-  it('refuses a whole signature over a coin of the read that toSignInputs leaves out', () => {
+  it('warns about a wallet coin that toSignInputs leaves out and counts its value', () => {
     const site = readSitePsbt({
       psbt: reusing(),
       toSign: [{ index: 0 }],
       coins: [funding, inscribed],
     })
 
-    expect(() => reviewSitePsbt(site, check(chain))).toThrow(unsignedCoin)
+    const reviewed = reviewSitePsbt(site, check(chain))
+    expect(reviewed.ownNotices).toContainEqual(expect.stringMatching(unsignedCoin))
+    expect(reviewed.inputs[1]).toMatchObject({ own: true, signs: false })
+    expect(reviewed.leaving).toBe(10_500n)
+    expect(() => reviewSitePsbt(site, { ...check(chain), forBroadcast: true })).toThrow(
+      unsignedCoin,
+    )
+    const locked = check(chain)
+    locked.context.lockedOutpoints = new Set([outpointOf(inscribed)])
+    expect(() => reviewSitePsbt(site, locked)).toThrow(/Input 1 is locked/)
   })
 
-  it('refuses one over a coin a mempool spend took out of the read, where its listing holds', () => {
+  it('warns for a coin a mempool spend took out of the read, where its listing holds', () => {
     const psbt = reusing()
     const transaction = Transaction.fromPSBT(psbt)
     const coins = [0, 1, 2].map(
@@ -1017,7 +1167,29 @@ describe('a coin of this wallet that Saffron isn’t signing', () => {
     const listedKey = hex.decode(inscribed.scriptPubKey).subarray(2)
 
     expect(schnorr.verify(witness.subarray(0, 64), sighash, listedKey)).toBe(true)
-    expect(() => review(psbt, [funding], null, chain)).toThrow(unsignedCoin)
+    expect(review(psbt, [funding], null, chain).review.ownNotices).toContainEqual(
+      expect.stringMatching(unsignedCoin),
+    )
+  })
+
+  it('traces known carriers up to an input with an unknown value and names the rest', () => {
+    const laterId = inscriptionId(8)
+    const later = walletUtxo(52, keys.ordinals, 10_000n, { inscriptions: [laterId] })
+    const psbt = psbtOf((transaction) => {
+      transaction.addInput(input(inscribed))
+      transaction.addInput({ txid: otherCoin.txid, index: otherCoin.vout })
+      transaction.addInput(input(later))
+      transaction.addInput(input(funding, { sighashType: SigHash.ALL_ANYONECANPAY }))
+      addOutput(transaction, external.taproot, inscribed.value)
+      addOutput(transaction, keys.change.address, funding.value)
+    })
+    const { review: reviewed } = review(psbt, [inscribed, later, funding], [{ index: 3 }])
+
+    expect(reviewed.fee).toBeNull()
+    expect(reviewed.outputs.map(({ inscriptions }) => inscriptions)).toEqual([[inscription], []])
+    expect(reviewed.atRiskInscriptions).toEqual([
+      { input: 2, inscriptions: [laterId], inscriptionCount: 1 },
+    ])
   })
 
   it('still lists a coin beside one, since a listing commits to nothing else', () => {
@@ -1123,7 +1295,7 @@ describe('an output that only reads like one of the wallet’s addresses', () =>
     expect(reviewed.leaving).toBe(100_000n)
   })
 
-  it('blocks an inscription of Saffron’s landing there', () => {
+  it('warns about an inscription of Saffron’s landing there', () => {
     const psbt = uncheckedPsbtOf((transaction) => {
       transaction.addInput(input(inscribed))
       transaction.addInput(input(plain))
@@ -1134,15 +1306,19 @@ describe('an output that only reads like one of the wallet’s addresses', () =>
       addOutput(transaction, keys.change.address, 99_000n)
     })
 
-    expect(() => review(psbt, [inscribed, plain])).toThrow(AssetAtRiskError)
+    expect(review(psbt, [inscribed, plain]).review.ownNotices).toContainEqual(
+      expect.stringMatching(/land in an output with no address/),
+    )
   })
 
-  it('refuses a listing it would pay', () => {
+  it('warns about a listing it would pay', () => {
     const listing = uncheckedPsbtOf((transaction) => {
       transaction.addInput(input(inscribed, { sighashType: listingSighash }))
       transaction.addOutput({ script: pushedAnotherWay(keys.receive.address), amount: 50_000n })
     })
 
-    expect(() => review(listing, [inscribed])).toThrow(/output 0, which has no address/)
+    expect(review(listing, [inscribed]).review.ownNotices).toContainEqual(
+      expect.stringMatching(/output 0, which has no address/),
+    )
   })
 })

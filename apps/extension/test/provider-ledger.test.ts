@@ -248,7 +248,7 @@ describe('a Ledger wallet on a site', () => {
     expect(signed.getInput(2).partialSig).toBeUndefined()
   })
 
-  it('refuses, before any device step, a coin of the wallet it isn’t signing', async () => {
+  it('warns about the unsigned wallet input and asks the Ledger for only the selected signature', async () => {
     const first = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
     const second = await coin(chain.fund(await paymentAddress('receive', 1), 30_000n))
     const transaction = new Transaction({ allowUnknownOutputs: true })
@@ -263,16 +263,23 @@ describe('a Ledger wallet on a site', () => {
     })
 
     expect(view).toMatchObject({
-      kind: 'refused',
-      problem: "Input 1 spends a coin of this wallet that Saffron isn't signing",
+      kind: 'sign-psbt',
+      psbts: [
+        {
+          ownNotices: expect.arrayContaining([expect.stringContaining('Input 1')]),
+        },
+      ],
     })
-    await rejectApproval(requestId)
-    expect(await failureOf(Promise.reject(await answer))).toMatchObject({
-      code: providerErrorCodes.invalidParams,
-    })
+    if (view.kind !== 'sign-psbt' || !view.ledger) throw new Error('No Ledger step')
+    const signatures = signLikeLedger(ledger, view.ledger.psbts[0]?.psbtBase64 ?? '')
+    expect(signatures.map(({ inputIndex }) => inputIndex)).toEqual([0])
+    await approve(requestId, { walletId, ledger: { kind: 'psbts', psbts: [signatures] } })
+    const signed = Transaction.fromPSBT(hex.decode((await answer) as string))
+    expect(signed.getInput(0).finalScriptWitness).toBeDefined()
+    expect(signed.getInput(1).finalScriptWitness).toBeUndefined()
   })
 
-  it('signs a listing on the Ledger, on its ordinals pass', async () => {
+  it('signs a Taproot listing on the Ledger and reads only the missing foreign coin', async () => {
     const outpoint = chain.fund((await ordinals()).address, 10_000n)
 
     chain.inscribe(outpoint, fakeInscriptionId('listed'))
@@ -281,6 +288,14 @@ describe('a Ledger wallet on a site', () => {
     const transaction = new Transaction({ allowUnknownOutputs: true })
 
     transaction.addInput({ ...inputOf(inscribed), sighashType: SigHash.SINGLE_ANYONECANPAY })
+    const [missing = '', missingVout = '0'] = chain.fund(externalAddress, 1_000n).split(':')
+    const [embedded = '', embeddedVout = '0'] = chain.fund(externalAddress, 2_000n).split(':')
+    transaction.addInput({ txid: missing, index: Number(missingVout) })
+    transaction.addInput({
+      txid: embedded,
+      index: Number(embeddedVout),
+      witnessUtxo: { script: parseAddress(externalAddress, network).scriptPubKey, amount: 2_000n },
+    })
     pay(transaction, await paymentAddress('receive', 0), 50_000n)
 
     const { requestId, view, answer } = await windowFor('signPsbt', {
@@ -290,6 +305,8 @@ describe('a Ledger wallet on a site', () => {
     if (view.kind !== 'sign-psbt' || !view.ledger) throw new Error('No Ledger step')
 
     expect(view.ledger.psbts[0]?.lanes).toEqual(['ordinals'])
+    expect(chain.requests.some((url) => url.endsWith(`/tx/${missing}/hex`))).toBe(true)
+    expect(chain.requests.some((url) => url.includes(`/tx/${embedded}`))).toBe(false)
 
     const signatures = signLikeLedger(ledger, view.ledger.psbts[0]?.psbtBase64 ?? '')
 
@@ -298,6 +315,7 @@ describe('a Ledger wallet on a site', () => {
     const signed = Transaction.fromPSBT(hex.decode((await answer) as string))
 
     expect(signed.getInput(0).finalScriptWitness?.[0]?.at(-1)).toBe(SigHash.SINGLE_ANYONECANPAY)
+    expect(signed.getInput(1).witnessUtxo?.amount).toBe(1_000n)
   })
 
   it('sends what a site asks for once the device signed it', async () => {

@@ -38,6 +38,41 @@ The ord container takes its settings from `ORD_*` env vars, so ad-hoc commands w
 docker compose -f infra/regtest/compose.yaml exec ord ord wallet balance
 ```
 
+## Marketplace package tests
+
+The shared regtest’s inscription index supports Saffron’s marketplace listings, purchases and funding discovery.
+To exercise rune balance checks, enable the rune index when ord first creates its index.
+Ord.net also uses the address index to check eligible payment outputs.
+
+From the repository root, run these commands in a separate shell with a **new Compose project name** and three available loopback ports.
+Compose creates its own chain and index volumes.
+Keep these exports in this shell for every stack command.
+
+```sh
+export COMPOSE_PROJECT_NAME=saffron-market-regtest
+export REGTEST_RPC_PORT=28443 REGTEST_ESPLORA_PORT=13002 REGTEST_ORD_PORT=18080
+export ORD_INDEX_RUNES=true ORD_INDEX_ADDRESSES=true
+pnpm regtest:up
+curl -fsS -H 'Accept: application/json' "http://127.0.0.1:$REGTEST_ORD_PORT/status" |
+  jq -e '.chain == "regtest" and .inscription_index == true and .rune_index == true and .address_index == true'
+```
+
+With those exports set, run the read-only funding check from the repository root.
+It opens a disposable browser profile, connects the test dApp and verifies the response against that project's ord status.
+
+```sh
+pnpm --filter @saffron/extension build:e2e
+pnpm --filter @saffron/extension exec playwright test e2e/provider.spec.ts -g 'market funding checks'
+```
+
+Use the regtest wallet build and point its Esplora and ord servers to `http://127.0.0.1:13002` and `http://127.0.0.1:18080`.
+Point the marketplace fixture at the same two servers and Bitcoin Core at `http://127.0.0.1:28443`.
+The scripts above honor the project name when funding, inscribing, mining, or checking the tip.
+Run `pnpm regtest:down` in the same shell to stop that project and retain its volumes.
+The standard stack is still accessible from a fresh shell with these overrides unset.
+Leave `ORD_INDEX_RUNES` and `ORD_INDEX_ADDRESSES` unset to disable those flags.
+Ord treats any nonempty value as enabled.
+
 ## Notes
 
 - **ord runs under amd64 emulation.** Upstream ships no aarch64-linux build of ord, so the image pins `platform: linux/amd64` (Docker Desktop emulates it on Apple Silicon).

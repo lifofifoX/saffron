@@ -495,6 +495,28 @@ describe('signing PSBTs', () => {
     })
   })
 
+  it('warns before signing an inscription burn and refuses the same request with broadcast', async () => {
+    const { coin } = await inscribedCoin('fee')
+    const transaction = new Transaction({ allowUnknownOutputs: true })
+    transaction.addInput(inputOf(coin))
+    transaction.addOutput({
+      script: parseAddress(externalAddress, network).scriptPubKey,
+      amount: 0n,
+    })
+    const psbt = base64.encode(transaction.toPSBT())
+
+    const signed = await approved('signPsbt', { psbt })
+    expect(signed.view).toMatchObject({
+      kind: 'sign-psbt',
+      psbts: [{ ownNotices: expect.arrayContaining([expect.stringContaining('lost to the fee')]) }],
+    })
+    const broadcast = await approved('signPsbt', { psbt, broadcast: true })
+    expect(broadcast.view).toMatchObject({
+      kind: 'refused',
+      problem: expect.stringContaining('lost to the fee'),
+    })
+  })
+
   it('refuses in the window to broadcast a listing', async () => {
     const { coin } = await inscribedCoin('listed')
     const transaction = new Transaction({ allowUnknownOutputs: true })

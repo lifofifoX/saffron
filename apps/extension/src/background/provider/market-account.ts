@@ -1,0 +1,175 @@
+import {
+  carriesInscriptions,
+  gapLimit,
+  lastIssuableIndex,
+  minimumFeeRate,
+  networks,
+  outpointOf,
+  receiveWindowFullMessage,
+} from '@saffron/core'
+import { ProviderError, providerErrorCodes } from '@saffron/provider'
+import { browsingSyncMilliseconds } from '../../shared/sync-age'
+import { chainClients } from '../services/chain-clients'
+import { requireUnlockedCoins } from '../services/coin-control'
+import { primaryOrdinalsAddress } from '../services/ordinals-addresses'
+import { pendingOutpoints } from '../services/pending-spends'
+import { requireSameSession } from '../services/session'
+import {
+  shownPaymentIndex,
+  updateAddresses,
+  withReservedReceiveIndexes,
+} from '../services/shown-address'
+import { rethrowAsChainRead, siteSync } from '../services/site-sync'
+import { siteWindow } from '../services/site-window'
+import { spendableCoins } from '../services/spend-paths'
+import { staleError } from '../services/stale-review'
+import { type WalletAddresses, walletAddresses } from '../services/wallet-addresses'
+import type { AccountState, SignedListing, WalletRecord } from '../state/wallet-state'
+import { providerUtxoOf, publicKeyOf } from './account-handlers'
+import {
+  authorizedSiteAccount,
+  type ConnectedWallet,
+  checkedPrimary,
+  readSiteAccount,
+  requireShownAccount,
+} from './connections'
+
+export const marketSeedMessage = 'Market packages require a recovery-phrase wallet.'
+export const staleQuoteMessage = 'A quoted payment address is no longer fresh.'
+
+export function requireMarketSeed(record: WalletRecord) {
+  if (record.kind !== 'mnemonic') {
+    throw new ProviderError({ code: providerErrorCodes.unsupported, message: marketSeedMessage })
+  }
+}
+
+export async function marketAccount(wallet: ConnectedWallet, origin: string) {
+  requireMarketSeed(wallet.record)
+
+  const ordinals = await checkedPrimary(wallet, origin)
+  const addresses = await walletAddresses(wallet.record, networks[wallet.network])
+  const payment = addresses.payment('receive', 0)
+
+  await readSiteAccount(wallet, origin, ordinals.address)
+
+  const external = {
+    version: 1 as const,
+    ordinals: { address: ordinals.address, publicKey: publicKeyOf(ordinals) },
+    payment: { address: payment.address, publicKey: publicKeyOf(payment) },
+  }
+
+  return { external, ordinals, payment, addresses }
+}
+
+export async function marketFundingPage(
+  wallet: ConnectedWallet,
+  origin: string,
+  { cursor, size }: { cursor: number; size: number },
+) {
+  const account = await marketAccount(wallet, origin)
+  const sync = await siteSync(wallet.record, wallet.network, browsingSyncMilliseconds)
+  const candidates = (await spendableCoins(sync, minimumFeeRate, null))
+    .filter(
+      (coin) =>
+        (coin.role === 'receive' || coin.role === 'change') &&
+        coin.spend.kind === 'key' &&
+        coin.spend.scriptType === 'p2wpkh' &&
+        !carriesInscriptions(coin),
+    )
+    .sort((a, b) => a.txid.localeCompare(b.txid) || a.vout - b.vout)
+  const page = candidates.slice(cursor, cursor + size)
+  const { ord } = await chainClients(wallet.network)
+  const eligible = new Set(
+    await ord
+      .marketFundingOutpoints(page.map(outpointOf), wallet.network)
+      .catch(rethrowAsChainRead),
+  )
+  const pending = await pendingOutpoints(sync)
+  const current = await readSiteAccount(wallet, origin, account.ordinals.address)
+  const unavailable = new Set([...current.lockedOutpoints, ...pending])
+
+  return {
+    utxos: page
+      .filter((coin) => eligible.has(outpointOf(coin)) && !unavailable.has(outpointOf(coin)))
+      .map(providerUtxoOf),
+    nextCursor: cursor + size < candidates.length ? cursor + size : null,
+  }
+}
+
+// A quote alone reserves nothing. Approving fixes the actual destinations in the same serialized
+// write that checks they are still fresh.
+function firstAvailable(state: AccountState): number {
+  return Math.max(shownPaymentIndex(state), state.issuedReceiveIndex + 1)
+}
+
+export function requireFreshMarketDestinations(
+  destinations: readonly string[],
+  fresh: readonly string[],
+) {
+  if (destinations.some((address, index) => fresh[index] !== address)) {
+    throw staleError(staleQuoteMessage, siteWindow)
+  }
+}
+
+// The next addresses a package may pay, which may lie past the window a seed restore reaches:
+// this wallet's syncs scan a full gap past the last address it handed out.
+export function marketReceiveWindow(state: AccountState, addresses: WalletAddresses) {
+  const first = firstAvailable(state)
+
+  return Array.from(
+    { length: Math.max(0, Math.min(gapLimit, lastIssuableIndex - first + 1)) },
+    (_, position) => addresses.payment('receive', first + position).address,
+  )
+}
+
+export async function previewDestinations(
+  wallet: ConnectedWallet,
+  origin: string,
+  purpose: 'payout' | 'change',
+  count: number,
+) {
+  const account = await marketAccount(wallet, origin)
+
+  await siteSync(wallet.record, wallet.network, browsingSyncMilliseconds)
+
+  const state = await readSiteAccount(wallet, origin, account.ordinals.address)
+  const candidates = marketReceiveWindow(state, account.addresses)
+
+  if (count <= candidates.length) return candidates.slice(0, count)
+  if (purpose === 'change') return []
+
+  throw new Error(receiveWindowFullMessage)
+}
+
+export async function commitDestinations(
+  wallet: ConnectedWallet,
+  origin: string,
+  shown: string,
+  destinations: readonly string[],
+  listings: SignedListing[],
+  outpoints: string[],
+  unspent: ReadonlySet<string>,
+) {
+  const { ordinals, addresses } = await marketAccount(wallet, origin)
+
+  requireShownAccount(shown, ordinals.address)
+
+  await updateAddresses(wallet.record.id, wallet.network, (current, state) => {
+    authorizedSiteAccount(wallet, state, origin)
+    requireShownAccount(shown, primaryOrdinalsAddress(addresses, current).address)
+    requireUnlockedCoins(current, outpoints)
+    requireFreshMarketDestinations(destinations, marketReceiveWindow(current, addresses))
+
+    if (!destinations.length && !listings.length) return current
+    const first = firstAvailable(current)
+
+    return {
+      ...withReservedReceiveIndexes(
+        current,
+        destinations.map((_, index) => first + index),
+      ),
+      listings: [...current.listings, ...listings].filter(({ outpoint }) => unspent.has(outpoint)),
+    }
+  })
+  requireSameSession(wallet.lockedSince)
+}

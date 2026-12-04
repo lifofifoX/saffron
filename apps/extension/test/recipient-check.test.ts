@@ -15,11 +15,12 @@ import {
 import { lock } from '../src/background/services/session'
 import { syncActiveWallet } from '../src/background/services/sync'
 import {
-  ownAddressesOf,
+  ownAddressesAtIndexes,
   type WalletAddress,
   walletAddresses,
 } from '../src/background/services/wallet-addresses'
 import { requireActiveWallet } from '../src/background/services/wallets'
+import { emptyAccountState } from '../src/background/state/wallet-state'
 import { externalAddress, type FakeChain } from './fake-chain'
 import { ordinalsAddress, paymentAddress, send, startWallet } from './service-setup'
 
@@ -40,7 +41,7 @@ afterEach(async () => {
 async function sources(pastRecipientList: string[] = []) {
   return {
     addresses: await walletAddresses(await requireActiveWallet(), networks.regtest),
-    used: { receive: [0], change: [], ordinals: [] },
+    account: { ...emptyAccountState(), usedReceiveIndexes: [0] },
     listedOrdinals: [0],
     pastRecipients: pastRecipientList,
   }
@@ -72,15 +73,15 @@ describe('own addresses', () => {
       role: 'single',
       spend: { kind: 'key', scriptType: 'p2wpkh', publicKey: '02', path: null },
     }
-    const own = ownAddressesOf({
-      addresses: {
+    const own = ownAddressesAtIndexes(
+      {
         layout: 'single-address',
         ordinalsChain: false,
         ordinals: firstOrdinalsOnly(single),
         payment: () => single,
       },
-      used: { receive: [0], change: [0], ordinals: [] },
-    })
+      { receive: [0], change: [0], ordinals: [] },
+    )
 
     expect(own(single.address)).toEqual({ role: 'ordinals', index: 0, used: true })
     expect(own(externalAddress)).toBeNull()
@@ -141,7 +142,8 @@ describe('recipient checks', () => {
   })
 
   it('knows a later protected address as the wallet’s own, up to a full gap past the last used', async () => {
-    const own = { ...(await sources()), used: { receive: [], change: [], ordinals: [1] } }
+    const own = await sources()
+    own.account.usedOrdinalsIndexes = [1]
 
     expect(checkRecipient(await ordinalsAddress(1 + gapLimit), own)).toEqual({
       kind: 'own',

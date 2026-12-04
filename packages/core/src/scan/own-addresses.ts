@@ -6,6 +6,9 @@ export type UsedIndexes = {
   receive: readonly number[]
   change: readonly number[]
   ordinals: readonly number[] // on a chain of ordinals addresses; none where the lane is one address
+  // The highest receive index the wallet issued or reserved for a payout, used or not. A payout
+  // may be reserved past the gap, so the receive lane's window is a full gap past this one too.
+  handedOutReceive?: number
 }
 
 export type LaneAddresses = {
@@ -23,14 +26,15 @@ export function firstOrdinalsOnly<Address>(address: Address): (index: number) =>
   }
 }
 
-// The addresses a wallet knows as its own: each lane up to a full gap past its last used index, the
-// same window a scan reads, and only the first ordinals address where the lane is one address.
+// The addresses a wallet knows as its own: each lane up to a full gap past its last index used or
+// handed out, the same window a scan reads, and only the first ordinals address where the lane is
+// one address.
 export function ownAddressLookup(
   addresses: LaneAddresses,
   used: UsedIndexes,
 ): (address: string) => OwnAddress | null {
   const known = new Map<string, OwnAddress>()
-  const lastOrdinalsIndex = addresses.ordinalsChain ? lastScannedIndex(used.ordinals, gapLimit) : 0
+  const lastOrdinalsIndex = addresses.ordinalsChain ? lastScannedIndex(used.ordinals) : 0
 
   for (let index = 0; index <= lastOrdinalsIndex; index += 1) {
     known.set(addresses.ordinals(index), { role: 'ordinals', index, used: true })
@@ -38,7 +42,11 @@ export function ownAddressLookup(
 
   for (const chain of ['receive', 'change'] as const) {
     const usedOnChain = new Set(used[chain])
-    const lastIndex = lastScannedIndex(used[chain], gapLimit)
+    const lastIndex = lastScannedIndex(
+      used[chain],
+      gapLimit,
+      chain === 'receive' ? used.handedOutReceive : undefined,
+    )
 
     for (let index = 0; index <= lastIndex; index += 1) {
       known.set(addresses.payment(chain, index), {

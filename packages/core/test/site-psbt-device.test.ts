@@ -1,5 +1,5 @@
 import { base64, hex } from '@scure/base'
-import { SigHash, Transaction } from '@scure/btc-signer'
+import { Script, SigHash, Transaction } from '@scure/btc-signer'
 import { describe, expect, it } from 'vitest'
 import {
   type InputSignature,
@@ -49,14 +49,18 @@ function spendPsbt(): Uint8Array {
   pay(transaction, external.taproot, 10_000n)
   pay(transaction, external.segwit, 69_000n)
   transaction.updateOutput(1, { bip32Derivation: lure } as never)
+  transaction.addOutput({
+    script: Script.encode(['RETURN', new Uint8Array([1, 2, 3])]),
+    amount: 0n,
+  })
 
   return transaction.toPSBT()
 }
 
-function listingPsbt(): Uint8Array {
+function listingPsbt(sighashType: number = SigHash.SINGLE_ANYONECANPAY): Uint8Array {
   const transaction = new Transaction({ allowUnknownOutputs: true })
 
-  transaction.addInput(input(inscribed, { sighashType: SigHash.SINGLE_ANYONECANPAY }))
+  transaction.addInput(input(inscribed, { sighashType }))
   pay(transaction, keys.receive.address, 50_000n)
 
   return transaction.toPSBT()
@@ -119,6 +123,7 @@ describe('a site PSBT for a hardware signer', () => {
     ])
     expect(device.getInput(2).bip32Derivation).toBeUndefined()
     expect(device.getOutput(1).bip32Derivation).toBeUndefined()
+    expect(device.unsignedTx).toEqual(Transaction.fromPSBT(site.psbt).unsignedTx)
   })
 
   it('refuses a PSBT with an input that carries no coin', () => {
@@ -147,15 +152,18 @@ describe('signing with a device’s signatures', () => {
     expect(Transaction.fromPSBT(signed.psbt).getInput(1).finalScriptWitness).toHaveLength(2)
   })
 
-  it('takes a listing’s SINGLE|ANYONECANPAY signature, with its sighash byte', () => {
-    const site = readSitePsbt({ psbt: listingPsbt(), toSign: null, coins: [inscribed] })
-    const signatures = signLikeDevice(sitePsbtForDevice(site, new Map(), fingerprint, network))
-    const signed = signSitePsbtWithSignatures(site, new Map(), signatures, true, network)
-    const [witness] = Transaction.fromPSBT(signed.psbt).getInput(0).finalScriptWitness ?? []
+  it.each([SigHash.SINGLE_ANYONECANPAY, SigHash.NONE])(
+    'verifies a device signature with sighash %i',
+    (sighash) => {
+      const site = readSitePsbt({ psbt: listingPsbt(sighash), toSign: null, coins: [inscribed] })
+      const signatures = signLikeDevice(sitePsbtForDevice(site, new Map(), fingerprint, network))
+      const signed = signSitePsbtWithSignatures(site, new Map(), signatures, true, network)
+      const [witness] = Transaction.fromPSBT(signed.psbt).getInput(0).finalScriptWitness ?? []
 
-    expect(witness).toHaveLength(65)
-    expect(witness?.at(-1)).toBe(SigHash.SINGLE_ANYONECANPAY)
-  })
+      expect(witness).toHaveLength(65)
+      expect(witness?.at(-1)).toBe(sighash)
+    },
+  )
 
   it('refuses a missing signature, an extra one, or one that doesn’t verify', () => {
     const site = readSitePsbt({ psbt: spendPsbt(), toSign: null, coins: [inscribed, payment] })

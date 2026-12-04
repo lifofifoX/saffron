@@ -4,6 +4,8 @@ export type AddressChainScan = {
   usedIndexes: readonly number[]
   // where to start, for a caller that has checked every index before it; the first one otherwise
   firstIndex?: number
+  // the highest index handed out that no scan has found used: the scan goes a full gap past it too
+  handedOutIndex?: number
   addressesAt: (indexes: number[]) => string[] | Promise<string[]>
   // the addresses among these that any transaction pays or spends
   usedAmong: (addresses: string[]) => Promise<ReadonlySet<string>>
@@ -25,9 +27,12 @@ export const receiveWindowFullMessage =
 // The highest address index a scan reaches on one lane before it stops with an error.
 export const maximumAddressIndex = 20_000
 
+// The highest index a wallet hands out: a scan still reads a full gap past it.
+export const lastIssuableIndex = maximumAddressIndex - gapLimit
+
 // Leave a full gap after the last issued address so a restore can finish scanning.
 export function lastRecoverableIndex(confirmedIndex: number): number {
-  return Math.min(lastScannedIndex([confirmedIndex], gapLimit), maximumAddressIndex - gapLimit)
+  return Math.min(lastScannedIndex([confirmedIndex]), lastIssuableIndex)
 }
 
 export class AddressScanLimitError extends Error {
@@ -44,7 +49,9 @@ export class AddressScanLimitError extends Error {
 export async function scanAddressChain(scan: AddressChainScan): Promise<number[]> {
   const known = new Set(scan.usedIndexes)
   const found: number[] = []
-  let endIndex = lastScannedIndex(scan.usedIndexes, scan.gapLimit)
+  const lastIndex = () =>
+    lastScannedIndex([...scan.usedIndexes, ...found], scan.gapLimit, scan.handedOutIndex)
+  let endIndex = lastIndex()
   let nextIndex = scan.firstIndex ?? 0
 
   while (nextIndex <= endIndex) {
@@ -59,21 +66,25 @@ export async function scanAddressChain(scan: AddressChainScan): Promise<number[]
     }
 
     nextIndex = endIndex + 1
-    endIndex = lastScannedIndex([...scan.usedIndexes, ...found], scan.gapLimit)
+    endIndex = lastIndex()
   }
 
   return found
 }
 
-// A scan covers every index up to a full gap past the last used one.
-export function lastScannedIndex(usedIndexes: readonly number[], gapLimit: number): number {
-  return highestIndex(usedIndexes) + gapLimit
+// A scan reaches a full gap past the highest index used or handed out on this lane.
+export function lastScannedIndex(
+  indexes: readonly number[],
+  gap = gapLimit,
+  handedOutIndex = -1,
+): number {
+  return Math.max(highestIndex(indexes), handedOutIndex) + gap
 }
 
 // Whether a scan reaches an index: no address is handed out past a full gap of unused ones,
 // where a restore would not find it.
 export function isScannedIndex(usedIndexes: readonly number[], index: number): boolean {
-  return index <= lastScannedIndex(usedIndexes, gapLimit)
+  return index <= lastScannedIndex(usedIndexes)
 }
 
 export function highestIndex(indexes: readonly number[]): number {

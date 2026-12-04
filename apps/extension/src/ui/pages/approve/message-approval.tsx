@@ -49,13 +49,21 @@ export function MessageApproval({
       status={ledgerStep.step}
       actions={{ ...actions, approve }}
     >
-      <Section label="Signed by">
-        <p>
-          <AddressText address={view.address} testId="approval-address" />
-        </p>
-      </Section>
+      {!messages.some((message) => message.signer) && (
+        <Section label="Signed by">
+          <p>
+            <AddressText address={view.address} testId="approval-address" />
+          </p>
+        </Section>
+      )}
       {view.messages.map((message, position) => (
         <Section key={position} label={several ? `Message ${position + 1}` : 'Message'}>
+          {message.signer && (
+            <p class="text-xs">
+              {message.signer.purpose === 'ordinals' ? 'Protected address' : 'Payment identity'}{' '}
+              <AddressText address={message.signer.address} />
+            </p>
+          )}
           {/* Whole, in the request's own scrolling area: a box that scrolled on its own would
               keep text off screen where Approve doesn't look. */}
           <p

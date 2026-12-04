@@ -12,7 +12,7 @@ export type ChainCoin = { txid: string; vout: number; value: bigint; blockHeight
 
 export type CoinAddress = { address: string; role: AddressRole; spend: Spend }
 
-export type CoinAssets = { indexed: boolean; inscriptions: string[] }
+export type CoinAssets = { indexed: boolean; inscriptions: string[]; hasRunes?: boolean }
 
 export type CoinTimes = { confirmations: number; lockStartTime: number | null }
 

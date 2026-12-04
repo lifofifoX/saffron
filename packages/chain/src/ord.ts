@@ -19,10 +19,11 @@ export type OrdStatus = {
 
 export const ordWithoutInscriptionsMessage = "The ord server isn't indexing inscriptions."
 
+const unconfirmedMarketInputMessage = 'ord could not confirm all assets on an unspent market input.'
+
 // Inscriptions are null when ord runs without their index.
-export type OrdOutput = {
+export type OrdOutput = Pick<CoinAssets, 'indexed' | 'hasRunes'> & {
   outpoint: string
-  indexed: boolean
   inscriptions: string[] | null
 }
 
@@ -40,7 +41,8 @@ export const maximumParentsKept = 8
 
 export type OrdClient = {
   status(): Promise<OrdStatus>
-  outputs(outpoints: string[]): Promise<OrdOutput[]>
+  outputs(outpoints: string[], marketNetwork?: string): Promise<OrdOutput[]>
+  marketFundingOutpoints(outpoints: string[], network: string): Promise<string[]>
   inscriptions(ids: string[]): Promise<OrdInscription[]>
   contentUrl(id: string): string
   previewUrl(id: string): string
@@ -49,11 +51,15 @@ export type OrdClient = {
 type RawOrdStatus = {
   chain?: unknown
   height?: unknown
+  unrecoverably_reorged?: unknown
+  rune_index?: unknown
   inscription_index?: unknown
   sat_index?: unknown
 }
 
 type RawOrdOutput = {
+  spent?: unknown
+  runes?: unknown
   outpoint?: unknown
   indexed?: unknown
   inscriptions?: unknown
@@ -110,21 +116,77 @@ export function createOrdClient(
     return batches.flat()
   }
 
+  function readOutputs<Item>(
+    outpoints: string[],
+    read: (output: OrdOutput, raw: RawOrdOutput) => Item,
+  ) {
+    return postBatches('outputs', outpoints, (batch, asked) =>
+      batch.map((value, position) => {
+        const raw = value as RawOrdOutput
+        const output = toOutput(raw, baseUrl)
+
+        if (output.outpoint !== asked[position]) throw invalidOutputs(baseUrl)
+
+        return read(output, raw)
+      }),
+    )
+  }
+
+  async function marketOutputs(outpoints: string[], network: string) {
+    const status = await getJson<RawOrdStatus>('status')
+
+    if (isObject(status) && status.unrecoverably_reorged === true) {
+      throw new ChainError('The ord server reported an unrecoverable chain reorganization.')
+    }
+    if (!isObject(status) || status.chain !== network || status.inscription_index !== true) {
+      throw new ChainError(
+        'Market packages require ord on this network with inscription indexing enabled.',
+      )
+    }
+
+    return readOutputs(outpoints, (output, raw) => {
+      if (!output.indexed || raw.spent === true) return null
+      if (raw.spent !== false || output.inscriptions === null) {
+        throw new ChainError(unconfirmedMarketInputMessage)
+      }
+      if (status.rune_index === true || raw.runes != null) {
+        if (
+          !isObject(raw.runes) ||
+          Array.isArray(raw.runes) ||
+          !Object.values(raw.runes).every(validRuneBalance)
+        ) {
+          throw new ChainError(unconfirmedMarketInputMessage)
+        }
+        const hasRunes = Object.keys(raw.runes).length > 0
+        if (hasRunes || status.rune_index === true) output.hasRunes = hasRunes
+      }
+
+      return output
+    })
+  }
+
   return {
     async status() {
       return parseStatus(await getJson<RawOrdStatus>('status'), baseUrl)
     },
 
-    outputs(outpoints) {
-      return postBatches('outputs', outpoints, (batch, asked) => {
-        const outputs = batch.map((output) => toOutput(output as RawOrdOutput, baseUrl))
+    async outputs(outpoints, marketNetwork) {
+      if (marketNetwork === undefined) return readOutputs(outpoints, (output) => output)
 
-        if (outputs.some((output, position) => output.outpoint !== asked[position])) {
-          throw invalidOutputs(baseUrl)
-        }
+      const outputs = await marketOutputs(outpoints, marketNetwork)
 
-        return outputs
+      return outputs.map((output) => {
+        if (!output) throw new ChainError(unconfirmedMarketInputMessage)
+        return output
       })
+    },
+
+    async marketFundingOutpoints(outpoints, network) {
+      const outputs = await marketOutputs(outpoints, network)
+
+      return outputs.flatMap((output) =>
+        output && !output.hasRunes && output.inscriptions?.length === 0 ? [output.outpoint] : [],
+      )
     },
 
     inscriptions(ids) {
@@ -211,8 +273,19 @@ function toInscription(raw: RawOrdInscription, id: string, baseUrl: string): Ord
   return { id, number, contentType, parents: parents.slice(0, maximumParentsKept) }
 }
 
-function isObject(value: unknown): boolean {
+function isObject(value: unknown): value is object {
   return typeof value === 'object' && value !== null
+}
+
+// Only presence is shown. A rune amount is a u128 and can exceed JavaScript's safe integer range.
+function validRuneBalance(pile: unknown): boolean {
+  return (
+    isObject(pile) &&
+    'amount' in pile &&
+    typeof pile.amount === 'number' &&
+    Number.isInteger(pile.amount) &&
+    pile.amount >= 0
+  )
 }
 
 function invalidInscription(baseUrl: string): Error {
@@ -227,10 +300,13 @@ const unconfirmedAssets: CoinAssets = { indexed: false, inscriptions: [] }
 export async function readCoinAssets(
   ord: OrdClient,
   coins: readonly { txid: string; vout: number; blockHeight: number | null }[],
+  marketNetwork?: string,
 ): Promise<CoinAssets[]> {
   const confirmed = coins.filter((coin) => coin.blockHeight !== null)
   const answers =
-    confirmed.length === 0 ? [] : (await ord.outputs(confirmed.map(outpointOf))).map(coinAssetsOf)
+    confirmed.length === 0
+      ? []
+      : (await ord.outputs(confirmed.map(outpointOf), marketNetwork)).map(coinAssetsOf)
   let next = 0
 
   return coins.map((coin) => {
@@ -246,5 +322,7 @@ export async function readCoinAssets(
 export function coinAssetsOf(output: OrdOutput): CoinAssets {
   if (output.inscriptions === null) throw new Error(ordWithoutInscriptionsMessage)
 
-  return { indexed: output.indexed, inscriptions: output.inscriptions }
+  const assets: CoinAssets = { indexed: output.indexed, inscriptions: output.inscriptions }
+  if (output.hasRunes !== undefined) assets.hasRunes = output.hasRunes
+  return assets
 }

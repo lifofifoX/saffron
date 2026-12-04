@@ -1,22 +1,15 @@
 import { SigHash } from '@scure/btc-signer'
+import { SigHashNames, SignatureHash } from '@scure/btc-signer/transaction.js'
 
 // What Saffron's signature on a site's input commits to. whole: every input and output
 // (SIGHASH_DEFAULT on Taproot, or ALL). listing: its own input and the output at its index
 // (SINGLE|ANYONECANPAY), so anyone can take the coin by paying that output, as marketplaces list.
-export type SignatureCommitment = 'whole' | 'listing'
+export type SignatureCommitment = 'whole' | 'listing' | 'partial'
 
 export const sighashMessages = {
-  none: "Saffron doesn't sign with SIGHASH_NONE: anyone could change where the coins go.",
-  single: 'Saffron signs SIGHASH_SINGLE only with ANYONECANPAY, as a listing does.',
-  allAnyoneCanPay:
-    "Saffron doesn't sign with ALL|ANYONECANPAY: anyone could add inputs that change the fee.",
   defaultOutsideTaproot: 'SIGHASH_DEFAULT is for Taproot inputs only.',
   unknown: "Saffron doesn't know this sighash type.",
-  mixed:
-    'This PSBT asks for a listing signature and a signature over the whole transaction together. Sign them apart.',
 } as const
-
-const singleAnyoneCanPay = SigHash.SINGLE_ANYONECANPAY
 
 // A Taproot signature with the default sighash, which adds no byte.
 export const schnorrSignatureLength = 64
@@ -44,12 +37,57 @@ export function sighashCommitment(
   if (sighashType === SigHash.DEFAULT)
     return taproot ? 'whole' : sighashMessages.defaultOutsideTaproot
   if (sighashType === SigHash.ALL) return 'whole'
-  if (sighashType === singleAnyoneCanPay) return 'listing'
-  if (sighashType === SigHash.NONE || sighashType === SigHash.NONE_ANYONECANPAY) {
-    return sighashMessages.none
-  }
-  if (sighashType === SigHash.SINGLE) return sighashMessages.single
-  if (sighashType === SigHash.ALL_ANYONECANPAY) return sighashMessages.allAnyoneCanPay
+  if (sighashType === SigHash.SINGLE_ANYONECANPAY) return 'listing'
+  if (
+    sighashType === SigHash.NONE ||
+    sighashType === SigHash.NONE_ANYONECANPAY ||
+    sighashType === SigHash.SINGLE ||
+    sighashType === SigHash.ALL_ANYONECANPAY
+  )
+    return 'partial'
 
   return sighashMessages.unknown
+}
+
+// A partial PSBT can contain signatures with different scopes. Describe each scope on its own:
+// the site can keep one signature even if it discards the others.
+export function sighashOutputScope(sighash: number): 'all' | 'single' | 'none' {
+  if (sighash === SigHash.SINGLE || sighash === SigHash.SINGLE_ANYONECANPAY) return 'single'
+  if (sighash === SigHash.NONE || sighash === SigHash.NONE_ANYONECANPAY) return 'none'
+  return 'all'
+}
+
+export function signsAllInputs(sighash: number): boolean {
+  return (sighash & SignatureHash.ANYONECANPAY) === 0
+}
+
+export function partialSignatureNotices(
+  signing: { index: number; sighashType: number }[],
+): string[] {
+  const groups = new Map<number, number[]>()
+  for (const { index, sighashType } of signing) {
+    const indexes = groups.get(sighashType)
+    if (indexes) indexes.push(index)
+    else groups.set(sighashType, [index])
+  }
+  return [...groups].map(([sighash, indexes]) => {
+    const inputs = `${indexes.length === 1 ? 'Input' : 'Inputs'} ${indexes.join(', ')}`
+    const scope = sighashOutputScope(sighash)
+    const output =
+      scope === 'all'
+        ? 'all outputs'
+        : scope === 'single'
+          ? 'only the matching output'
+          : 'no outputs'
+    const name = String(SigHashNames[sighash]).replace('_ANYONECANPAY', '|ANYONECANPAY')
+    const input = signsAllInputs(sighash) ? 'all input outpoints' : 'only its own input'
+    const risk =
+      scope === 'none'
+        ? ' The recipient and amount can both change.'
+        : scope === 'single'
+          ? ' Other outputs can change.'
+          : ''
+    const mutableInputs = signsAllInputs(sighash) ? '' : ' Other inputs can be added or removed.'
+    return `${inputs} (${name}). Each signature commits to ${input} and ${output}.${risk}${mutableInputs}`
+  })
 }

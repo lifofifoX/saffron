@@ -273,7 +273,7 @@ export type ListedPaymentAddress = {
   index: number // where it sits on the payment lane, which Show on Ledger asks the device for
   address: string
   used: boolean // a sync has found a transaction that pays it
-  unavailable?: true // A legacy address outside the confirmed window can only be inspected.
+  unavailable?: true | 'payout' | 'legacy-reservation' // true for an address outside the confirmed window.
 }
 
 export type ReceiveAddresses = {
@@ -296,6 +296,7 @@ export type ShownPaymentAddress = {
   network: WalletNetwork
   paymentIndex: number | null
   lastRecoverableIndex?: number // Included when confirmed history changes the window.
+  reservedReceiveCount?: number // An earlier address can be reserved without moving the shown one.
   lastRecoverableOrdinalsIndex?: number
   primaryChanged?: true
 }

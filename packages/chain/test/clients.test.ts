@@ -414,6 +414,44 @@ describe('Esplora client', () => {
 })
 
 describe('ord client', () => {
+  it('reads rune presence only on verified indexed and unspent market roots', async () => {
+    const outpoint = `${txid}:0`
+    const status = { chain: 'regtest', inscription_index: true, rune_index: true }
+    const output = { outpoint, indexed: true, spent: false, inscriptions: [], runes: {} }
+    const ask = (state: object, row: object) =>
+      createOrdClient(
+        'http://ord',
+        fakeFetcher({
+          'http://ord/status': { body: state },
+          'http://ord/outputs': { body: [row] },
+        }),
+      ).outputs([outpoint], 'regtest')
+    await expect(ask(status, output)).resolves.toMatchObject([{ hasRunes: false }])
+    await expect(ask(status, { ...output, runes: { TEST: { amount: 1 } } })).resolves.toMatchObject(
+      [{ hasRunes: true }],
+    )
+    await expect(ask({ ...status, unrecoverably_reorged: true }, output)).rejects.toThrow(
+      'unrecoverable chain reorganization',
+    )
+    const inscriptionOnly = { ...status, rune_index: false }
+    await expect(ask(inscriptionOnly, { ...output, runes: null })).resolves.toEqual([
+      { outpoint, indexed: true, inscriptions: [] },
+    ])
+    for (const state of [
+      { ...status, inscription_index: false },
+      { ...status, chain: 'mainnet' },
+    ])
+      await expect(ask(state, output)).rejects.toThrow('inscription indexing')
+    for (const row of [
+      { ...output, runes: null },
+      { ...output, runes: [] },
+      { ...output, runes: { TEST: null } },
+      { ...output, spent: true },
+      { ...output, indexed: false },
+    ])
+      await expect(ask(status, row)).rejects.toThrow()
+  })
+
   it('parses the status fields Saffron relies on', async () => {
     const fetcher = fakeFetcher({
       'http://ord/status': {

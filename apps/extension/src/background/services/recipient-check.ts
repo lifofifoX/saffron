@@ -1,5 +1,5 @@
 import type { EsploraTransaction } from '@saffron/chain'
-import { isLookalike, type UsedIndexes } from '@saffron/core'
+import { isLookalike } from '@saffron/core'
 import { waitsAgain } from '@saffron/ui'
 import { ambiguousContactMessage, matchedContact } from '../../shared/address-book'
 import type {
@@ -8,12 +8,13 @@ import type {
   SendPreview,
   SpendPathSummary,
 } from '../../shared/wallet-types'
-import { usedWalletAddresses } from './address-discovery'
-import { ownAddressesOf, type WalletAddresses } from './wallet-addresses'
+import type { AccountState } from '../state/wallet-state'
+import { ownAddressesForAccount, storedUsedIndexes, usedWalletAddresses } from './address-discovery'
+import type { WalletAddresses } from './wallet-addresses'
 
 export type RecipientSources = {
   addresses: WalletAddresses
-  used: UsedIndexes
+  account: AccountState
   listedOrdinals: readonly number[] // the ordinals addresses the wallet lists, by index
   matchContact?: (recipient: string) => ReturnType<typeof contactRecipient>
   pastRecipients: readonly string[]
@@ -101,11 +102,11 @@ export function needsRecipientCheck(
 // lists, which Receive and a connected site show before anything pays it.
 export function matchedOwnAddresses({
   addresses,
-  used,
+  account,
   listedOrdinals,
-}: Pick<RecipientSources, 'addresses' | 'used' | 'listedOrdinals'>): string[] {
+}: Pick<RecipientSources, 'addresses' | 'account' | 'listedOrdinals'>): string[] {
   const matched = [
-    ...usedWalletAddresses(addresses, used),
+    ...usedWalletAddresses(addresses, storedUsedIndexes(account)),
     ...listedOrdinals.map((index) => addresses.ordinals(index)),
   ]
 
@@ -114,15 +115,12 @@ export function matchedOwnAddresses({
 
 function ownLane(
   recipient: string,
-  { addresses, used }: RecipientSources,
+  { addresses, account }: RecipientSources,
 ): Extract<RecipientCheck, { kind: 'own' }>['lane'] | null {
-  if (addresses.layout === 'single-address') {
-    return recipient === addresses.ordinals(0).address ? 'single' : null
-  }
-
-  const own = ownAddressesOf({ addresses, used })(recipient)
+  const own = ownAddressesForAccount(addresses, account)(recipient)
 
   if (!own) return null
+  if (addresses.layout === 'single-address') return 'single'
 
   return own.role === 'ordinals' ? 'ordinals' : 'payment'
 }

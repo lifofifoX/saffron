@@ -464,23 +464,31 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
 - **Payment lane, receive side.**
   - Receive shows the issued address or the one after the highest used or reserved index, whichever is later.
     Before broadcasting a transaction or returning signatures, Saffron reserves any local Bitcoin receive addresses the transaction or signatures pay. A marketplace listing reserves its payout even if the buyer broadcasts later. An unanswered broadcast leaves its reservations in place.
+    Send, Broadcast and site signing reviews recognize wallet addresses from the current account reservations, including addresses added since the last chain sync.
+    A marketplace package's payouts and change may be reserved past the window a seed restore scans (`marketReceiveWindow` in `background/provider/market-account.ts`), so a wallet lists more than 20 inscriptions at once.
+    Receive then offers only its earlier unreserved addresses until confirmed payments extend the window.
+    A seed restore can find a payout past the gap once confirmed payments extend the window to it.
+    A restore that scans further is planned.
     It reads the used indexes earlier syncs found, kept in the encrypted wallet state, and asks the chain nothing, so the address shows at once.
     Only a wallet that has never finished a sync shows that it is syncing instead, since its first addresses may already be used.
     A payment since the last sync can leave the shown address used; the sync Receive starts when it opens finds that, and Receive moves on to the next address.
     After a failed sync it shows the error instead of an address.
   - Receive asks for its address again after each successful sync, which may have found the shown one used.
   - Receive and the header menu read the current addresses each time they open.
-    A change in the payment index or either lane's confirmed window tells open pages to refresh through `sessionKeys.shownPaymentAddress`.
+    A new payout reservation or a change in the payment index or either lane’s confirmed window tells open pages to refresh through `sessionKeys.shownPaymentAddress`.
   - **New address**, beside **Copy address** in Receive's footer on the **Bitcoin** tab, issues the next one, so different payers can get different addresses.
     A full sync uses the confirmed history it already read to find how far a seed restore can scan.
     A pending payment keeps its address used even if it drops, but only confirmed history within the 20-address gap extends the window.
-    When the next Bitcoin address is outside the window, earlier addresses and the protected lane are still available.
+    When the next Bitcoin address is outside the window, earlier unreserved addresses inside the window and the protected lane are still available.
   - Its place among them, under the address on the **Bitcoin** tab, says which one shows (**Address 5 of 5**), with the mark **Used** on one a sync has found paid, and opens **Bitcoin addresses** (`PaymentAddressesScreen` in `ui/pages/popup/payment-addresses-screen.tsx`).
     Like **Protected addresses** it is Receive's own page, so its Back returns to Receive, and a failed sync closes it.
-    It lists previously issued and paid addresses in index order.
+    It lists previously issued and paid addresses in index order, including reservations within the recovery window.
+    A row marked **Reserved for payout** can be inspected and has no copy button or QR code, even after the wallet drops the original listing from its history.
+    Older accounts recorded only the highest reserved index, so Receive marks the other rows through that index **Previously reserved range** and also withholds copy and QR.
     Addresses outside the confirmed window stay visible for their history with QR and copy disabled.
     Receive labels them **History only** and directs payers to addresses with a copy button in **Bitcoin addresses**.
     When a new address is blocked, the highest-numbered row with a copy button identifies a payment address whose confirmation can extend the window.
+    If every address is unavailable, Receive asks the user to sync after a payment confirms.
     Only the address available for the next payment can be **Fresh**.
     A single-address wallet has one address, so it has no opener and no page.
     The page says once that a used address still receives and a fresh one keeps payments apart (`usedAddressesNote`).
@@ -517,6 +525,7 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
 - **Scanning.**
   - Each sync checks every address of each chain not yet known to be used, from the first one until 20 addresses in a row past the last used one have no transactions, mempool included.
     The chains are the payment lane's receive and change chains and, for a seed or a Ledger, the ordinals lane's (`discoverUsedIndexes`).
+    The receive chain is also checked 20 addresses past the last one the wallet issued or reserved (`handedOutReceive`, kept in its state), where a marketplace payout may wait past the gap, and the wallet knows those addresses as its own (`ownAddressLookup`).
     The first ordinals address is read whether or not it is used.
     A payer who pays an older issued address after a newer one was used is still found.
     Used indexes only ever grow.
@@ -1048,6 +1057,7 @@ The field and its **Max** button are `AmountInput` in `packages/ui`, which the p
 ### Sat-flow simulator
 
 The simulator traces SATS first-in-first-out from inputs to outputs, and finds whether the SATS of each coin carrying inscriptions all land in one output, split across several, or partly pay the fee.
+It walks the inputs and outputs once in transaction order, and a site’s PSBT review uses the same ranges to check inscription risks and show where each inscription lands.
 Saffron runs it on every transaction it builds, when the send is built and again as an assertion before signing, and the review warns about what it finds.
 It runs on sites' PSBTs too, for every signature that commits to the whole transaction (section 12, Approval-time review).
 
@@ -2065,6 +2075,13 @@ The methods and their rules are in [provider-spec.md](provider-spec.md), and tho
 For dApp developers, [provider-api.md](provider-api.md) is the short reference and [developers.md](developers.md) the guide.
 The common methods are the ones whose names and arguments ordinals sites already call on browser wallets (`requestAccounts`, `signPsbt` and the rest), and WBIP's `request` is the other way to call Saffron.
 
+Connected recovery-phrase wallets can prove their protected and stable payment addresses together, then sign checked Ord.net listing and purchase packages.
+Funding pages check confirmed receive and change coins for inscriptions and exclude known rune balances when ord provides them.
+Wallet review traces unpublished parents from verified chain roots, requires indexed proof for listed inscriptions, and warns about known runes or assets ord cannot identify.
+The serialized address update claims fresh payouts and change before signatures leave the wallet.
+[Marketplace identity and packages](provider-spec.md#marketplace-identity-and-packages) owns the protocol.
+The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-package.ts`, and the methods are `marketHandlers` in the extension's `background/provider/market-handlers.ts`.
+
 - **Page side.** `provider.content.ts` runs in the page's MAIN world at `document_start`, in the top frame only, on `https` pages and on `http://localhost` and `127.0.0.1`, and only in HTML documents.
   It defines a frozen, non-writable `window.saffron` that posts each call to the same window.
   `bridge.content.ts`, in the ISOLATED world, takes those messages and opens a port of its own (`saffron-provider`) to the service worker for each call.
@@ -2163,7 +2180,7 @@ The common methods are the ones whose names and arguments ordinals sites already
   If overlapping reads disagree on the last reachable confirmed payment, Saffron rechecks the protected addresses through the farther index before updating Receive.
   Account, address and wallet information reads check the grant again before returning their result.
   Reviews and sends keep their 15 seconds.
-  `getBitcoinUtxos` lists the coins `spendableCoins` gives a send at the minimum fee rate, less those carrying inscriptions (plain bitcoin only), so it shows no coin the spend gate keeps, a site's PSBT refuses, or whose inscriptions a site's PSBT would move.
+  `getBitcoinUtxos` lists the coins `spendableCoins` gives a send at the minimum fee rate, less those carrying inscriptions (plain bitcoin only), so it excludes protected coins and coins whose inscriptions a site’s PSBT could move.
 - **Events** (Phase 3).
   Operations that change who is connected where (adding a wallet, from the popup or a site's `addMiniscriptWallet`, selecting or removing one), or the account a connected site may have (making a protected address the primary on Receive's page of them, or removing one), run inside `announcingChanges` (`site-events.ts`): it takes the connected origins and account before, runs the change, then sends `accountsChanged([address])` to sites connected after it and `accountsChanged([])` to sites only connected before, in the background, so a page that is gone delays nothing.
   If the new primary needs a history check, its sites hear `accountsChanged([])` before the read so they clear the old address.
@@ -2190,10 +2207,10 @@ The common methods are the ones whose names and arguments ordinals sites already
   WBIP's `signMessage` names the address to sign with, and the window's refusal of any other quotes it, so an `address` that isn't one of Saffron's network (`parseAddress`) answers `-32602` before a window opens, and the window quotes it as Saffron writes it (`addressOf` in `provider-params.ts`).
   `services/message-signing.ts` signs with that address's key (`addressKey`), wiped after.
 - **PSBTs** (Phase 3).
-  `signPsbt` and `signPsbts` check each PSBT's encoding, size, parse and `toSignInputs` before a window opens (`psbt-params.ts`), where an `address` must be one of Saffron's network and a `publicKey` 33 bytes, or 32, in hex, since the window's refusal of an input quotes them; the view reviews every one against one sync at most 15 seconds old (`services/psbt-signing.ts`, Approval-time review in section 12), and a PSBT Saffron won't sign shows its reason alone, with its code: `-1002` for an inscription at risk, `-1003` for a read that failed, `-1004` for a lock during it, `-32602` for anything else (`psbt-views.ts`).
-  Each PSBT of a batch is reviewed alone, against the listings signed before the request, so a batch where two PSBTs sign the same coin is refused (`sameCoinMessage` in `psbt-signing.ts`): the second listing of a coin would show no warning of the first.
+  `signPsbt` and `signPsbts` check each PSBT's encoding, size, parse and `toSignInputs` before a window opens (`psbt-params.ts`), where an `address` must be one of Saffron's network and a `publicKey` 33 bytes, or 32, in hex, since the window's refusal of an input quotes them; the view reviews every one against one sync at most 15 seconds old (`services/psbt-signing.ts`, Approval-time review in section 12), and a refused request shows its reason alone, with `-1003` for a failed read, `-1004` for a lock during the read, or `-32602` for an invalid request (`psbt-views.ts`). An inscription at risk gets a signing warning. A request to sign and broadcast can return `-1002` for that risk.
+  The review marks PSBTs whose signatures commit to the same input, including inputs with a previous signature.
   A site sizes its PSBTs, up to 20 of 1,000,000 characters each, so Saffron decodes them only once the site holds its one slot (`check` in `signPsbtsForSite`): a site that isn't connected, is paused or has a request waiting is turned away with none read, and can't keep the service worker decoding.
-  The site sizes `toSignInputs` and each entry's `sighashTypes` too, and every entry is read there, so a list of more than 2,500 entries (`maximumToSignInputs` in `psbt-params.ts`, more inputs than a transaction nodes relay has) or 16 types (`maximumSighashTypes`) answers `-32602` with none read.
+  The site sizes `toSignInputs` and each entry's `sighashTypes` too, and every entry is read there, so a list of more than 2,500 entries (`maximumToSignInputs` in `psbt-params.ts`) or 16 types (`maximumSighashTypes`) answers `-32602` with none read.
   WBIP's `signInputs` groups indexes by address, so Saffron applies the same limit to both the number of address groups (including empty ones) and the total number of indexes before reading any index.
   While Saffron is locked it can't tell whether the site is connected, so the PSBTs of any site that holds its slot are decoded, and one it can't read answers `-32602` with no window, as while unlocked.
   `pushTx` and `pushPsbt` decode their one transaction, up to 1,000,000 characters, in the same place (`check` in `pushForSite`), and before it only while the active wallet has a completed transaction still to push (`hasSignedForSite` in `services/psbt-signing.ts`): that one goes out with no window, whatever the site's slot or pause, and with none on the list no push can be one.
@@ -2202,13 +2219,24 @@ The common methods are the ones whose names and arguments ordinals sites already
   A decoding error goes through the slot check, so another site's completed transaction never changes which error the caller receives.
   A Legacy coin gets its funding transaction for the review (`withLegacyPreviousTransactions`), since the sync doesn't keep it and the coin's input can't be written without it.
   Approving checks the connection and the coins' locks again, takes each coin's key (`coinKeys`, as Send does), signs what the window showed and wipes the keys.
-  A listing goes into the account state's `listings` (outpoint, payment address and value, when), dropped once its coin leaves the read; the txid of each whole transaction it completed, as finalized, goes into session storage with the wallet and network, its last 100.
+  A listing goes into the account state's `listings` (outpoint, payment address and value, when), dropped once its coin leaves the read; a completed whole transaction eligible for broadcast goes into session storage by txid with the wallet and network, up to the last 100.
   That read is the signing wallet's own (`siteSync`): if Saffron switched wallets in the moment since approving checked, the request fails, the site gets nothing signed, and no listing is dropped against another wallet's coins.
-  Signing a whole transaction drops the cached read, since the site may broadcast it at once, from anywhere, and the next send must not pick the coins it spent; the push that follows syncs afresh.
+  Signing a whole transaction or a partial payment drops the cached read so the next send checks for a spend the site broadcast elsewhere.
   A listing goes out only once someone buys it, so signing one keeps the read.
 - **Broadcasting** (Phase 3).
-  `pushTx` and `pushPsbt` broadcast at once a transaction whose txid Saffron completed this session for the active wallet and network, the first time: the txid comes off the list as it's pushed.
+  `pushTx` and `pushPsbt` broadcast at once a transaction whose txid Saffron completed and approved for broadcast this session for the active wallet and network, the first time: the txid comes off the list as it's pushed.
   Any other, or that one pushed again, opens the Broadcast window (`services/site-broadcast.ts`), which shows its outputs against the wallet's own addresses, one with no address by its script whole (**Outputs** in section 12), its txid, and warns when it spends the wallet's coins.
+  The window takes a fresh wallet read and calls `reviewInscriptionDestinations`, which signing also uses to trace wallet inscriptions from verified input amounts to their destinations.
+  A carrier that goes whole to someone else shows its inscriptions and the recipient address.
+  A carrier that lands on an unprotected payment address of the wallet gets the same warning as in the signing window (section 8).
+  When a carrier splits, pays a script without an address, or goes to fees, the warning names its inscriptions and gives the total count.
+  Both the fee and the inscription trace use amounts from verified funding transactions, including for wallet inputs.
+  A wallet amount that disagrees with its funding transaction stops the review.
+  An Esplora 404 leaves the input amount unknown, and the window names the known wallet inscriptions whose destination depends on that amount.
+  A failed read or invalid funding transaction stops the review.
+  When every value is known, the window shows the fee and its rate at the final transaction’s virtual size.
+  If the fee is unknown or ord has yet to index a wallet input, approval refreshes the wallet and compares the new Broadcast view to the one shown.
+  A change requires the site to request approval again.
   Only a transaction Saffron completed is read before a window, once for each one the user approved, so several can go out together; any other is read as its window loads, in the site's one slot, so a site's pushes can't make Saffron flood Esplora.
   A review Saffron can't finish answers with its code (Saffron's own transaction) or shows its reason alone in the window (`broadcastOrRefused` in `psbt-views.ts`): `-1003` for a read that failed, `-1004` for a lock during it.
   Broadcasting records the wallet's coins it spends as pending, with its txid, and drops the sync, so the next read sees it.
@@ -2340,28 +2368,41 @@ The common methods are the ones whose names and arguments ordinals sites already
     So the service worker closes it to them as it starts, and `chrome.storage.session` too, which Chrome closes by default (`setAccessLevel('TRUSTED_CONTEXTS')` in `entrypoints/background.ts`).
 - **Approval-time review** (Phase 3; `signMiniscriptTransaction` is reviewed as section 9 says).
   Saffron decodes a site's PSBT locally (`site-psbt.ts` in core) and trusts nothing it says about the wallet's coins:
-  - **Own inputs.** An input is the wallet's when its outpoint is a coin of the latest sync, and it signs only under Send's spend rules (`spendProblem`, `inscriptionCoinProblem`), so no unconfirmed or locked coin signs.
-    Saffron writes those inputs' fields itself from the coin and its checked funding transaction (`inputUpdate`, `checkCoinPreviousTransactions`), every one before it signs, keeping only the page's `sequence`, PSBTv2 lock times and `sighashType`, and refuses an input whose `witnessUtxo` claims another coin.
+  - **Own inputs.** An input is the wallet's when its outpoint is a coin of the latest sync, and its explicit selection allows a plain dust input under Send's rules for picked coins (`spendProblem`, `inscriptionCoinProblem`).
+    Pending or protected coins get a signing warning. User locks are enforced again on approval.
+    Saffron writes those inputs' fields itself from the coin and its checked funding transaction (`inputUpdate`, `checkCoinPreviousTransactions`), every one before it signs, preserving opaque records, sequence, PSBTv2 lock times and the requested sighash, and refuses an input whose `witnessUtxo` claims another coin.
   - **Outputs.** An output has an address only when its script is, byte for byte, the script that address writes (`addressOfScript` in core).
     btc-signer reads a push however it is written, so `00 4c 14 <hash>` decodes to the same P2WPKH address as `00 14 <hash>`, though by consensus it is no witness program and anyone can spend it.
-    Such an output shows as someone else's, with no address, and what it takes leaves the wallet; an inscription of the wallet's landing there is refused, and a listing it would pay too.
+    Such an output shows its script and counts toward wallet spend. The approval warns if a wallet inscription or a listing payment lands there.
     The signature covers every byte of that script and the chain keeps them, so the review carries the script whole (`bareScriptOf` in core, `script` in `ReviewedOutput`) and the Sign PSBT window shows it under **No address**, in hex so nothing in it is drawn as text: **Writes this data on chain (OP_RETURN)** for one that starts with `OP_RETURN`, **Pays this script** for any other (`OutputAddress` in `ui/pages/approve/output-address.tsx`).
     The Broadcast window reads outputs the same way and draws them with the same component, since a transaction a site pushes puts its scripts on chain as a signed one does (`script` in `BroadcastReview`).
-  - **Sighash.** One home for the policy (`sighash.ts`): a signature commits to the whole transaction (`SIGHASH_DEFAULT` on Taproot, `SIGHASH_ALL`) or is a listing (`SIGHASH_SINGLE|ANYONECANPAY`).
-    `NONE` in any form, bare `SINGLE`, `ALL|ANYONECANPAY`, `DEFAULT` outside Taproot, unknown bytes and a PSBT mixing the two kinds are refused.
-  - **A listing** commits only to its input and the output at its index, so it is reviewed alone: the coin, its amount and inscriptions, and that payment and whom it pays, whatever else the PSBT holds.
-    A payment to someone else, or of less than the coin holds (whoever completes the listing gets the rest), gets a notice; one to an output with no address is refused, since nobody could pay it and the coin would go for nothing.
+  - **Sighash.** `sighash.ts` identifies the inputs and outputs each signature commits to.
+    Mixed and partial signatures are reviewed with a description of each sighash and what the site can still change.
+    Each signature that fixes all inputs must be able to fund its own committed outputs, even if the site discards the other signatures.
+    The review matches every proposed input against the active wallet’s synced coins, including inputs with an earlier wallet signature.
+    When a signature allows other inputs to change, those coins’ inscriptions are named from the wallet snapshot and their destinations describe the proposed transaction.
+    A missing input amount leaves subsequent carriers’ destinations unknown.
+    For each `ALL|ANYONECANPAY` signature, an input value above the sum of the fixed outputs gives a minimum fee for any transaction using that signature.
+    A mixed PSBT shows each listing with its paired payout alongside the proposed transaction, since the site can use the listing signature on its own.
+    Only outputs covered by a signature reserve receive addresses.
+  - **A listing** commits only to its input and the output at its index.
+    The review shows the listed coin, its amount and inscriptions, and the paired payment and recipient.
+    The approval warns when the payment goes to someone else, pays less than the coin holds, or has no address. It shows the script for an addressless payment.
     btc-signer reads every input's coin for a Taproot signature, whatever its sighash, so a Taproot listing beside an input that doesn't carry its coin is refused.
   - **A whole signature** fixes the transaction.
-    Saffron reads the coin of every input it doesn't sign, a coin of its read included, from its funding transaction, which must hash to its txid (`transactionHexes`), and its inscriptions from ord; one spending a transaction Esplora doesn't know, such as one a site means to broadcast with it, is refused as the site's (`-32602`), since asking again won't help, and so is one with no fee, which another transaction would have to pay for; then the fee and its rate (refused past `maximumFeeRate`; `leastVirtualSize` sizes each output from its script and another's input that isn't a single-key type at the least an input takes, a P2SH coin included since its script could be anything, so the rate errs high), every output labeled (your protected address, your payment address, your change, or your address in a single-address wallet; someone else), where each inscription lands by the sat-flow simulator (section 8), and what leaves the wallet.
-    One of those coins that pays an address of the wallet (`ownAddressesOf`) is refused (`-32602`), so a whole signature never covers a coin of the wallet that Saffron doesn't sign, whether the coin left the read or `toSignInputs` leaves it out.
-    A listing the wallet signed holds in any transaction that keeps its input and the output at its index, and Esplora leaves a coin out of the read once a mempool transaction spends it, so a site holding a listing could otherwise ask for a whole signature beside that coin on a transaction where the wallet pays the listing's price to itself and the coin goes to the site, and the review would count the coin as someone else's, warn of nothing and show only the fee leaving.
+    Saffron reads each distinct funding transaction for the inputs it doesn't sign, checks its txid and uses the same decoded transaction for all its referenced outputs (`readPreviousOutputs` and `esplora.decodedTransaction`).
+    It gets those coins’ inscriptions from ord. For an unpublished parent supplied as `nonWitnessUtxo`, signing checks the complete parent against its txid and warns that its inscriptions are unknown.
+    The review shows the fee and its rate, every output and its owner, where each inscription lands (section 8), and what leaves the wallet.
+    Outputs worth more than the verified inputs are refused. A fee rate above `maximumFeeRate` gets a warning for signing alone.
+    For the rate, `leastVirtualSize` uses the output scripts and the smallest possible size for unknown inputs, including P2SH, so the estimate errs high.
+    An input at a wallet address (`ownAddressesForAccount`) counts toward wallet spend even if the site leaves it unsigned, and the user sees a warning about an earlier signature the site might use.
+    A previous listing can pay the wallet its own sale price while the coin goes elsewhere, including when a pending spend has taken the original coin out of the wallet’s current read.
     Every coin a read holds sits at an address the lookup knows (each lane up to a gap past its last used index, a seed's or a Ledger's ordinals lane among them, and the one ordinals address of any other wallet), and used indexes only grow, so a coin Saffron listed is known by its address after it leaves the read.
     A coin that pays an address of another of Saffron's wallets that signs a site's PSBTs on this network (a seed, private-key or Ledger wallet; a miniscript wallet signs only the sends Saffron builds, so it lists nothing) gets a warning among the wallet's own instead, one for each such wallet, naming it and the input, or how many inputs when a site adds several, since a listing that wallet signed holds the same way (`otherWalletName` in `SitePsbtCheck`, from `otherWalletsOf` in `services/psbt-signing.ts`).
-    Each of those wallets is known by the same lookup, over the used indexes its syncs stored (`storedUsedIndexes`), read from the wallet state with no server asked and nothing derived from a secret.
+    The same lookup uses each wallet’s current account state, including addresses reserved since its last sync, without asking a server or deriving keys from a secret.
     It warns rather than refuses because a site hears the reason for every refusal but a failed read's (`siteProblemOf`), so a refusal would let a site connected to one wallet test whether a coin is another's in the same Saffron; the warning stays in the window, and approving or rejecting answers the site as for any other PSBT.
     Known low: a listing another app made with the seed of this wallet or another of Saffron's, for a coin at an address Saffron never reads, isn't caught; the review counts its price as leaving unless that listing pays an address of this wallet.
-    Each of the wallet's own inscription coins must land whole in one output with an address, not an `OP_RETURN` or another script without one (`AssetAtRiskError`, `-1002`), and one landing outside the wallet gets a warning naming how many inscriptions leave, with each named below it (**Naming an inscription**).
+    The signing window warns when a wallet inscription carrier splits, goes to fees, or lands in an output without an address. Sign-and-broadcast refuses those risks with `AssetAtRiskError` (`-1002`).
     One that lands at one of the wallet's own payment addresses, a change address included, gets a warning too, that it **goes to one of your payment addresses, where it can go out with a payment** (`unprotectedInscriptions` in `SitePsbtReview`).
     A wallet with lanes protects a coin by its address alone (section 8), so there a later payment can spend it, and Send has the user check that address before it moves an inscription there (**Checking the recipient**, below); without the warning a site's PSBT made the same move with only its fee shown leaving.
     A single-address wallet's one address protects a coin by what it carries, so it gets none.
@@ -2383,21 +2424,27 @@ The common methods are the ones whose names and arguments ordinals sites already
     A site orders the inputs, so another's coin of 20 inscriptions ahead of the wallet's, landing on the same output, fills that list and leaves the wallet's own out of it.
     So the wallet's own inscriptions that land with someone else are named apart from the outputs, beside the warning: under **Yours, going to someone else**, by input, each coin's inscriptions as the read keeps them, with how many more it holds (`leavingInscriptions` in `SitePsbtReview`, `OwnInscriptionLists` in `psbt-approval.tsx`).
     Those that go to one of the wallet's payment addresses, and those that stay in the wallet but can get children (above), are named the same way, under **Yours, going to one of your payment addresses** and **Yours, that can get child inscriptions**: the row of the output they land on fills and folds as any other (`unprotectedInscriptions`, `possibleParents`, `OwnInscriptionLists` in `psbt-approval.tsx`).
-    A window of several PSBTs names all three in its opening too, by PSBT and input, after the warnings.
+    **Your inscriptions at risk** identifies the wallet’s carriers that could split, go to fees or pay a script without an address (`atRiskInscriptions`).
+    A window of several PSBTs groups these lists by PSBT and input after the warnings.
     The portal's page of a proposal names what it moves the same way, by ID alone, for the members who didn't make it.
     Send's notices about the coins of a fee bump keep the short form (`describeInscriptions`), since no site chose those.
-  - **Earlier listings.** A PSBT signing a coin the wallet listed before warns that the listing still holds until the coin moves.
-  - **The window.** A PSBT's warnings come in two kinds (`ownNotices` and `otherNotices` in `SitePsbtReview`): those about the user's own coins, at most one or two for each coin it signs and one for each other wallet of Saffron's whose coins it spends, with its earlier listings beside them, and those about the coins of the inputs it doesn't sign, at most one for each outcome and one for the coins ord hasn't indexed, however many inputs a site adds.
-    Each PSBT shows them before any list a site sizes, its own coins' first: a listing its warnings, then the coins it lists; a whole signature what Saffron signs, the fee and what leaves the wallet, its warnings, the wallet's own inscriptions that go to someone else, those that go to its payment addresses and those that can get children, then the outputs.
-    A site sizes the outputs, thousands within the relay limit, so each PSBT draws its first 10 outputs and **Show all N** for the rest (`firstOutputCount` in `ui/hooks/first-rows.tsx`).
-    A request holds up to 20 PSBTs, and a site could put harmless ones ahead of one that drains the wallet, so a window of several opens with what its whole signatures take from the wallet in all, then every warning about the user's own coins, each naming its PSBT, then each coin a PSBT lists; each PSBT still shows all of its own.
-    The total adds up only the PSBTs that take from the wallet: one that would pay the wallet does so only if the site completes it, with coins Saffron checks no further than that they exist, so what one would bring never offsets what another takes, and the total errs high.
+  - **Earlier listings.** A later signing review shows the payout of a listing the wallet previously signed for the same coin.
+    A lot spends all its inputs together, so spending another coin from the lot can prevent settlement.
+  - **The window.** Warnings about the user's coins and earlier listings come first.
+    A single input can have multiple warnings, including when it spends a protected coin whose inscriptions are unknown.
+    Notices about other coins are grouped by outcome (`ownNotices` and `otherNotices` in `SitePsbtReview`).
+    A listing shows its warnings before the coins it lists, and a whole transaction shows its cost, warnings and affected wallet inscriptions before the outputs.
+    A site can supply thousands of outputs, so each PSBT draws its first 10 outputs and **Show all N** for the rest (`firstOutputCount` in `ui/hooks/first-rows.tsx`).
+    A request holds up to 20 PSBTs.
+    When every PSBT signs a whole transaction and none share inputs, the opening summary totals the outgoing payments.
+    Otherwise it lists the payments by PSBT number, marks amounts covered by partial signatures as proposed and identifies unknown amounts.
+    Warnings and listings identify their PSBT in the opening summary.
     A listing that pays the wallet's own address at least what its coin holds warns of nothing, however little it asks for an inscription, so the opening names each one rather than leaving it to its PSBT's block: its PSBT, the coin by its first inscription in full or by what a plain coin holds, the price and who is paid.
     A site sizes those rows too, by listing a coin in several PSBTs, so they come after the warnings and draw their first 100 (`firstRowCount`).
-    A Ledger wallet's window says once, before the PSBTs, that its listings need **Sighash types** (section 5), and the blocks are told apart by their place, since two PSBTs can have the same txid.
+    A Ledger wallet's window says once, before the PSBTs, that its nondefault signatures need **Sighash types** (section 5), and the blocks are told apart by their place, since two PSBTs can have the same txid.
     **Sign** acts only while the end of the request is on screen (the approval window, section 11), so a request taller than the window, such as a listing of 20 coins, is signed only from its end, past everything the window draws for it.
     The order puts what it costs and its warnings where they are read first: only the window's header and the wallet's name come before the total and the warnings, and before a PSBT's own cost or listing come only that opening, the Ledger's line and the PSBTs ahead of it, each drawn to at most 10 outputs of at most 20 inscriptions each, or one listing for each coin it signs.
-    An output with no address adds its script whole, which a site sizes up to what a relayed transaction holds.
+    An output with no address shows its full script, bounded by the provider’s request size limit.
     What stays without a bound is the wallet's own: the warnings and listings grow with the coins of the wallet a site asks it to sign, in each of up to 20 PSBTs, and a site adds coins only by paying bitcoin to the wallet.
     The Broadcast window of `pushTx` and `pushPsbt` and the window of `signMiniscriptTransaction` keep the same order and the same fold: a broadcast says it spends the wallet's coins before what it pays, and a miniscript transaction shows its cost and warnings before what it sends (`broadcast-approval.tsx`, `transaction-approval.tsx`).
     The window of `addMiniscriptWallet` and the popup's review of pasted text or a backup found on chain say which keys Saffron doesn't hold can each spend alone, and what this Saffron completes alone, before the keys and the paths, up to 20 and 32, whose number whoever wrote the wallet picks (`WalletReviewSections`).

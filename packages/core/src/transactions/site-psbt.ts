@@ -1,5 +1,6 @@
 import { hex } from '@scure/base'
-import { Script, Transaction } from '@scure/btc-signer'
+import { Script, SigHash, Transaction } from '@scure/btc-signer'
+import { RawPSBTV2 } from '@scure/btc-signer/psbt.js'
 import { getPrevOut } from '@scure/btc-signer/transaction.js'
 import { type OutputType, parseAddress } from '../addresses/parse'
 import { addressOfScript, type BareScript, bareScriptOf } from '../addresses/script-address'
@@ -8,40 +9,36 @@ import {
   carriesInscriptions,
   inscriptionCoinProblem,
   inscriptionSendMessages,
+  isPending,
   type SpendContext,
   spendProblem,
 } from '../utxos/protection'
 import { outpointOf, type ScriptType, type WalletUtxo } from '../utxos/types'
-import { maximumInscriptionsPerCoin } from '../utxos/wallet-coin'
+import { type CoinAssets, maximumInscriptionsPerCoin } from '../utxos/wallet-coin'
 import { inputUpdate } from './psbt'
 import {
   AssetAtRiskError,
   type AssetRisk,
   assetRiskMessage,
   assetRiskWords,
-  findAssetRisks,
+  reviewSatFlow,
   type SatFlowInput,
-  traceSatFlow,
 } from './sat-flow'
 import {
   defaultSighash,
+  partialSignatureNotices,
   type SignatureCommitment,
   sighashCommitment,
-  sighashMessages,
+  sighashOutputScope,
+  signsAllInputs,
 } from './sighash'
-import {
-  leastVirtualSize,
-  maximumFeeRate,
-  maximumStandardVirtualSize,
-  minimumFeeRate,
-  oversizedMessage,
-} from './size'
+import { highFeeWarning, leastVirtualSize, minimumFeeRate } from './size'
 import type { OwnAddress } from './transaction-check'
+import { hasFinalScript } from './transaction-id'
 
 // A site's PSBT, which Saffron signs only after its own review (signPsbt in provider-spec.md).
-// Saffron trusts nothing the PSBT says about its own coins: it signs the coins of its latest read,
-// with the fields it writes itself, and reads every input it doesn't sign from its funding
-// transaction.
+// Saffron signs coins from its latest wallet read and writes their signing fields itself.
+// Inputs the signature commits to are verified even when the wallet signed them earlier.
 
 export type ToSignInput = {
   index: number
@@ -50,19 +47,41 @@ export type ToSignInput = {
   sighashTypes?: readonly number[] // allowed for this input
 }
 
-export type SigningInput = { index: number; coin: WalletUtxo; sighashType: number }
+export type SigningInput = {
+  index: number
+  coin: WalletUtxo
+  sighashType: number
+  commitment: SignatureCommitment
+}
+
+type ParentOutputs = readonly { amount: bigint; script: Uint8Array }[]
 
 export type SitePsbt = {
   psbt: Uint8Array
+  requiresPreviousOutputs: boolean
+  signsTaproot: boolean
+  suppliedParents: ReadonlyMap<string, ParentOutputs>
   txid: string // of the unsigned transaction
   commitment: SignatureCommitment
   signing: SigningInput[]
-  otherInputs: { index: number; outpoint: string }[] // every input Saffron doesn't sign
+  otherInputs: {
+    index: number
+    outpoint: string
+    hasPreviousOutput: boolean
+    finalized: boolean
+    coin: WalletUtxo | null
+  }[] // every input Saffron doesn't sign
 }
 
 // The coin of an input Saffron doesn't sign as Saffron read it: from its funding transaction, which
 // hashes to its txid, and its inscriptions from ord, null while ord hasn't indexed it.
-export type PreviousOutput = { value: bigint; scriptPubKey: string; inscriptions: string[] | null }
+export type PreviousOutput = Pick<CoinAssets, 'hasRunes'> & {
+  value: bigint
+  scriptPubKey: string
+  inscriptions: string[] | null
+  unpublished?: boolean
+  unconfirmed?: boolean // Esplora verified the transaction in its mempool
+}
 
 export type ReviewedInput = {
   index: number
@@ -72,6 +91,7 @@ export type ReviewedInput = {
   own: boolean
   signs: boolean
   inscriptions: string[] | null
+  inscriptionCount: number
 }
 
 export type ReviewedOutput = {
@@ -93,10 +113,10 @@ export type PsbtListing = {
   payment: { output: number; address: string | null; value: bigint; own: OwnAddress['role'] | null }
 }
 
-// The inscriptions of one of the wallet's coins that a whole signature spends, by the input whose
-// coin carries them: the coin's first few, and how many in all.
+// The inscriptions on a wallet input in the proposal, including coins signed earlier.
 export type SpentInscriptions = {
   input: number
+  proposedOutput?: number // where the proposed inputs put this unsigned wallet coin
   inscriptions: string[]
   inscriptionCount: number
 }
@@ -115,14 +135,15 @@ export type SitePsbtReview = {
   fee: bigint | null
   feeRate: number | null // for a whole signature, erring high
   leaving: bigint | null // what Saffron's coins lose to others; negative when the wallet gains
+  atRiskInscriptions: SpentInscriptions[] // wallet carriers that split, may be lost or have an unknown destination
   leavingInscriptions: SpentInscriptions[] // the wallet's own that go to someone else
   // the wallet's own that stay in it, but that the inputs Saffron doesn't sign can give children
   possibleParents: SpentInscriptions[]
   // the wallet's own that go to one of its payment addresses, where a payment can spend them
   unprotectedInscriptions: SpentInscriptions[]
-  // about the user's coins: two at most for each that Saffron signs, and one for each other wallet
-  ownNotices: string[]
+  ownNotices: string[] // signing risks, including risks to the user's coins
   otherNotices: string[] // about the coins of the other inputs: one for each kind at most
+  requiresBroadcastApproval?: boolean // signing alone did not approve broadcasting these risks
 }
 
 export const nothingToSignMessage = 'Nothing in this PSBT is for Saffron to sign.'
@@ -136,14 +157,18 @@ const keyScriptTypes: Partial<Record<OutputType, ScriptType>> = {
 
 export function readPsbt(psbt: Uint8Array): Transaction {
   try {
-    return Transaction.fromPSBT(psbt)
+    return Transaction.fromPSBT(psbt, {
+      allowUnknownVersion: true,
+      allowUnknownOutputs: true,
+      allowMissingTxModifiable: false,
+      unknown: 'ignore',
+    })
   } catch (error) {
     throw new Error(`This PSBT can't be read: ${error instanceof Error ? error.message : error}`)
   }
 }
 
-// Which inputs Saffron signs, and how: only coins of its latest read, each under its spend rules,
-// with one kind of signature for the whole PSBT.
+// Match the requested inputs to wallet coins and determine the scope of each signature.
 export function readSitePsbt({
   psbt,
   toSign,
@@ -155,14 +180,26 @@ export function readSitePsbt({
 }): SitePsbt {
   const transaction = readPsbt(psbt)
   const byOutpoint = new Map(coins.map((coin) => [outpointOf(coin), coin]))
+  const suppliedParents = new Map<string, ParentOutputs>()
   const inputs = range(transaction.inputsLength).map((index) => {
     const input = transaction.getInput(index)
 
     if (!input.txid || input.index === undefined) throw new Error(`Input ${index} has no coin`)
 
-    const outpoint = `${hex.encode(input.txid)}:${input.index}`
+    const txid = hex.encode(input.txid)
+    // fromPSBT verifies a nonWitnessUtxo's txid, output index and any matching witnessUtxo.
+    if (input.nonWitnessUtxo && !suppliedParents.has(txid))
+      suppliedParents.set(txid, input.nonWitnessUtxo.outputs)
+    const outpoint = `${txid}:${input.index}`
 
-    return { index, outpoint, coin: byOutpoint.get(outpoint) ?? null }
+    const hasPreviousOutput = Boolean(input.witnessUtxo || input.nonWitnessUtxo)
+    return {
+      index,
+      outpoint,
+      coin: byOutpoint.get(outpoint) ?? null,
+      hasPreviousOutput,
+      finalized: hasFinalScript(input),
+    }
   })
 
   if (new Set(inputs.map(({ outpoint }) => outpoint)).size !== inputs.length) {
@@ -177,42 +214,23 @@ export function readSitePsbt({
 
   const signing = asked.map((request) => signingInput(transaction, inputs, request))
 
-  if (signing.length === 0) throw new Error(nothingToSignMessage)
-
-  const commitments = new Set(
-    signing.map(({ coin, sighashType }) => commitmentOf(coin, sighashType)),
-  )
-
-  if (commitments.size > 1) throw new Error(sighashMessages.mixed)
-
-  const commitment = [...commitments][0] as SignatureCommitment
-
-  if (commitment === 'whole') checkRelaySize(transaction, inputs)
+  const first = signing[0]
+  if (!first) throw new Error(nothingToSignMessage)
 
   const signed = new Set(signing.map(({ index }) => index))
 
   return {
     psbt,
     txid: transaction.id,
-    commitment,
+    commitment: signing.every((input) => input.commitment === first.commitment)
+      ? first.commitment
+      : 'partial',
+    requiresPreviousOutputs: signing.some(({ sighashType }) => signsAllInputs(sighashType)),
+    signsTaproot: signing.some(({ coin }) => isTaproot(coin)),
+    suppliedParents,
     signing,
-    otherInputs: inputs
-      .filter(({ index }) => !signed.has(index))
-      .map(({ index, outpoint }) => ({ index, outpoint })),
+    otherInputs: inputs.filter(({ index }) => !signed.has(index)),
   }
-}
-
-// A whole transaction no node would relay is refused before Saffron reads its other inputs' coins
-// or traces its SATS, at the least each of those inputs takes.
-function checkRelaySize(transaction: Transaction, inputs: { coin: WalletUtxo | null }[]): void {
-  const virtualSize = leastVirtualSize({
-    inputs: inputs.map(({ coin }) => coin?.spend ?? null),
-    outputScripts: range(transaction.outputsLength).map(
-      (index) => transaction.getOutput(index).script ?? new Uint8Array(),
-    ),
-  })
-
-  if (virtualSize > maximumStandardVirtualSize) throw new Error(oversizedMessage(virtualSize))
 }
 
 function signingInput(
@@ -246,13 +264,15 @@ function signingInput(
 
   const commitment = sighashCommitment(sighashType, taproot)
 
-  if (commitment !== 'whole' && commitment !== 'listing') throw new Error(commitment)
+  if (commitment !== 'whole' && commitment !== 'listing' && commitment !== 'partial')
+    throw new Error(commitment)
+  if (sighashOutputScope(sighashType) === 'single' && index >= transaction.outputsLength) {
+    throw new Error(
+      `Input ${index} asks for SINGLE, but the PSBT has no output ${index} to pay for it`,
+    )
+  }
 
-  return { index, coin, sighashType }
-}
-
-function commitmentOf(coin: WalletUtxo, sighashType: number): SignatureCommitment {
-  return sighashCommitment(sighashType, isTaproot(coin)) as SignatureCommitment
+  return { index, coin, sighashType, commitment }
 }
 
 function isCoinKey(given: string, coinKey: string): boolean {
@@ -260,6 +280,7 @@ function isCoinKey(given: string, coinKey: string): boolean {
 }
 
 export type SitePsbtCheck = {
+  forBroadcast?: boolean
   previousOutputs: ReadonlyMap<string, PreviousOutput> // of the inputs it doesn't sign, for whole
   context: SpendContext
   network: BitcoinNetwork
@@ -273,42 +294,65 @@ export type SitePsbtCheck = {
 export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtReview {
   const transaction = readPsbt(site.psbt)
   const signed = new Map(site.signing.map((entry) => [entry.index, entry]))
-  const whole = site.commitment === 'whole'
-  const signsTaproot = site.signing.some(({ coin }) => isTaproot(coin))
+  const otherCoins = new Map(site.otherInputs.map(({ index, coin }) => [index, coin]))
+  const spendContext = {
+    ...check.context,
+    pickedOutpoints: new Set(site.signing.map(({ coin }) => outpointOf(coin))),
+  }
 
-  for (const { index, coin } of site.signing) assertSpendable(index, coin, check.context)
-
+  const policyNotices: string[] = []
+  function policyWarning(message: string) {
+    if (check.forBroadcast) throw new Error(message)
+    policyNotices.push(message)
+  }
+  if (site.otherInputs.some(({ outpoint }) => check.previousOutputs.get(outpoint)?.unpublished)) {
+    policyWarning(
+      'A funding transaction is not on the network yet. Its inscriptions are unknown and it must be published before this transaction can confirm.',
+    )
+  }
   const inputs = range(transaction.inputsLength).map((index): ReviewedInput => {
     const input = transaction.getInput(index)
     const outpoint = `${hex.encode(input.txid ?? new Uint8Array())}:${input.index}`
     const coin = signed.get(index)?.coin ?? null
-    const previous = coin
-      ? { value: coin.value, scriptPubKey: coin.scriptPubKey, inscriptions: coin.inscriptions }
-      : (check.previousOutputs.get(outpoint) ?? null)
+    if ((coin || site.requiresPreviousOutputs) && check.context.lockedOutpoints.has(outpoint))
+      throw new Error(`Input ${index} is locked. Unlock it in Coins to sign.`)
+    if (coin) spendWarnings(index, coin, spendContext).forEach(policyWarning)
+    const previous = coin ?? check.previousOutputs.get(outpoint)
 
-    if (!previous && whole) throw new Error(`Saffron couldn't read the coin of input ${index}`)
-    if (!coin && !whole && signsTaproot) assertCarriesCoin(index, input)
+    if (!previous && site.requiresPreviousOutputs)
+      throw new Error(`Saffron couldn't read the coin of input ${index}`)
+    if (!previous && site.signsTaproot) assertCarriesCoin(index, input)
     if (previous) assertClaimedOutput(index, input.witnessUtxo, previous)
 
+    const otherCoin = otherCoins.get(index)
     const address = previous
       ? addressOfScript(hex.decode(previous.scriptPubKey), check.network)
-      : null
+      : (otherCoin?.address ?? null)
+    const inscriptions = previous
+      ? previous.inscriptions
+      : otherCoin?.indexed
+        ? otherCoin.inscriptions
+        : null
+    const own = Boolean(coin || otherCoin || (address && check.ownAddress(address)))
 
-    // A listing the wallet signed for a coin holds in any transaction that keeps its input and its
-    // output, so a whole signature beside that coin, counted as someone else's, could have the
-    // wallet pay its own listing's price while the coin goes elsewhere.
-    if (whole && !coin && address && check.ownAddress(address)) {
-      throw new Error(`Input ${index} spends a coin of this wallet that Saffron isn't signing`)
+    if (!coin && own) {
+      const message = `Input ${index} spends a coin of this wallet that Saffron isn't signing. A previous signature could spend it here.`
+      if (site.requiresPreviousOutputs) policyWarning(message)
+      else policyNotices.push(`${message} The requested signatures allow this input to change.`)
     }
 
     return {
       index,
       outpoint,
-      value: previous?.value ?? null,
+      value: previous?.value ?? otherCoin?.value ?? null,
       address,
-      own: coin !== null,
+      own,
       signs: signed.has(index),
-      inscriptions: previous?.inscriptions ?? null,
+      inscriptions,
+      inscriptionCount:
+        coin?.inscriptionCount ??
+        (previous ? inscriptions?.length : otherCoin?.inscriptionCount) ??
+        0,
     }
   })
   const scripts = range(transaction.outputsLength).map(
@@ -328,9 +372,46 @@ export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtRe
     }
   })
 
-  if (!whole) {
-    const listings = site.signing.map(({ index, coin }) => listingOf(index, coin, outputs))
-
+  const outputTotal = sum(outputs.map(({ value }) => value))
+  const listings = site.signing
+    .filter(({ commitment }) => commitment === 'listing')
+    .map(({ index, coin }) => listingOf(index, coin, outputs, policyWarning))
+  if (site.commitment === 'partial') {
+    policyNotices.push(...partialSignatureNotices(site.signing))
+    for (const { index, coin, sighashType, commitment } of site.signing) {
+      if (sighashType === SigHash.ALL_ANYONECANPAY && coin.value > outputTotal) {
+        const minimumFee = coin.value - outputTotal
+        policyNotices.push(
+          `Any transaction using the signature for input ${index} pays at least ${minimumFee.toLocaleString('en-US')} SATS in fees.`,
+        )
+      }
+      if (coin.inscriptionCount === 0 || commitment === 'whole') continue
+      const assets =
+        coin.inscriptionCount === 1
+          ? 'your inscription'
+          : `your ${coin.inscriptionCount} inscriptions`
+      policyNotices.push(
+        `A transaction using the signature for input ${index} can move ${assets} to a different destination.`,
+      )
+    }
+  }
+  const inputTotal = sum(inputs.map(({ value }) => value ?? 0n))
+  const proposedFee = inputs.some(({ value }) => value === null) ? null : inputTotal - outputTotal
+  if (proposedFee !== null && proposedFee < 0n) {
+    // Each signature can be used separately. ANYONECANPAY leaves room for more funding.
+    for (const { index, sighashType } of site.signing) {
+      if (!signsAllInputs(sighashType)) continue
+      const scope = sighashOutputScope(sighashType)
+      const paired = outputs[index]
+      if (scope === 'all' || (scope === 'single' && paired && paired.value > inputTotal))
+        throw new Error('The outputs spend more than the inputs hold')
+    }
+    if (site.commitment === 'partial')
+      policyWarning(
+        'The proposed outputs spend more than the inputs hold. The transaction needs to change before it can be mined.',
+      )
+  }
+  if (site.commitment === 'listing') {
     return {
       txid: site.txid,
       commitment: site.commitment,
@@ -340,52 +421,56 @@ export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtRe
       fee: null,
       feeRate: null,
       leaving: null,
+      atRiskInscriptions: inputs
+        .filter((input) => input.own && !input.signs && input.inscriptionCount > 0)
+        .map(spentInscriptions),
       leavingInscriptions: [],
       possibleParents: [],
       unprotectedInscriptions: [],
-      ownNotices: listings.flatMap(listingNotices),
+      ownNotices: [...policyNotices, ...listings.flatMap(listingNotices)],
+      requiresBroadcastApproval: policyNotices.length > 0,
       otherNotices: [],
     }
   }
 
-  const values = inputs.map(({ value }) => value ?? 0n)
-  const fee = sum(values) - sum(outputs.map(({ value }) => value))
+  const fee = proposedFee !== null && proposedFee >= 0n ? proposedFee : null
+  const feeRate = fee === null ? null : feeRateOf(fee, inputs, signed, scripts, check.network)
 
-  if (fee <= 0n) throw new Error('The outputs spend everything the inputs hold, or more')
+  const feeWarning = feeRate === null ? null : highFeeWarning(feeRate)
+  if (feeWarning) policyWarning(feeWarning)
 
-  const feeRate = feeRateOf(fee, inputs, signed, scripts, check.network)
-
-  if (feeRate > maximumFeeRate) {
-    throw new Error(
-      `The fee rate, about ${Math.round(feeRate)} sat/vB, is past what Saffron allows`,
-    )
-  }
-
-  const { leavingInscriptions, possibleParents, unprotectedInscriptions, otherNotices } =
-    landInscriptions(inputs, outputs, signed)
+  const landings = landInscriptions(
+    inputs,
+    outputs,
+    site.commitment,
+    check.forBroadcast === true,
+    policyNotices,
+  )
   const leaving =
-    sum(site.signing.map(({ coin }) => coin.value)) -
-    sum(outputs.filter(({ own }) => own !== null).map(({ value }) => value))
+    fee === null
+      ? null
+      : sum(inputs.filter(({ own }) => own).map(({ value }) => value ?? 0n)) -
+        sum(outputs.filter(({ own }) => own !== null).map(({ value }) => value))
 
   return {
     txid: site.txid,
     commitment: site.commitment,
     inputs,
     outputs,
-    listings: [],
+    listings,
     fee,
     feeRate,
     leaving,
-    leavingInscriptions,
-    possibleParents,
-    unprotectedInscriptions,
+    ...landings,
     ownNotices: [
+      ...policyNotices,
+      ...listings.flatMap(listingNotices),
       ...otherWalletNotices(inputs, check.otherWalletName),
-      ...leavingInscriptions.map(leavingMessage),
-      ...unprotectedInscriptions.map(unprotectedMessage),
-      ...possibleParents.map(possibleParentMessage),
+      ...landings.leavingInscriptions.map(leavingInscriptionMessage),
+      ...landings.unprotectedInscriptions.map(unprotectedInscriptionMessage),
+      ...landings.possibleParents.map(possibleParentMessage),
     ],
-    otherNotices,
+    requiresBroadcastApproval: policyNotices.length > 0,
   }
 }
 
@@ -415,20 +500,24 @@ function otherWalletNotices(
   })
 }
 
-function assertSpendable(index: number, coin: WalletUtxo, context: SpendContext): void {
+function spendWarnings(index: number, coin: WalletUtxo, context: SpendContext): string[] {
   if (carriesInscriptions(coin)) {
     const problem = inscriptionCoinProblem(coin, context)
-
-    if (problem) throw new Error(`Input ${index}: ${inscriptionSendMessages[problem]}`)
-
-    return
+    return problem ? [`Input ${index}: ${inscriptionSendMessages[problem]}`] : []
   }
 
   const problem = spendProblem(coin, context, minimumFeeRate)
+  const warnings: string[] = []
 
-  if (problem && problem !== 'below-fee') {
-    throw new Error(`Input ${index} is a coin Send wouldn't spend (${problem})`)
-  }
+  if (problem === 'protected')
+    warnings.push(`Input ${index} spends a coin from your protected address.`)
+  else if (problem && problem !== 'pending')
+    warnings.push(`Input ${index} is a coin Send wouldn't spend (${problem})`)
+  if (isPending(coin))
+    warnings.push(
+      `Input ${index} is pending confirmation or indexing by ord. Its inscriptions may not be shown.`,
+    )
+  return warnings
 }
 
 function assertClaimedOutput(
@@ -453,14 +542,22 @@ function assertCarriesCoin(index: number, input: ReturnType<Transaction['getInpu
   }
 }
 
-function listingOf(index: number, coin: WalletUtxo, outputs: ReviewedOutput[]): PsbtListing {
+function listingOf(
+  index: number,
+  coin: WalletUtxo,
+  outputs: ReviewedOutput[],
+  policyWarning: (message: string) => void,
+): PsbtListing {
   const output = outputs[index]
 
   if (!output)
     throw new Error(`Input ${index} is listed, but the PSBT has no output ${index} to pay for it`)
   if (!output.address) {
-    throw new Error(
-      `Input ${index} is listed for output ${index}, which has no address, so nobody could pay for it`,
+    const payout = output.script?.data
+      ? 'burns the payout with OP_RETURN. You receive 0 SATS from this output.'
+      : 'has no address.'
+    policyWarning(
+      `Input ${index} is listed for output ${index}, which ${payout} Its script is ${output.script?.hex}.`,
     )
   }
 
@@ -478,7 +575,9 @@ function listingOf(index: number, coin: WalletUtxo, outputs: ReviewedOutput[]): 
 // leaves the rest to whoever completes it.
 function listingNotices({ input, value, payment }: PsbtListing): string[] {
   return [
-    ...(payment.own === null ? [`The payment for input ${input} goes to someone else`] : []),
+    ...(payment.address && payment.own === null
+      ? [`The payment for input ${input} goes to someone else`]
+      : []),
     ...(payment.value < value
       ? [
           `The payment for input ${input} is less than its coin holds; whoever buys it gets the rest`,
@@ -487,8 +586,98 @@ function listingNotices({ input, value, payment }: PsbtListing): string[] {
   ]
 }
 
-// Saffron's coins carrying inscriptions must each land whole in one output with an address, never
-// in the fee; another's is only shown, with a notice when it doesn't. One of Saffron's that lands
+type InscriptionInput = Pick<
+  ReviewedInput,
+  'index' | 'outpoint' | 'value' | 'own' | 'inscriptions' | 'inscriptionCount'
+>
+
+function spentInscriptions(input: InscriptionInput): SpentInscriptions {
+  return {
+    input: input.index,
+    inscriptions: input.inscriptions?.slice(0, maximumInscriptionsPerCoin) ?? [],
+    inscriptionCount: input.inscriptionCount,
+  }
+}
+
+type WalletInscriptionDestination = { spent: SpentInscriptions } & (
+  | { output: null; message: string }
+  | { output: number; kind: 'external' | 'payment' | 'protected'; message: string | null }
+)
+
+// Both site reviews trace only up to the first unknown input value. A known wallet carrier
+// after it can still be named, even though its destination cannot.
+export function reviewInscriptionDestinations(
+  inputs: InscriptionInput[],
+  outputs: Pick<ReviewedOutput, 'value' | 'address' | 'own'>[],
+  protectsPaymentAddresses = false,
+) {
+  const flow: SatFlowInput[] = []
+  for (const input of inputs) {
+    if (input.value === null) break
+    flow.push({
+      outpoint: input.outpoint,
+      value: input.value,
+      inscriptions: input.inscriptions ?? [],
+      protected: input.own,
+    })
+  }
+  const { ranges, risks } = reviewSatFlow(flow, outputs)
+  const wholeOutputs = ranges.map((parts) =>
+    parts.length === 1 ? (parts[0]?.outputIndex ?? null) : null,
+  )
+  const blocking = risks.filter(({ severity }) => severity === 'block')
+  const wallet: WalletInscriptionDestination[] = []
+  for (const risk of blocking) {
+    const input = inputs[risk.inputIndex]
+    if (input)
+      wallet.push({
+        spent: spentInscriptions(input),
+        output: null,
+        message: assetRiskMessage(risk),
+      })
+  }
+  for (const input of inputs) {
+    if (!input.own || !input.inscriptionCount) continue
+    if (input.index >= flow.length) {
+      wallet.push({
+        spent: spentInscriptions(input),
+        output: null,
+        message: `Input ${input.index} carries wallet inscriptions whose proposed destination Saffron couldn't trace.`,
+      })
+      continue
+    }
+    const index = wholeOutputs[input.index]
+    if (index == null) continue
+    const output = outputs[index]
+    if (!output?.address) continue
+    const spent = spentInscriptions(input)
+    if (output.own === null) {
+      wallet.push({
+        spent,
+        output: index,
+        kind: 'external',
+        message: leavingInscriptionMessage(spent),
+      })
+    } else if (output.own !== 'ordinals' && !protectsPaymentAddresses) {
+      wallet.push({
+        spent,
+        output: index,
+        kind: 'payment',
+        message: unprotectedInscriptionMessage(spent),
+      })
+    } else {
+      wallet.push({ spent, output: index, kind: 'protected', message: null })
+    }
+  }
+  return {
+    wholeOutputs,
+    wallet,
+    blocking,
+    otherRisks: risks.filter(({ severity }) => severity === 'warn'),
+  }
+}
+
+// A wallet inscription at risk gets a signing warning and blocks broadcasting. One that lands
 // outside the wallet is named apart from its output: a site orders the inputs, and an output
 // lists only the first inscriptions to land on it, so others' ahead of it could fill that list.
 //
@@ -504,74 +693,63 @@ function listingNotices({ input, value, payment }: PsbtListing): string[] {
 function landInscriptions(
   inputs: ReviewedInput[],
   outputs: ReviewedOutput[],
-  signed: ReadonlyMap<number, SigningInput>,
+  commitment: SignatureCommitment,
+  forBroadcast: boolean,
+  policyNotices: string[],
 ): {
+  atRiskInscriptions: SpentInscriptions[]
   leavingInscriptions: SpentInscriptions[]
   possibleParents: SpentInscriptions[]
   unprotectedInscriptions: SpentInscriptions[]
   otherNotices: string[]
 } {
-  const flow: SatFlowInput[] = inputs.map((input) => ({
-    outpoint: input.outpoint,
-    value: input.value ?? 0n,
-    inscriptions: input.inscriptions ?? [],
-    protected: signed.has(input.index),
-  }))
-  const risks = findAssetRisks(flow, outputs)
-  const blocking = risks.filter(({ severity }) => severity === 'block')
-
-  if (blocking.length > 0) throw new AssetAtRiskError(blocking)
-
-  const ranges = traceSatFlow(flow, outputs)
-  const othersSign = inputs.some(({ index }) => !signed.has(index))
-  const leaving: SpentInscriptions[] = []
-  const possibleParents: SpentInscriptions[] = []
-  const unprotected: SpentInscriptions[] = []
+  const { wholeOutputs, wallet, blocking, otherRisks } = reviewInscriptionDestinations(
+    inputs,
+    outputs,
+  )
+  if (forBroadcast && blocking.length > 0) throw new AssetAtRiskError(blocking)
 
   for (const input of inputs) {
-    const destinations = new Set(
-      ranges.filter((range) => range.inputIndex === input.index).map((range) => range.outputIndex),
-    )
-    const [destination] = destinations
-
-    if (destinations.size !== 1 || destination === null || destination === undefined) continue
-
-    const output = outputs[destination]
+    const index = wholeOutputs[input.index]
+    const output = index == null ? null : outputs[index]
+    if (!output) continue
     const listed = input.inscriptions ?? []
-    const count = signed.get(input.index)?.coin.inscriptionCount ?? 0
+    const room = maximumInscriptionsPerCoin - output.inscriptions.length
+    output.inscriptions.push(...listed.slice(0, room))
+    output.inscriptionCount += Math.max(input.own ? input.inscriptionCount : 0, listed.length)
+  }
 
-    // An output makes a coin, which keeps only its first inscriptions however many coins land on
-    // it, and one of the wallet's coins lists only its first, so an output lists the first and
-    // counts them all.
-    if (output) {
-      const room = maximumInscriptionsPerCoin - output.inscriptions.length
-
-      output.inscriptions.push(...listed.slice(0, room))
-      output.inscriptionCount += Math.max(count, listed.length)
-    }
-
-    if (!output || count === 0) continue
-
-    const spent = { input: input.index, inscriptions: listed, inscriptionCount: count }
-
-    if (output.own === null) {
-      leaving.push(spent)
+  const othersSign = inputs.some(({ signs }) => !signs)
+  const atRiskInscriptions: SpentInscriptions[] = []
+  const leaving: SpentInscriptions[] = []
+  const unprotected: SpentInscriptions[] = []
+  const possibleParents: SpentInscriptions[] = []
+  for (const destination of wallet) {
+    const { spent, output, message } = destination
+    if (output === null) {
+      atRiskInscriptions.push(spent)
+      policyNotices.push(message)
       continue
     }
-
-    // A single-address wallet's one address reads as the ordinals address.
-    if (output.own !== 'ordinals') unprotected.push(spent)
-    if (othersSign) possibleParents.push(spent)
+    if (commitment === 'partial' && !inputs[spent.input]?.signs) spent.proposedOutput = output
+    if (destination.kind === 'external') leaving.push(spent)
+    else {
+      if (destination.kind === 'payment') unprotected.push(spent)
+      if (othersSign) possibleParents.push(spent)
+    }
   }
 
   return {
+    atRiskInscriptions,
     leavingInscriptions: leaving,
     possibleParents,
     unprotectedInscriptions: unprotected,
     otherNotices: [
-      ...riskNotices(risks),
+      ...riskNotices(otherRisks),
       ...unindexedNotices(
-        inputs.filter(({ inscriptions }) => inscriptions === null).map(({ index }) => index),
+        inputs
+          .filter(({ value, inscriptions }) => value !== null && inscriptions === null)
+          .map(({ index }) => index),
       ),
     ],
   }
@@ -606,14 +784,20 @@ function unindexedNotices(indexes: number[]): string[] {
 }
 
 // The window lists another's inscriptions quietly, but the wallet's own leaving it is a warning.
-function leavingMessage({ input, inscriptionCount }: SpentInscriptions): string {
+function leavingInscriptionMessage({
+  input,
+  inscriptionCount,
+}: Pick<SpentInscriptions, 'input' | 'inscriptionCount'>): string {
   if (inscriptionCount === 1) return `Your inscription on input ${input} goes to someone else`
 
   return `Your ${inscriptionCount.toLocaleString('en-US')} inscriptions on input ${input} go to someone else`
 }
 
 // A change address is a payment address too.
-function unprotectedMessage({ input, inscriptionCount }: SpentInscriptions): string {
+function unprotectedInscriptionMessage({
+  input,
+  inscriptionCount,
+}: Pick<SpentInscriptions, 'input' | 'inscriptionCount'>): string {
   const address = 'one of your payment addresses'
 
   if (inscriptionCount === 1) {
@@ -655,23 +839,25 @@ function feeRateOf(
   return Number(fee) / leastVirtualSize({ inputs: spends, outputScripts })
 }
 
+// Reserve only destinations the site can pay using the wallet's signatures. With mixed
+// sighashes, any one of the signatures can commit to an output.
+export function committedSiteOutputs(
+  site: SitePsbt,
+  review: Pick<SitePsbtReview, 'outputs'>,
+): ReviewedOutput[] {
+  const paired = new Set<number>()
+  for (const { index, sighashType } of site.signing) {
+    const scope = sighashOutputScope(sighashType)
+    if (scope === 'all') return review.outputs
+    if (scope === 'single') paired.add(index)
+  }
+  return review.outputs.filter(({ index }) => paired.has(index))
+}
+
 // Whether signing it, finalized, leaves a whole transaction to broadcast: one signature for the
 // whole transaction, and every input Saffron doesn't sign final already.
 export function completesTransaction(site: SitePsbt): boolean {
-  if (site.commitment !== 'whole') return false
-
-  const transaction = readPsbt(site.psbt)
-  const signing = new Set(site.signing.map(({ index }) => index))
-
-  return Array.from({ length: transaction.inputsLength }, (_, index) => index).every((index) => {
-    const input = transaction.getInput(index)
-
-    return (
-      signing.has(index) ||
-      input.finalScriptSig !== undefined ||
-      input.finalScriptWitness !== undefined
-    )
-  })
+  return site.commitment === 'whole' && site.otherInputs.every(({ finalized }) => finalized)
 }
 
 // Signs what the review covered, writing Saffron's own fields on its inputs first, and adds the
@@ -735,7 +921,10 @@ export function finishedSitePsbt(
     for (const { index, coin } of site.signing) finalizeKeyInput(transaction, index, coin)
   }
 
-  const psbt = transaction.toPSBT()
+  const psbt = signedPsbtBytes(
+    transaction,
+    site.signing.map(({ sighashType }) => sighashType),
+  )
 
   if (site.commitment !== 'whole' || !transaction.isFinal) return { psbt, completed: null }
 
@@ -746,9 +935,34 @@ export function finishedSitePsbt(
   }
 }
 
+// btc-signer retains the producer’s explicit PSBTv2 flags. BIP370 requires signers
+// to narrow them to the changes their added signatures still permit.
+export function signedPsbtBytes(
+  transaction: Transaction,
+  sighashes: readonly number[],
+): Uint8Array {
+  const bytes = transaction.toPSBT()
+  if (transaction.opts.PSBTVersion !== 2) return bytes
+
+  const document = RawPSBTV2.decode(bytes)
+  const original = document.global.txModifiable ?? 0
+  let flags = original
+  for (const sighash of sighashes) {
+    const outputs = sighashOutputScope(sighash)
+    if (signsAllInputs(sighash)) flags &= ~0b001
+    if (outputs !== 'none') flags &= ~0b010
+    if (outputs === 'single') flags |= 0b100
+  }
+  if (flags === original) return bytes
+  document.global.txModifiable = flags
+  return RawPSBTV2.encode(document)
+}
+
 // The page's fields that make the transaction itself: the outpoint, the sequence and PSBTv2's lock
-// times. Saffron writes every other field of its own inputs.
-const transactionFields = new Set([
+// times, plus opaque records for the coordinator. Saffron supplies its own signing fields.
+const preservedFields = new Set([
+  'unknown',
+  'proprietary',
   'txid',
   'index',
   'sequence',
@@ -764,10 +978,10 @@ function writeOwnFields(
   network: BitcoinNetwork,
 ): void {
   const cleared = Object.keys(transaction.getInput(index))
-    .filter((name) => !transactionFields.has(name))
+    .filter((name) => !preservedFields.has(name))
     .map((name) => [name, undefined])
   const own = Object.entries(inputUpdate(coin, network)).filter(
-    ([name]) => !transactionFields.has(name),
+    ([name]) => !preservedFields.has(name),
   )
 
   update(transaction, index, {
