@@ -1,36 +1,23 @@
 import { browser } from 'wxt/browser'
+import { besideToolbar } from '../../../shared/approval-window'
 
-const margin = 16
-const toolbarOffset = 80
-
-// Chrome refuses to open a window mostly off screen, and the service worker can't see the screen,
-// so the approval window moves itself: to the top right of the browser window that asked, under
-// the toolbar, kept on its own screen. Like any move, it starts Approve's wait again as it lands.
+// openWindow places the popup at the top right of the browser window when it can; this clamps it
+// onto its screen (which the service worker can't read) and moves it if Chrome had to open it
+// unplaced. Skipping the update when it already landed avoids resetting Approve's settle wait.
 export async function moveBesideToolbar(): Promise<void> {
   const [current, browserWindow] = await Promise.all([
     browser.windows.getCurrent(),
     browser.windows.getLastFocused({ windowTypes: ['normal'] }),
   ])
-  const { left, top, width } = browserWindow
 
-  if (current.id === undefined || left === undefined || top === undefined || width === undefined) {
-    return
-  }
+  if (current.id === undefined) return
 
   const area = screen as Screen & { availLeft: number; availTop: number }
   const popupWidth = current.width ?? window.outerWidth
   const popupHeight = current.height ?? window.outerHeight
+  const target = besideToolbar(browserWindow, popupWidth, popupHeight, area)
 
-  await browser.windows.update(current.id, {
-    left: within(
-      left + width - popupWidth - margin,
-      area.availLeft,
-      area.availLeft + area.availWidth - popupWidth,
-    ),
-    top: within(top + toolbarOffset, area.availTop, area.availTop + area.availHeight - popupHeight),
-  })
-}
+  if (!target || (current.left === target.left && current.top === target.top)) return
 
-function within(value: number, lowest: number, highest: number): number {
-  return Math.max(lowest, Math.min(value, highest))
+  await browser.windows.update(current.id, target)
 }

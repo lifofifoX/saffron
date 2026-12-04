@@ -7,6 +7,7 @@ import {
 } from '@saffron/provider'
 import { browser } from 'wxt/browser'
 import type { ApprovalOptions, ApprovalView, ApprovalWindowView } from '../../shared/approval-types'
+import { approvalWindow, besideToolbar } from '../../shared/approval-window'
 import { StaleReviewError } from '../services/stale-review'
 import { isTrustedPortal } from '../services/trusted-portals'
 import { failureOf, heardFailure, rejected } from './site-failures'
@@ -110,10 +111,13 @@ export async function requestApproval<Result>(
 
   if (pending.has(requestId)) {
     const windowId = await openWindow(requestId, approval.origin)
-    const entry = pending.get(requestId)
 
-    if (entry) entry.windowId = windowId
-    else await closeWindow(windowId)
+    if (windowId !== null) {
+      const entry = pending.get(requestId)
+
+      if (entry) entry.windowId = windowId
+      else await closeWindow(windowId)
+    }
   }
 
   const settled = await outcome
@@ -269,27 +273,54 @@ export function approvalWindowClosed(windowId: number): void {
   }
 }
 
-async function openWindow(requestId: string, origin: string): Promise<number> {
+async function openWindow(requestId: string, origin: string): Promise<number | null> {
   const query = new URLSearchParams({ request: requestId, origin })
+  const browserWindow = await browser.windows
+    .getLastFocused({ windowTypes: ['normal'] })
+    .catch(() => undefined)
+
+  if (!pending.has(requestId)) return null
+
+  const position = besideToolbar(browserWindow)
+  const base = {
+    url: `${browser.runtime.getURL('/approve.html')}?${query}`,
+    type: 'popup' as const,
+    width: approvalWindow.width,
+    height: approvalWindow.height,
+    focused: true,
+  }
   const created = await browser.windows
-    .create({
-      url: `${browser.runtime.getURL('/approve.html')}?${query}`,
-      type: 'popup',
-      width: 380,
-      height: 640,
-      focused: true,
+    .create(position ? { ...base, ...position } : base)
+    .catch((error: unknown) => {
+      if (position && isInvalidBoundsError(error)) {
+        if (!pending.has(requestId)) return undefined
+
+        return browser.windows.create(base)
+      }
+
+      throw error
     })
     .catch((error: unknown) => {
       pending.delete(requestId)
       throw error
     })
 
+  if (!pending.has(requestId)) {
+    if (created?.id !== undefined) await closeWindow(created.id)
+    return null
+  }
   if (created?.id === undefined) {
     pending.delete(requestId)
     throw new Error('Chrome did not open the approval window')
   }
 
   return created.id
+}
+
+// Chrome rejects bounds that sit mostly off screen (for example when a browser window is dragged
+// past an edge), and the service worker can't read window.screen to clamp ahead of time.
+function isInvalidBoundsError(error: unknown): boolean {
+  return error instanceof Error && /bounds/i.test(error.message)
 }
 
 function dropApproval(requestId: string): void {

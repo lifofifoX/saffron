@@ -1,6 +1,7 @@
 import { mayHaveGoneOutMessage, UnknownBroadcastError } from '@saffron/core'
 import { ProviderError, providerErrorCodes } from '@saffron/provider'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Browser } from 'wxt/browser'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import {
   type Approval,
@@ -19,6 +20,8 @@ import { siteWindow } from '../src/background/services/site-window'
 import { staleError } from '../src/background/services/stale-review'
 import { localPortalUrl as portalUrl } from '../src/config/portal'
 import { localContactMessage } from '../src/shared/address-book'
+import { approvalWindow } from '../src/shared/approval-window'
+import { moveBesideToolbar } from '../src/ui/pages/approve/window-position'
 
 type Deferred = {
   promise: Promise<string>
@@ -536,5 +539,98 @@ describe('an approval whose broadcast may have gone out', () => {
       code: providerErrorCodes.userRejected,
       message: pausedSiteMessage,
     })
+  })
+})
+
+describe('approval window placement', () => {
+  const fakeWindow = (fields: Partial<Browser.windows.Window>): Browser.windows.Window => ({
+    id: 1,
+    type: 'normal',
+    focused: true,
+    alwaysOnTop: false,
+    incognito: false,
+    state: 'normal',
+    ...fields,
+  })
+
+  it('opens directly beside the focused browser toolbar and retries unplaced only on invalid bounds', async () => {
+    vi.spyOn(fakeBrowser.windows, 'getLastFocused').mockImplementation((async () =>
+      fakeWindow({ left: 100, top: 40, width: 1440, height: 900 })) as never)
+
+    const first = slowRequest(deferred())
+    const firstId = await waitingRequest()
+    const createMock = vi.mocked(fakeBrowser.windows.create)
+
+    expect(createMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        width: approvalWindow.width,
+        height: approvalWindow.height,
+        left: 100 + 1440 - approvalWindow.width - approvalWindow.margin,
+        top: 40 + approvalWindow.toolbarOffset,
+      }),
+    )
+
+    await rejectApproval(firstId)
+    await first.catch(() => undefined)
+
+    // When Chrome rejects mostly off-screen bounds, retry once without left/top.
+    const previousImpl = createMock.getMockImplementation()
+    if (!previousImpl) throw new Error('Expected create mock')
+    createMock.mockImplementationOnce(async () => {
+      throw new Error(
+        'Invalid value for bounds. Bounds must be at least 50% within visible screen space.',
+      )
+    })
+
+    const second = slowRequest(deferred(), 'https://other.example')
+    const secondId = await waitingRequest(2)
+    const fallbackCall = createMock.mock.calls.at(-1)?.[0]
+
+    expect(fallbackCall).not.toHaveProperty('left')
+    expect(fallbackCall).not.toHaveProperty('top')
+
+    await rejectApproval(secondId)
+    await second.catch(() => undefined)
+  })
+
+  it('skips moving when already at the target position and clamps when overhanging the screen', async () => {
+    vi.stubGlobal('screen', { availLeft: 0, availTop: 0, availWidth: 1920, availHeight: 1080 })
+    vi.stubGlobal('window', {
+      outerWidth: approvalWindow.width,
+      outerHeight: approvalWindow.height,
+    })
+
+    try {
+      const update = vi
+        .spyOn(fakeBrowser.windows, 'update')
+        .mockImplementation((async () => fakeWindow({ id: 2 })) as never)
+
+      vi.spyOn(fakeBrowser.windows, 'getCurrent').mockImplementation((async () =>
+        fakeWindow({
+          id: 2,
+          type: 'popup',
+          left: 1144,
+          top: 120,
+          width: approvalWindow.width,
+          height: approvalWindow.height,
+        })) as never)
+      vi.spyOn(fakeBrowser.windows, 'getLastFocused').mockImplementation((async () =>
+        fakeWindow({ focused: false, left: 100, top: 40, width: 1440, height: 900 })) as never)
+
+      await moveBesideToolbar()
+      expect(update).not.toHaveBeenCalled()
+
+      // Overhanging the right edge of the display clamps onto screen.availWidth.
+      vi.spyOn(fakeBrowser.windows, 'getLastFocused').mockImplementation((async () =>
+        fakeWindow({ focused: false, left: 1000, top: 40, width: 1200, height: 900 })) as never)
+
+      await moveBesideToolbar()
+      expect(update).toHaveBeenCalledWith(2, {
+        left: 1920 - approvalWindow.width,
+        top: 120,
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
