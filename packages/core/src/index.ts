@@ -274,6 +274,7 @@ export {
   signScriptHashes,
 } from './transactions/sign'
 export {
+  assertUnlockedSiteInputs,
   committedSiteOutputs,
   completesTransaction,
   nothingToSignMessage,

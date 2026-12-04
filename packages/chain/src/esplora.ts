@@ -62,6 +62,11 @@ export type EsploraTransactionStatus = {
   blockHash: string | null
 }
 
+export type VerifiedTransaction = {
+  raw: string
+  transaction: ReturnType<typeof readRawTransaction>
+}
+
 export type EsploraClient = {
   // the network's tip, refused on mainnet when it is too far behind the clock
   tip(network: BuildNetwork): Promise<EsploraBlock>
@@ -85,6 +90,7 @@ export type EsploraClient = {
   // the raw transaction, refused unless it hashes to the txid, so no reader takes the server's word
   transactionHex(txid: string): Promise<string>
   decodedTransaction(txid: string): Promise<ReturnType<typeof readRawTransaction>>
+  verifiedTransaction(txid: string): Promise<VerifiedTransaction>
   // tx/<txid>/status answers {"confirmed":false} even for an unknown txid, so callers pair it with
   // decodedTransaction when unconfirmed to prove Esplora holds the transaction.
   transactionStatus(txid: string): Promise<EsploraTransactionStatus>
@@ -440,6 +446,8 @@ export function createEsploraClient(
     async decodedTransaction(txid) {
       return (await verifiedTransaction(txid)).transaction
     },
+
+    verifiedTransaction,
 
     async transactionStatus(txid) {
       const status = await getJson<RawStatus | null>(`tx/${txid}/status`)

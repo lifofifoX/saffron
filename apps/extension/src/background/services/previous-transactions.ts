@@ -17,7 +17,7 @@ import {
   type WalletUtxo,
 } from '@saffron/core'
 import type { WalletNetwork } from '../../shared/wallet-types'
-import { chainClients } from './chain-clients'
+import { type ChainClients, chainClients } from './chain-clients'
 import { onEndpointsChanged } from './endpoints'
 import { onLock } from './session'
 
@@ -130,12 +130,14 @@ export async function prepareSiteCoinPreviousTransactions(
   network: WalletNetwork,
   attachAll: boolean,
   trackRead?: TrackChainRead,
+  sharedClients?: Promise<ChainClients>,
 ): Promise<Map<string, string>> {
   return verifyAndFetchCoinPreviousTransactions(
     coins,
     network,
     attachAll ? needsPreviousTransaction : needsPreviousTransactionToBuild,
     trackRead,
+    sharedClients,
   )
 }
 
@@ -144,16 +146,19 @@ async function verifyAndFetchCoinPreviousTransactions(
   network: WalletNetwork,
   needsHex: (utxo: WalletUtxo) => boolean,
   trackRead?: TrackChainRead,
+  sharedClients?: Promise<ChainClients>,
 ): Promise<Map<string, string>> {
   const groups = inputsByPreviousTransaction(coins)
   const attachments = new Map<string, string>()
   const startedGeneration = cacheGeneration
-  let clients: ReturnType<typeof chainClients> | undefined
+  let clients = sharedClients
 
   async function fetchParent(txid: string, needsAttachment: boolean) {
     clients ??= chainClients(network, trackRead)
     const { esplora } = await clients
-    return needsAttachment ? esplora.transactionHex(txid) : esplora.decodedTransaction(txid)
+    return needsAttachment
+      ? esplora.verifiedTransaction(txid)
+      : esplora.decodedTransaction(txid).then((transaction) => ({ transaction, raw: undefined }))
   }
 
   await mapWithConcurrency([...groups], requestConcurrency, async ([txid, inputs]) => {
@@ -162,17 +167,18 @@ async function verifyAndFetchCoinPreviousTransactions(
     const needsAttachment = coins.some((coin) => needsHex(coin) && !coin.previousTransactionHex)
     const unconfirmed = coins.some((coin) => coin.confirmations === 0)
     const missing = coins.some((coin) => !verifiedOutputs.has(outpointOf(coin)))
-    const parent =
-      attached ||
-      (needsAttachment || unconfirmed || missing
+    const fetched =
+      !attached && (needsAttachment || unconfirmed || missing)
         ? await fetchParent(txid, needsAttachment)
-        : undefined)
+        : undefined
+    const parent = attached ?? fetched?.transaction
 
     // Always check a supplied or fetched parent against its txid, even when its outputs were cached.
     const checked = checkPreviousTransaction(inputs, parent, parent ? undefined : verifiedOutputs)
     for (const [point, output] of checked)
       rememberTransactionOutput(point, output, startedGeneration)
-    if (needsAttachment && typeof parent === 'string') attachments.set(txid, parent)
+    const raw = attached ?? fetched?.raw
+    if (needsAttachment && raw !== undefined) attachments.set(txid, raw)
   })
 
   return attachments

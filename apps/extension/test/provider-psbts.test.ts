@@ -776,12 +776,12 @@ describe('signing a whole transaction', () => {
   })
 
   it('signs what the latest view showed, even when an older load finishes after it', async () => {
-    const kept = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
-    const locked = await coin(chain.fund(await paymentAddress('receive', 0), 40_000n))
+    const first = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
+    const second = await coin(chain.fund(await paymentAddress('receive', 0), 40_000n))
     const [foreignTxid = '', foreignVout = '0'] = chain.fund(externalAddress, 5_000n).split(':')
     const psbt = psbtHex((transaction) => {
-      transaction.addInput(inputOf(kept))
-      transaction.addInput(inputOf(locked))
+      transaction.addInput(inputOf(first))
+      transaction.addInput(inputOf(second))
       transaction.addInput({
         txid: foreignTxid,
         index: Number(foreignVout),
@@ -793,15 +793,25 @@ describe('signing a whole transaction', () => {
       pay(transaction, externalAddress, 90_000n)
     })
 
-    await setOutpointLocked(outpointOf(locked), true)
+    const answerRequest = chain.fetch.getMockImplementation()
+    if (!answerRequest) throw new Error('The fake chain answers every request')
+    const held = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    chain.fetch.mockImplementation(async (url, init) => {
+      if (String(url).endsWith(`tx/${foreignTxid}/hex`)) {
+        chain.fetch.mockImplementation(answerRequest)
+        held.resolve()
+        await release.promise
+        return new Response('Not found', { status: 404 })
+      }
+      return answerRequest(url, init)
+    })
 
     const answer = call('signPsbt', { psbt })
     const requestId = await waitingRequest(page.requests.length + 1)
-    const read = chain.hold(`tx/${foreignTxid}/hex`)
     const older = approvalView(requestId).catch(() => undefined)
 
-    await read.held
-    await setOutpointLocked(outpointOf(locked), false)
+    await held.promise
 
     const latest = approvalView(requestId)
 
@@ -811,7 +821,7 @@ describe('signing a whole transaction', () => {
     // Long enough for the latest load to finish first, were it not waiting for the older one.
     await Promise.race([latest, new Promise((resolve) => setTimeout(resolve, 500))])
 
-    read.release()
+    release.resolve()
     await older
 
     expect(await older).toMatchObject({ kind: 'refused' })
@@ -2064,5 +2074,72 @@ describe('previous transaction and batch signing fast paths', () => {
       deriveSpy.mockRestore()
       parseSpy.mockRestore()
     }
+  })
+
+  it('refuses a locked input before fetching funding transactions for the rest of a batch', async () => {
+    const locked = await coin(chain.fund(await paymentAddress('receive', 0), 40_000n))
+    const other = await coin(chain.fund(await paymentAddress('receive', 1), 40_000n))
+    const foreign = chain.fund(externalAddress, 25_000n)
+    const [foreignTxid = '', foreignVout = '0'] = foreign.split(':')
+
+    await setOutpointLocked(outpointOf(locked), true)
+    await syncActiveWallet()
+
+    const firstPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(locked))
+      pay(transaction, externalAddress, 39_000n)
+    })
+    const secondPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(other))
+      transaction.addInput(
+        inputOf({
+          txid: foreignTxid,
+          vout: Number(foreignVout),
+          value: 25_000n,
+          scriptPubKey: hex.encode(parseAddress(externalAddress, network).scriptPubKey),
+        }),
+      )
+      pay(transaction, externalAddress, 64_000n)
+    })
+
+    const before = chain.requests.length
+    const refused = await refusal('signPsbts', { psbts: [firstPsbt, secondPsbt] })
+
+    expect(refused.view).toMatchObject({
+      kind: 'refused',
+      problem: expect.stringContaining('Input 0 is locked'),
+    })
+    expect(chain.requests.slice(before)).toEqual([])
+  })
+
+  it('shares a funding transaction download between a wallet input and an external input', async () => {
+    const sharedTxid = chain.payIn(
+      [
+        { address: await paymentAddress('receive', 0), value: 40_000n },
+        { address: externalAddress, value: 25_000n },
+      ],
+      true,
+    )
+    const own = await coin(`${sharedTxid}:0`)
+    const psbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(own))
+      transaction.addInput(
+        inputOf({
+          txid: sharedTxid,
+          vout: 1,
+          value: 25_000n,
+          scriptPubKey: hex.encode(parseAddress(externalAddress, network).scriptPubKey),
+        }),
+      )
+      pay(transaction, externalAddress, 64_000n)
+    })
+
+    const before = chain.requests.length
+    const result = await approved('signPsbt', { psbt })
+
+    expect(result.view.kind).toBe('sign-psbt')
+    expect(
+      chain.requests.slice(before).filter((url) => url === `${esploraUrl}tx/${sharedTxid}/hex`),
+    ).toHaveLength(1)
   })
 })

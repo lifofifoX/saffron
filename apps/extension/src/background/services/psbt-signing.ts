@@ -7,8 +7,10 @@ import {
   requestConcurrency,
   statsConcurrency,
   type TrackChainRead,
+  type VerifiedTransaction,
 } from '@saffron/chain'
 import {
+  assertUnlockedSiteInputs,
   type ChainCoin,
   committedSiteOutputs,
   type InputSignature,
@@ -35,7 +37,7 @@ import type { WalletNetwork } from '../../shared/wallet-types'
 import { loadWalletState } from '../state/state-store'
 import { accountStateFor, type WalletRecord, type WalletState } from '../state/wallet-state'
 import { ownAddressesForAccount } from './address-discovery'
-import { chainClients, withFundingReads } from './chain-clients'
+import { type ChainClients, chainClients, withFundingReads } from './chain-clients'
 import { requireUnlockedCoins } from './coin-control'
 import { type InscriptionNamer, readInscriptionNamer } from './inscription-names'
 import { ledgerPsbtSignatures } from './ledger-signing'
@@ -113,6 +115,8 @@ export async function reviewSitePsbts(
       )
     }
 
+    assertUnlockedSiteInputs(site, context.lockedOutpoints)
+
     return { request, site, readOutpoints }
   })
 
@@ -129,31 +133,56 @@ export async function reviewSitePsbts(
     }
   }
 
+  const attach =
+    record.kind === 'ledger' ? needsPreviousTransaction : needsPreviousTransactionToBuild
+  const signedTxids = new Set(
+    allSigningCoins.filter(needsPreviousTransaction).map((coin) => coin.txid),
+  )
+  const sharedTxids = new Set(
+    allReadOutpoints
+      .map((outpoint) => outpoint.split(':')[0] ?? '')
+      .filter((txid) => signedTxids.has(txid)),
+  )
+  const needsRawTxids = new Set(
+    allSigningCoins
+      .filter((coin) => attach(coin) && !coin.previousTransactionHex)
+      .map((coin) => coin.txid),
+  )
+
   const needsOtherWallets = parsed.some(
     ({ site }) => site.requiresPreviousOutputs && site.otherInputs.length > 0,
   )
   const [coinFundingHexes, allPreviousOutputs, otherWallets, { ord }] = await withFundingReads(
-    (trackRead) =>
-      Promise.all([
+    (trackRead) => {
+      const sharedClients =
+        sharedTxids.size > 0
+          ? chainClients(network, trackRead).then((clients) => ({
+              ...clients,
+              esplora: readingSharedParentsOnce(clients.esplora, sharedTxids, needsRawTxids),
+            }))
+          : undefined
+
+      return Promise.all([
         prepareSiteCoinPreviousTransactions(
           allSigningCoins,
           network,
           record.kind === 'ledger',
           trackRead,
+          sharedClients,
         ).catch(rethrowAsChainRead),
         loadPreviousOutputs(
           allReadOutpoints,
           network,
           { suppliedParents, skipTransactionLimit: true },
           trackRead,
+          sharedClients,
         ),
         needsOtherWallets ? otherWalletsOf(state, record, network) : null,
         chainClients(network),
-      ]),
+      ])
+    },
   )
 
-  const attach =
-    record.kind === 'ledger' ? needsPreviousTransaction : needsPreviousTransactionToBuild
   const reviewed: Omit<ReviewedPsbt, 'named'>[] = []
   const spenders = new Map<string, number[]>()
 
@@ -475,11 +504,62 @@ export function readPreviousOutputs(
   return trackRead ? read(trackRead) : withFundingReads(read)
 }
 
+// One PSBT (or batch) can spend both a wallet input and an unsigned input from the same parent.
+// Share the verified download only for those shared txids, and retain raw hex only when an input
+// needs it attached so single-reader reveals are freed as soon as they are verified.
+function readingSharedParentsOnce(
+  esplora: EsploraClient,
+  sharedTxids: ReadonlySet<string>,
+  needsRawTxids: ReadonlySet<string>,
+): EsploraClient {
+  const sharedWithRaw = new Map<string, Promise<VerifiedTransaction>>()
+  const sharedDecoded = new Map<string, Promise<VerifiedTransaction['transaction']>>()
+
+  function readWithRaw(txid: string) {
+    const existing = sharedWithRaw.get(txid)
+    if (existing) {
+      sharedWithRaw.delete(txid)
+      return existing
+    }
+    const read = esplora.verifiedTransaction(txid)
+    sharedWithRaw.set(txid, read)
+    return read
+  }
+
+  function readDecoded(txid: string) {
+    if (needsRawTxids.has(txid)) return readWithRaw(txid).then(({ transaction }) => transaction)
+    const existing = sharedDecoded.get(txid)
+    if (existing) {
+      sharedDecoded.delete(txid)
+      return existing
+    }
+    const read = esplora.decodedTransaction(txid)
+    sharedDecoded.set(txid, read)
+    return read
+  }
+
+  return {
+    ...esplora,
+    transactionHex(txid) {
+      return sharedTxids.has(txid)
+        ? readWithRaw(txid).then(({ raw }) => raw)
+        : esplora.transactionHex(txid)
+    },
+    decodedTransaction(txid) {
+      return sharedTxids.has(txid) ? readDecoded(txid) : esplora.decodedTransaction(txid)
+    },
+    verifiedTransaction(txid) {
+      return sharedTxids.has(txid) ? readWithRaw(txid) : esplora.verifiedTransaction(txid)
+    },
+  }
+}
+
 async function loadPreviousOutputs(
   outpoints: readonly string[],
   network: WalletNetwork,
   { marketRoots, suppliedParents, skipTransactionLimit }: PreviousOutputOptions,
   trackRead: TrackChainRead,
+  sharedClients?: Promise<ChainClients>,
 ): Promise<Map<string, PreviousOutput>> {
   if (outpoints.length === 0) return new Map()
 
@@ -491,7 +571,7 @@ async function loadPreviousOutputs(
   }
 
   const startedGeneration = verifiedOutputsGeneration()
-  const { esplora, ord } = await chainClients(network, trackRead)
+  const { esplora, ord } = await (sharedClients ?? chainClients(network, trackRead))
   type GroupedEntry = {
     txid: string
     inputs: { outpoint: string; vout: number; position: number }[]

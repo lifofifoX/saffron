@@ -2359,7 +2359,8 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
 - **Approval-time review** (Phase 3; `signMiniscriptTransaction` is reviewed as section 9 says).
   Saffron decodes a site's PSBT locally (`site-psbt.ts` in core) and trusts nothing it says about the wallet's coins:
   - **Own inputs.** An input is the wallet's when its outpoint is a coin of the latest sync, and its explicit selection allows a plain dust input under Send's rules for picked coins (`spendProblem`, `inscriptionCoinProblem`).
-    Pending or protected coins get a signing warning. User locks are enforced again on approval.
+    Pending or protected coins get a signing warning.
+    User locks are checked on each parsed PSBT before scheduling funding reads (`assertUnlockedSiteInputs`) and enforced again on approval (`requireUnlockedCoins`).
     Saffron writes those inputs' fields itself from the coin and its checked funding transaction (`inputUpdate`, `prepareSiteCoinPreviousTransactions`, which batches and deduplicates across all PSBTs in a request and reuses verified outputs of confirmed coins from the current unlocked session while rechecking unconfirmed parents), every one before it signs, preserving opaque records, sequence, PSBTv2 lock times and the requested sighash, and refuses an input whose `witnessUtxo` claims another coin.
     It checks each parent’s outputs as the parent arrives and keeps its raw transaction only when a Legacy or Ledger input needs it attached.
   - **Outputs.** An output has an address only when its script is, byte for byte, the script that address writes (`addressOfScript` in core).
@@ -2382,7 +2383,7 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
     btc-signer reads every input's coin for a Taproot signature, whatever its sighash, so a Taproot listing beside an input that doesn't carry its coin is refused.
   - **A whole signature** fixes the transaction.
     Saffron reads each distinct funding transaction for the inputs it doesn't sign once across all PSBTs in the request, checks its txid and uses the same decoded outputs for all its referenced outputs (`readPreviousOutputs`, pairing `esplora.transactionStatus` with `esplora.decodedTransaction`, overlapping `esplora.outputSpenders` for market roots, running cached confirmed status checks at `statsConcurrency` without re-downloading `/hex`, and enforcing each PSBT's own `suppliedParents`).
-    Wallet inputs and external inputs share six full transaction downloads at a time, including cached parents whose status is unconfirmed.
+    Wallet inputs and external inputs share six full transaction downloads at a time, including cached parents whose status is unconfirmed, and share one in-flight download per txid when both spend outputs of the same parent (`readingSharedParentsOnce`).
     Status checks keep their own concurrency.
     A spent market root fails the review as soon as Esplora returns its spenders.
     On failure the review stops starting requests and holds the site's approval slot until its active funding reads finish.

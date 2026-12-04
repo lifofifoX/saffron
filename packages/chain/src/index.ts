@@ -81,6 +81,7 @@ export {
   TooManyUtxosError,
   transactionCountOf,
   txidPattern,
+  type VerifiedTransaction,
 } from './esplora'
 export { type FeeOptions, feeOptionsOf, noFeeEstimatesMessage, roundFeeRate } from './fees'
 export {

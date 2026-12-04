@@ -282,6 +282,31 @@ export type SitePsbtCheck = {
   otherWalletName: (address: string) => string | null // of the user's other wallet it belongs to
 }
 
+function lockedInputMessage(index: number): string {
+  return `Input ${index} is locked. Unlock it in Coins to sign.`
+}
+
+// Reject known user locks on a parsed PSBT before any funding or indexer reads start.
+export function assertUnlockedSiteInputs(
+  site: Pick<SitePsbt, 'signing' | 'otherInputs' | 'requiresPreviousOutputs'>,
+  lockedOutpoints: ReadonlySet<string>,
+): void {
+  let lowest: number | undefined
+  for (const { index, coin } of site.signing) {
+    if (lockedOutpoints.has(outpointOf(coin)) && (lowest === undefined || index < lowest)) {
+      lowest = index
+    }
+  }
+  if (site.requiresPreviousOutputs) {
+    for (const { index, outpoint } of site.otherInputs) {
+      if (lockedOutpoints.has(outpoint) && (lowest === undefined || index < lowest)) {
+        lowest = index
+      }
+    }
+  }
+  if (lowest !== undefined) throw new Error(lockedInputMessage(lowest))
+}
+
 // What the window shows. A listing signature is reviewed alone: it lets anyone take the coin by
 // paying the output at its index, whatever else the PSBT holds. A whole signature fixes the
 // transaction, so its fee, its sat-flow and where every inscription lands are known.
@@ -309,7 +334,7 @@ export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtRe
     const outpoint = `${hex.encode(input.txid ?? new Uint8Array())}:${input.index}`
     const coin = signed.get(index)?.coin ?? null
     if ((coin || site.requiresPreviousOutputs) && check.context.lockedOutpoints.has(outpoint))
-      throw new Error(`Input ${index} is locked. Unlock it in Coins to sign.`)
+      throw new Error(lockedInputMessage(index))
     if (coin) spendWarnings(index, coin, spendContext).forEach(policyWarning)
     const previous = coin ?? check.previousOutputs.get(outpoint)
 
