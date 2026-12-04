@@ -220,9 +220,8 @@ Vault (password and/or passkeys)
  └─ Wallet state     records (name and kind, plus master key fingerprint and account xpubs for a
                      seed, the public key and address type for a private key, or the device's
                      fingerprint, network and two account xpubs for a Ledger), and each network's
-                     address indexes, locks, coin labels, connected sites, signed listings, the
-                     portal transactions the seed cosigned, the sends Saffron built and the SVGs
-                     that drew too long
+                     address indexes, locks, coin labels, connected sites, the sends Saffron
+                     built and the SVGs that drew too long
 ```
 
 Miniscript wallets (Phase 2): a miniscript wallet is a subwallet of a seed wallet.
@@ -318,6 +317,7 @@ Versions 1 and 2 open with an empty book, and version 1's `portalLink` becomes `
 It also reads an invite link only another build would keep as none (Data model, above).
 A damaged state or wallet secret is refused with an error too.
 Account states saved before a field existed still read, with that field empty.
+When opening an older wallet, Saffron carries forward the receive addresses reserved for listing payouts and drops the old listing and cosigning records on its next wallet-state write.
 
 ### Biometric and passkey unlock (from Phase 1)
 
@@ -483,7 +483,7 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
   - Its place among them, under the address on the **Bitcoin** tab, says which one shows (**Address 5 of 5**), with the mark **Used** on one a sync has found paid, and opens **Bitcoin addresses** (`PaymentAddressesScreen` in `ui/pages/popup/payment-addresses-screen.tsx`).
     Like **Protected addresses** it is Receive's own page, so its Back returns to Receive, and a failed sync closes it.
     It lists previously issued and paid addresses in index order, including reservations within the recovery window.
-    A row marked **Reserved for payout** can be inspected and has no copy button or QR code, even after the wallet drops the original listing from its history.
+    A row marked **Reserved for payout** can be inspected and has no copy button or QR code.
     Older accounts recorded only the highest reserved index, so Receive marks the other rows through that index **Previously reserved range** and also withholds copy and QR.
     Addresses outside the confirmed window stay visible for their history with QR and copy disabled.
     Receive labels them **History only** and directs payers to addresses with a copy button in **Bitcoin addresses**.
@@ -514,13 +514,13 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     A refusal leaves the menu open while its rows reload.
     The rows are one wallet's on one network, so the menu starts over, closed, once its page shows another: a switch made in another window leaves no row of the wallet before it to copy while the new wallet's are read.
     Home offers the menu where Receive would show an address: after a first sync, while the last sync didn't fail, and for a miniscript wallet once its backup is saved.
-- **Payment lane, change side.** Change goes to the first index after the highest one used or reserved on the internal chain (`/1/*`) that no transaction signed for the portal still holds (section 9), within the gap of 20 past the last index a sync found used.
-  Reserved and held indexes don't move that window, so when the next index would land past it the send is refused (`changeWindowFullMessage`, `freeChangeIndex` in core) until a sync finds one of them used.
+- **Payment lane, change side.** Change goes to the first index after the highest one used or reserved on the internal chain (`/1/*`), within the gap of 20 past the last index a sync found used.
+  If reservations fill that window, the send is refused (`changeWindowFullMessage`, `freeChangeIndex` in core) until a sync finds one of them used.
   Known low: a send that would pay no change, such as **Max**, is refused then too, since a plan takes its change address before it knows whether it pays change (`changeTarget`).
   A speed up of a send that pays change takes no index: its change goes where that send paid its own (section 8, **Speed up and Cancel**), so bumping one send again and again leaves the window where it was.
   Known low: a sync keeps a change index used after the mempool drops the one transaction that paid it, so the window counts from it; 20 indexes in a row left that way, each seen by a sync, as by sends that expired or children whose parent its payer replaced, put the next change where a restore's scan of the chain doesn't reach.
   The index is reserved only after a successful broadcast, so cancelled, expired or rejected sends don't use indexes up.
-  If the next change index moved since the review was built (a sync found it used, another send reserved it, or a signing for the portal took it), confirming is refused and the send has to be reviewed again.
+  If a sync or another send takes the change index shown in the review, the user must review the send again.
   A child of a coin on a receive address takes two, the coin's then the next free one for its change, confirming checks both, and the last it pays is reserved (CPFP, section 8).
 - **Scanning.**
   - Each sync checks every address of each chain not yet known to be used, from the first one until 20 addresses in a row past the last used one have no transactions, mempool included.
@@ -692,7 +692,6 @@ interface OrdClient {      // ord server, Accept: application/json
   Nor does a read that fails, or a request the server refuses: a site that hears why its request failed hears `-1003` with Saffron's own words, "Saffron couldn't read the chain, or its server refused the request.", whichever method asked, with a window or without (`chainFailure` in `background/provider/site-failures.ts`).
   The reason stays with the user, in a window where one is open, since it is partly the server's: the reason for an answer Saffron found invalid, or for a tip too old, names the server it came from, the reason for an HTTP error quotes the first 200 characters of what the server answered, which can name the server or repeat the request's path, an address in it included, and an answer that isn't JSON fails in words that quote it.
   Each of those is a `ChainError` (`packages/chain/src/http.ts`), and so is a sync's failure that quotes one and a read made for a site (`ChainReadError`): `failureOf` answers any of them with that sentence wherever it surfaces, and `heardFailure` puts the sentence in place of any other words under `-1003`, Saffron's own included, such as that the server gave no fee estimates.
-  A push with no window that the node refuses in words Saffron doesn't know (**Lost broadcasts** has the ones it knows) so shows its reason nowhere.
   A read that fails in Saffron's own words alone, such as an address with more coins than the server lists, isn't a `ChainError`: where no read made for a site wraps it, a site that hears why hears those words with `-32603`.
 - **Unknown transactions.** `tx/:txid/status` answers `{"confirmed":false}` even for a txid Esplora never saw, so `transaction` reads `tx/:txid`, which answers 404.
 - **No HTTP caching.** Esplora answers live endpoints with `cache-control: max-age`, so every chain request uses `cache: 'no-store'`.
@@ -1395,7 +1394,7 @@ Built in milestones 3, 4 and 6:
     For the other coins the read doesn't list, Saffron reads their spenders, 50 coins per request as the search reaches them, and the transaction in the mempool spending each, two more reads per transaction, and refuses unless this one spends every coin of it, since otherwise that one would be dropped and its other coins go free for another transaction.
     It also refuses one that a transaction in the mempool spends along with coins that aren't the wallet's.
     The first such coin that no transaction in the mempool spends ends the reads, and the check refuses it, so junk coins cost at most two reads; a first coin missing from the read counts only when one of those reads found the transaction spending it.
-    The window names each transaction it replaces, in the mempool or signed earlier.
+    The window names each mempool transaction it replaces.
     A coin one of Saffron's own sends spends stays out, as it does of every read.
     The path must be one the engine can finalize (`signablePaths`) and need at least one of the seed's keys.
     A path with hash locks is signed like any other; whoever broadcasts adds the secrets.
@@ -1406,39 +1405,22 @@ Built in milestones 3, 4 and 6:
   - A problem shows in the window with Approve off.
     A trusted portal can hear why the transaction was refused, with the privacy rules for local contacts in [Provider errors](provider-spec.md#errors).
     A transaction that doesn't parse, or a path that isn't in the engine's path shape (`parseSpendPath`), is refused before any window opens.
-    Saffron also refuses change at the change address of an earlier signed transaction that can still confirm and shares no coin with this one, since both could pay it, and a transaction that spends some coins of such a transaction but not all of them.
-    That refusal names the transaction: Saffron keeps it until a block spends one of its coins, also once the portal has let it go (cancelled, failing its check, or left behind when the wallet was set up again), and signs a transaction that spends all of its coins, such as a send of everything on the path.
-    A signed transaction can still confirm until a block spends one of its coins: a transaction in the mempool spending them may be that one, or one it replaces, such as the transaction a signed bump replaces.
   - The window shows the wallet, where the coins go, the fee and rate, what leaves the wallet, how many inscriptions move, the path and which of the seed's keys sign, and the txid.
     It labels bitcoin paid back to the wallet and warns when an output pays its ordinals address.
     Saffron checks the final transaction's external outputs against the address book and requires acknowledgment of contact warnings before signing, including when the recipient was entered in the portal.
     If an inscription goes to the signing wallet's own Bitcoin receive address, the window shows the inscription and destination without a lane warning or acknowledgment for that output, even if a contact lists the address as protected.
-    Signatures stay valid until the coins are spent, so it warns about each transaction signed earlier for this wallet that can still confirm and shares no coin with this one: both could confirm.
-  - Saffron refuses change at an index one of its own sends reserved, unless a transaction it signed for the portal holds that index, such as the one a bump keeps the change of.
-    On approval it checks its locks and reservations again ("Saffron sent from this wallet to this change address meanwhile"), applies the rules on transactions it signed earlier again, so one signed in another window meanwhile counts, and reads the change address from Esplora again, refusing when a transaction paid it while the window was open.
+  - Saffron checks that its own sends have not reserved the change index.
+    On approval it rechecks the coin locks and reservation and reads the change address from Esplora again.
     It also refuses when a broadcast of Saffron's own spent one of the coins while the window was open, such as a send from the popup along a path the seed signs alone ("A coin this spends went out in another send meanwhile", `spentElsewhere`, **Pending spends** in section 7): Esplora may still list the coin, and cosigners could broadcast what Saffron signed to replace that send.
     A broadcast of this transaction, or of one the window said it replaces, doesn't count.
-    It then signs the engine's digests with the seed's keys on the path, as a send does, and keeps only what `collectSignatures` accepts.
-    It returns those signatures, not a transaction.
-    It records the txid, its coins, its change index, the time and what leaves the wallet in the wallet's account state (`cosigned`, pruned at the next signing once a block spends any of an entry's coins).
-    Saffron's own sends then take the first change index past the used and reserved ones that no recorded transaction holds (`freeChangeIndex` in core), so an abandoned transaction with change near the end of the gap can't push the next change out of reach of a scan.
-    With all 20 indexes of the gap held, sends stop with an error.
+    It signs the engine's digests with the seed's keys on the path and returns the signatures that `collectSignatures` verifies.
 - **Known lows.**
   - Two imports running at once can both pass the duplicate check.
   - A seed key written with another fingerprint isn't seen as local, so the counter can later offer it again.
   - With nothing used yet, Saffron can issue payment index 19, receive index 20, which a cosigner wallet scanning receive 0 to 19 with a gap of 20 won't find until an earlier address is used.
   - A request whose first coin Saffron's read doesn't list costs two reads for each wallet with the path, and one replacing transactions in the mempool two more per transaction, one spenders read per 50 coins and one read per transaction that paid them, before Saffron refuses it.
-    Every request also reads the spender of each coin of a recorded transaction that the read doesn't list.
     A wallet holding the first coin is read again for each candidate wallet.
   - The window names each transaction a request replaces, and the transactions in the mempool spending its outputs, which go with it (one more spenders read per 50 replaced transactions), but not what those paid, nor their own children.
-  - The spenders `coinsSpentInMempool` just read are read again to see whether a block spends a recorded transaction's coins, so a bump of a large transaction Saffron signed costs one more read per coin.
-  - Saffron knows only the transactions it signed.
-    When one this seed didn't sign paid a change index and then left the mempool without a replacement, a request paying that index again is signed, so if that one is broadcast again both pay one address.
-    An honest portal still holds that change, since the transaction shows as ready again.
-    Likewise, a relay that shows different members different proposals can have two groups of signers sharing no key (the owner and the recovery keys, say) each sign a transaction paying one change index, which then both confirm and pay one address.
-  - The window's warning about earlier signed transactions isn't refreshed on approval, so one signed in another window while this one was open isn't named, though the rules above still hold against it.
-  - Approvals don't wait for each other.
-    Two windows from different sites approved within the moment it takes to read the change address and sign both pass those rules, since neither has recorded yet, so two transactions sharing no coin can each pay one change index.
   - Signing a transaction near the size nodes relay takes Saffron a few seconds (about 5 for 1,700 Taproot inputs on a recent laptop), during which its service worker answers nothing else.
   - Saffron's own sends aren't held to the size nodes relay, so a send of thousands of coins takes long to sign and finalize (rust-miniscript's interpreter checks each signature against a fresh sighash pass) and is then refused at broadcast.
   - Saffron hides the coins of its own sends for 30 minutes after the broadcast, or until Esplora shows that another transaction replaced the send (**Pending spends** in section 7).
@@ -1909,7 +1891,7 @@ A handoff, in `?open=<handoff>` and the methods that take one, is a one-time val
   The card of every proposal still taking signatures says which inscriptions it moves.
   Change takes the first index past the wallet's last used one that no proposal that can still confirm holds (`freeChangeIndex` in core), within the gap of 20.
   An open proposal holds its change index, and so does one in the mempool.
-  A replaced one holds its own only while its check passes and a signature verifies, since until a replacement confirms it can confirm with the signatures it has; Saffron likewise holds the change of every transaction it signed that can still confirm.
+  A replaced proposal holds its change index while its check passes and a signature verifies, because it can still confirm.
   A claim in an invalid, cancelled or unsigned replaced proposal holds nothing.
   A transaction already proposed along the same path is refused with a message, since the fold keeps the first proposal per pair; when that one was cancelled, the message says to sign it, which reopens it.
   A replacement is predictable (the same payment at one of three fees), so a member without a key can post it first: along another path it is a proposal of its own that ranks by what it pays, so it changes nothing, and posted and cancelled it gets signed instead.
@@ -2196,7 +2178,7 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
   A call goes over the same bridge as the internal method `wbip`, with `{ method, params }`; `provider-port.ts` hands it to `wbipHandlers` (`wbip-handlers.ts`, `wbip-signing.ts`), each of which calls the handler of the common method that does the same and reshapes its answer, so WBIP adds no window and no rule of its own.
   The page turns the answer into a JSON-RPC response, mapping the code with `wbipCodeOf` (`packages/provider/src/wbip.ts`), and turns `accountsChanged` and `disconnect` into WBIP's events.
   A site can listen for `networkChange` too, which never comes, since Saffron runs one network (section 14).
-  A WBIP `signPsbt` with `broadcast` refuses in its view a PSBT Saffron doesn't complete (`completesTransaction` in core), and broadcasts in the approval as `pushPsbt` would for a transaction Saffron completed.
+  A WBIP `signPsbt` with `broadcast` refuses in its view a PSBT Saffron doesn't complete (`completesTransaction` in core), and broadcasts the completed transaction as part of the signing approval.
 - **Messages** (Phase 3).
   `signMessage` and `multiSignMessage` validate each message before opening the window. The window shows every message and the protected address that signs it. Approval checks the primary again, including its confirmed history beyond the first 20 addresses. Before releasing signatures, Saffron checks that the grant, wallet, primary and vault session still match the approval.
   Connect's approval checks the account it showed the same way.
@@ -2213,19 +2195,17 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
   The site sizes `toSignInputs` and each entry's `sighashTypes` too, and every entry is read there, so a list of more than 2,500 entries (`maximumToSignInputs` in `psbt-params.ts`) or 16 types (`maximumSighashTypes`) answers `-32602` with none read.
   WBIP's `signInputs` groups indexes by address, so Saffron applies the same limit to both the number of address groups (including empty ones) and the total number of indexes before reading any index.
   While Saffron is locked it can't tell whether the site is connected, so the PSBTs of any site that holds its slot are decoded, and one it can't read answers `-32602` with no window, as while unlocked.
-  `pushTx` and `pushPsbt` decode their one transaction, up to 1,000,000 characters, in the same place (`check` in `pushForSite`), and before it only while the active wallet has a completed transaction still to push (`hasSignedForSite` in `services/psbt-signing.ts`): that one goes out with no window, whatever the site's slot or pause, and with none on the list no push can be one.
-  Saffron checks one push at a time per site against the completed transactions and accepts up to one signing batch of pushes for that check, including the one being checked.
-  A match frees the next check before it broadcasts, and a miss leaves the stored list alone.
-  A decoding error goes through the slot check, so another site's completed transaction never changes which error the caller receives.
+  `pushTx` and `pushPsbt` likewise decode their one transaction, up to 1,000,000 characters, once the site holds its slot (`check` in `pushForSite`).
   A Legacy coin gets its funding transaction for the review (`withLegacyPreviousTransactions`), since the sync doesn't keep it and the coin's input can't be written without it.
   Approving checks the connection and the coins' locks again, takes each coin's key (`coinKeys`, as Send does), signs what the window showed and wipes the keys.
-  A listing goes into the account state's `listings` (outpoint, payment address and value, when), dropped once its coin leaves the read; a completed whole transaction eligible for broadcast goes into session storage by txid with the wallet and network, up to the last 100.
-  That read is the signing wallet's own (`siteSync`): if Saffron switched wallets in the moment since approving checked, the request fails, the site gets nothing signed, and no listing is dropped against another wallet's coins.
+  A signing-only request returns the signed PSBT in the site's encoding.
+  For a combined sign-and-broadcast request or a separate `pushPsbt`, `finalTransactionOf` in `provider/psbt-handlers.ts` extracts the raw transaction from the finalized PSBT.
+  Saffron keeps only the wallet address reservations needed to avoid reuse (section 6).
   Signing a whole transaction or a partial payment drops the cached read so the next send checks for a spend the site broadcast elsewhere.
   A listing goes out only once someone buys it, so signing one keeps the read.
 - **Broadcasting** (Phase 3).
-  `pushTx` and `pushPsbt` broadcast at once a transaction whose txid Saffron completed and approved for broadcast this session for the active wallet and network, the first time: the txid comes off the list as it's pushed.
-  Any other, or that one pushed again, opens the Broadcast window (`services/site-broadcast.ts`), which shows its outputs against the wallet's own addresses, one with no address by its script whole (**Outputs** in section 12), its txid, and warns when it spends the wallet's coins.
+  `pushTx` and `pushPsbt` each open a Broadcast window, including for a transaction Saffron just signed.
+  The window shows the txid and the outputs, labels the wallet's own addresses, shows the full script for an output with no address (**Outputs** in section 12), and warns when the transaction spends the wallet's coins (`services/site-broadcast.ts`).
   The window takes a fresh wallet read and calls `reviewInscriptionDestinations`, which signing also uses to trace wallet inscriptions from verified input amounts to their destinations.
   A carrier that goes whole to someone else shows its inscriptions and the recipient address.
   A carrier that lands on an unprotected payment address of the wallet gets the same warning as in the signing window (section 8).
@@ -2237,13 +2217,14 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
   When every value is known, the window shows the fee and its rate at the final transaction’s virtual size.
   If the fee is unknown or ord has yet to index a wallet input, approval refreshes the wallet and compares the new Broadcast view to the one shown.
   A change requires the site to request approval again.
-  Only a transaction Saffron completed is read before a window, once for each one the user approved, so several can go out together; any other is read as its window loads, in the site's one slot, so a site's pushes can't make Saffron flood Esplora.
-  A review Saffron can't finish answers with its code (Saffron's own transaction) or shows its reason alone in the window (`broadcastOrRefused` in `psbt-views.ts`): `-1003` for a read that failed, `-1004` for a lock during it.
+  The window reads the chain while the site holds its one slot.
+  A review that fails shows its reason in the window (`broadcastOrRefused` in `psbt-views.ts`).
+  The site hears `-1003` for a failed read or `-1004` for a lock during the read.
   Broadcasting records the wallet's coins it spends as pending, with its txid, and drops the sync, so the next read sees it.
   The read leaves coins spent in the mempool out, so a transaction spending a coin another transaction spent, whether Esplora lists that spender (`outputSpenders`) or it is a broadcast of Saffron's Esplora may not list yet (pending under another txid), is refused when it's reviewed and again just before it goes out, rather than shown as spending none of the wallet's coins and then replacing that transaction, perhaps the user's own send.
   Asking Esplora keeps this after a lock, a restart or the end of the pending record.
   The same transaction pushed again isn't refused.
-  With no window, a refusal answers with the code a window would give for it (`siteProblemOf`); a node refusing the transaction answers `-32602` when Saffron has words for its reason (`broadcast-rejections.ts`) and `-1003` otherwise, in the words every `-1003` carries (**Privacy** in section 7), and a broadcast that may have gone out (**Lost broadcasts** in section 7) answers `-1005` with that message, as the Broadcast window does once it closes.
+  A broadcast that may have gone out (**Lost broadcasts** in section 7) answers `-1005` once the Broadcast window closes.
 - **Sends** (Phase 3).
   `sendBitcoin` and `sendInscription` build the send with Send's own planners (`services/send-plans.ts`), with no picked coins, along no spend path (a miniscript wallet's along each path its seed completes alone, Connections above), against a sync at most 15 seconds old, at the site's rate or Esplora's middle one (`services/site-send.ts`).
   The plan stays with its window, not as the popup's review, so a site can't replace a send the user is reviewing.
@@ -2428,9 +2409,7 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
     A window of several PSBTs groups these lists by PSBT and input after the warnings.
     The portal's page of a proposal names what it moves the same way, by ID alone, for the members who didn't make it.
     Send's notices about the coins of a fee bump keep the short form (`describeInscriptions`), since no site chose those.
-  - **Earlier listings.** A later signing review shows the payout of a listing the wallet previously signed for the same coin.
-    A lot spends all its inputs together, so spending another coin from the lot can prevent settlement.
-  - **The window.** Warnings about the user's coins and earlier listings come first.
+  - **The window.** Warnings about the user's coins come first.
     A single input can have multiple warnings, including when it spends a protected coin whose inscriptions are unknown.
     Notices about other coins are grouped by outcome (`ownNotices` and `otherNotices` in `SitePsbtReview`).
     A listing shows its warnings before the coins it lists, and a whole transaction shows its cost, warnings and affected wallet inscriptions before the outputs.
@@ -2585,7 +2564,7 @@ How the snapshot works:
 - Four end-to-end checks hold part of the budget (`e2e/performance.spec.ts`): the popup's first paint and balance with the service worker running, its first paint with the service worker stopped, its first paint of a Send draft it opens again on, which must show Send by then, and the size of the scripts the sandbox page and a wallet page start with, plus the sandbox page's stylesheet (`startingScriptBytes` and `startingStyleBytes` in `e2e/built-scripts.ts`, each of which fails for a page that names none).
   On CI's shared runners, which draw about twice as slowly, the time budgets are three times as long (`runnerSlowdown`), so there they catch only a paint that got much slower.
   A test in core fails if loading it builds a taproot output (`packages/core/test/load-cost.test.ts`): that multiplies a curve point, which takes milliseconds in every page and keeps core's code in the sandbox page's script.
-- At rest, besides the sealed snapshots, only address indexes (used, issued, reserved, and the ordinals ones added and chosen), whether a sync has scanned the account yet, locks, coin labels, the cosigned portal transactions, the connected sites, the listings, the sends Saffron built and the marks of SVGs that drew too long persist, in the encrypted wallet state.
+- At rest, besides the sealed snapshots, only address indexes (used, issued, reserved, and the ordinals ones added and chosen), whether a sync has scanned the account yet, locks, coin labels, the connected sites, the sends Saffron built and the marks of SVGs that drew too long persist, in the encrypted wallet state.
 
 ## 14. Networks
 

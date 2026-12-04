@@ -170,6 +170,47 @@ describe('stored wallet state', () => {
     expect((await loadWalletState()).accountStates[key]).toEqual(account)
   })
 
+  it('drops signing records and preserves receive indexes previously reserved through a listing', async () => {
+    const [seed] = state.wallets
+    if (seed?.kind !== 'mnemonic') throw new Error('No seed wallet')
+    const ledger = {
+      id: 'ledger',
+      name: 'Nano',
+      kind: 'ledger',
+      network: 'regtest',
+      fingerprint: 'f5acc2fd',
+      accounts: seed.accounts[1],
+    }
+    const payout = await paymentAddress('receive', 1)
+    const change = await paymentAddress('change', 2)
+    const kept = { issuedReceiveIndex: 3, futureField: [7] }
+    const history = {
+      listings: [payout, payout, externalAddress, change, null].map((address, index) => ({
+        outpoint: `${'aa'.repeat(32)}:${index}`,
+        address,
+        value: '50000',
+        signedAt: 1,
+      })),
+      cosigned: [
+        { txid: 'ab'.repeat(32), outpoints: [], changeIndex: 4, leaving: '1000', signedAt: 1 },
+      ],
+    }
+    const saved = {
+      ...state,
+      wallets: [...state.wallets, ledger],
+      accountStates: {
+        [`${seed.id}:regtest`]: { ...kept, ...history },
+        'ledger:regtest': { ...kept, ...history, reservedReceiveIndexes: [4] },
+      },
+    }
+    const migrated = parseWalletState(saved)
+    expect(migrated.accountStates).toEqual({
+      [`${seed.id}:regtest`]: { ...kept, reservedReceiveIndexes: [1] },
+      'ledger:regtest': { ...kept, reservedReceiveIndexes: [1, 4] },
+    })
+    expect(parseWalletState(migrated)).toEqual(migrated)
+  })
+
   it('reads a stored address book and refuses damaged entries', () => {
     const entry = {
       id: 'contact-1',

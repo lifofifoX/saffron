@@ -292,7 +292,7 @@ describe('transaction IDs and outpoints', () => {
     expect(sent?.children[0]?.textContent).toBe('0123')
   })
 
-  it("name an approval's earlier transaction by its short ID", async () => {
+  it("name an approval's mempool replacement by its short ID", async () => {
     const view: Extract<ApprovalView, { kind: 'miniscript-transaction' }> = {
       kind: 'miniscript-transaction',
       origin: 'https://portal.example',
@@ -313,8 +313,7 @@ describe('transaction IDs and outpoints', () => {
         leaving: '1200',
         inscriptions: [],
         inscriptionCount: 0,
-        earlier: [{ txid: earlierTxid, leaving: '900' }],
-        replaces: [],
+        replaces: [earlierTxid],
         drops: [],
       },
     }
@@ -326,7 +325,7 @@ describe('transaction IDs and outpoints', () => {
 
     await show(h(TransactionApproval, { view, actions }))
 
-    expect(screen().textContent).toContain(`You signed ${shortTransactionId(earlierTxid)},`)
+    expect(screen().textContent).toContain(`Replaces ${shortTransactionId(earlierTxid)}.`)
     expect(screen().querySelector('[data-testid="approval-txid"]')?.textContent).toBe(txid)
   })
 

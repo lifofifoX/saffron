@@ -138,7 +138,7 @@ Each milestone ships with its tests and docs in its own commit.
   The shared UI tokens and components moved to `packages/ui`.
   An end-to-end test runs the relay and the portal locally: two Saffron profiles set up a 2-of-3 `tr` with a pasted third key, both portals show the same addresses, and both Saffrons show the same address 0.
 - Milestone 6 is built: wallet events for proposals, signatures and cancels; each member reads the wallet and checks every proposal and signature itself (`planFromTransaction` in core, `collectSignatures` in the engine); proposing, replacing at a higher fee, signing with Saffron or with a PSBT file, and broadcasting from any member.
-  Saffron's `signMiniscriptTransaction` rebuilds the transaction from its own reads, warns about earlier signed transactions that could still confirm, and returns signatures.
+  Saffron's `signMiniscriptTransaction` rebuilds the transaction from its own reads and returns the approved signatures.
   End-to-end tests spend a 2-of-3 `tr` with two Saffrons, after the proposing member's Saffron refuses a proposal that spends the ordinals address, and a 2-of-3 `wsh` with Saffron and a PSBT signed elsewhere.
 - After milestone 8: **Replace** also bumps the fee of a proposal already in the mempool.
   The portal and Saffron read the coins it spends from their funding transactions, since Esplora no longer lists them, and every replacement pays at least 1 sat/vB of its own size more, as nodes require.

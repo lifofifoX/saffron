@@ -121,11 +121,6 @@ export type SpentInscriptions = {
   inscriptionCount: number
 }
 
-export type SignedSitePsbt = {
-  psbt: Uint8Array
-  completed: { transactionHex: string; txid: string } | null // a whole transaction, finalized
-}
-
 export type SitePsbtReview = {
   txid: string
   commitment: SignatureCommitment
@@ -143,7 +138,6 @@ export type SitePsbtReview = {
   unprotectedInscriptions: SpentInscriptions[]
   ownNotices: string[] // signing risks, including risks to the user's coins
   otherNotices: string[] // about the coins of the other inputs: one for each kind at most
-  requiresBroadcastApproval?: boolean // signing alone did not approve broadcasting these risks
 }
 
 export const nothingToSignMessage = 'Nothing in this PSBT is for Saffron to sign.'
@@ -428,7 +422,6 @@ export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtRe
       possibleParents: [],
       unprotectedInscriptions: [],
       ownNotices: [...policyNotices, ...listings.flatMap(listingNotices)],
-      requiresBroadcastApproval: policyNotices.length > 0,
       otherNotices: [],
     }
   }
@@ -470,7 +463,6 @@ export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtRe
       ...landings.unprotectedInscriptions.map(unprotectedInscriptionMessage),
       ...landings.possibleParents.map(possibleParentMessage),
     ],
-    requiresBroadcastApproval: policyNotices.length > 0,
   }
 }
 
@@ -869,7 +861,7 @@ export function signSitePsbt(
   privateKeys: ReadonlyMap<string, Uint8Array>,
   finalize: boolean,
   network: BitcoinNetwork,
-): SignedSitePsbt {
+): Uint8Array {
   const transaction = preparedSitePsbt(site, previousOutputs, network)
 
   for (const { index, coin, sighashType } of site.signing) {
@@ -916,23 +908,15 @@ export function finishedSitePsbt(
   transaction: Transaction,
   site: SitePsbt,
   finalize: boolean,
-): SignedSitePsbt {
+): Uint8Array {
   if (finalize) {
     for (const { index, coin } of site.signing) finalizeKeyInput(transaction, index, coin)
   }
 
-  const psbt = signedPsbtBytes(
+  return signedPsbtBytes(
     transaction,
     site.signing.map(({ sighashType }) => sighashType),
   )
-
-  if (site.commitment !== 'whole' || !transaction.isFinal) return { psbt, completed: null }
-
-  // Finalizing writes script signatures, which the txid covers.
-  return {
-    psbt,
-    completed: { transactionHex: hex.encode(transaction.extract()), txid: transaction.id },
-  }
 }
 
 // btc-signer retains the producer’s explicit PSBTv2 flags. BIP370 requires signers

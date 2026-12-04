@@ -250,6 +250,6 @@ describe('signing for a site', () => {
     const signed = signSitePsbtWithSignatures(site, new Map(), signatures, true, network)
 
     expect(signatures.map((entry) => entry.inputIndex).sort()).toEqual([0, 1])
-    expect(Transaction.fromPSBT(signed.psbt).getInput(2).finalScriptWitness).toBeUndefined()
+    expect(Transaction.fromPSBT(signed).getInput(2).finalScriptWitness).toBeUndefined()
   })
 })

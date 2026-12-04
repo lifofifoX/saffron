@@ -147,9 +147,10 @@ describe('signing with a device’s signatures', () => {
     const software = signSitePsbt(site, foreignCoin, privateKeys, true, network)
 
     expect(signatures.map(({ inputIndex }) => inputIndex)).toEqual([0, 1])
-    expect(signed.completed).toBeNull() // the other's input isn't signed yet
-    expect(Transaction.fromPSBT(signed.psbt).id).toBe(Transaction.fromPSBT(software.psbt).id)
-    expect(Transaction.fromPSBT(signed.psbt).getInput(1).finalScriptWitness).toHaveLength(2)
+    const transaction = Transaction.fromPSBT(signed)
+    expect(transaction.isFinal).toBe(false) // the other's input isn't signed yet
+    expect(transaction.id).toBe(Transaction.fromPSBT(software).id)
+    expect(transaction.getInput(1).finalScriptWitness).toHaveLength(2)
   })
 
   it.each([SigHash.SINGLE_ANYONECANPAY, SigHash.NONE])(
@@ -158,7 +159,7 @@ describe('signing with a device’s signatures', () => {
       const site = readSitePsbt({ psbt: listingPsbt(sighash), toSign: null, coins: [inscribed] })
       const signatures = signLikeDevice(sitePsbtForDevice(site, new Map(), fingerprint, network))
       const signed = signSitePsbtWithSignatures(site, new Map(), signatures, true, network)
-      const [witness] = Transaction.fromPSBT(signed.psbt).getInput(0).finalScriptWitness ?? []
+      const [witness] = Transaction.fromPSBT(signed).getInput(0).finalScriptWitness ?? []
 
       expect(witness).toHaveLength(65)
       expect(witness?.at(-1)).toBe(sighash)

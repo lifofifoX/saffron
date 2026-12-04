@@ -164,13 +164,13 @@ describe('market account', () => {
     const quotes = await payouts(2)
     expect(await payouts(2)).toEqual(quotes)
     expect(quotes).toEqual([await paymentAddress('receive', 0), await paymentAddress('receive', 1)])
-    await commitDestinations(wallet, origin, shown, quotes, [], [], new Set())
-    await expect(
-      commitDestinations(wallet, origin, shown, quotes, [], [], new Set()),
-    ).rejects.toThrow('no longer fresh')
+    await commitDestinations(wallet, origin, shown, quotes, [])
+    await expect(commitDestinations(wallet, origin, shown, quotes, [])).rejects.toThrow(
+      'no longer fresh',
+    )
     expect(await payouts(1)).toEqual([await paymentAddress('receive', 2)])
     const rest = await payouts(gapLimit - 2)
-    await commitDestinations(wallet, origin, shown, rest, [], [], new Set())
+    await commitDestinations(wallet, origin, shown, rest, [])
 
     const pastGap = [await paymentAddress('receive', gapLimit)]
 
@@ -214,8 +214,6 @@ it('signs a reviewed listing and its purchase with a different recovery phrase, 
     seller.ordinals.address,
     await payouts(gapLimit),
     [],
-    [],
-    new Set(),
   )
 
   const [payout] = await payouts(1)
@@ -280,6 +278,7 @@ it('signs a reviewed listing and its purchase with a different recovery phrase, 
     payouts: [{ address: payout, value: '10777' }],
     walletsPastRestoreWindow: [sellerWallet],
   })
+  expect(await activeAccountState()).not.toHaveProperty('listings')
   expect(listed.signed[1]?.getInput(0).tapScriptSig).toHaveLength(1)
   expect(listed.signed[2]?.getInput(0).tapKeySig).toBeDefined()
 

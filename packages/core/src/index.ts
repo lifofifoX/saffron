@@ -281,7 +281,6 @@ export {
   readSitePsbt,
   reviewInscriptionDestinations,
   reviewSitePsbt,
-  type SignedSitePsbt,
   type SigningInput,
   type SitePsbt,
   type SitePsbtCheck,

@@ -14,17 +14,14 @@ import { requireUnlockedCoins } from '../services/coin-control'
 import { primaryOrdinalsAddress } from '../services/ordinals-addresses'
 import { pendingOutpoints } from '../services/pending-spends'
 import { requireSameSession } from '../services/session'
-import {
-  shownPaymentIndex,
-  updateAddresses,
-  withReservedReceiveIndexes,
-} from '../services/shown-address'
+import { shownPaymentIndex, updateAddresses } from '../services/shown-address'
 import { rethrowAsChainRead, siteSync } from '../services/site-sync'
 import { siteWindow } from '../services/site-window'
 import { spendableCoins } from '../services/spend-paths'
 import { staleError } from '../services/stale-review'
 import { type WalletAddresses, walletAddresses } from '../services/wallet-addresses'
-import type { AccountState, SignedListing, WalletRecord } from '../state/wallet-state'
+import { withReservedReceiveIndexes } from '../state/address-indexes'
+import type { AccountState, WalletRecord } from '../state/wallet-state'
 import { providerUtxoOf, publicKeyOf } from './account-handlers'
 import {
   authorizedSiteAccount,
@@ -146,9 +143,7 @@ export async function commitDestinations(
   origin: string,
   shown: string,
   destinations: readonly string[],
-  listings: SignedListing[],
   outpoints: string[],
-  unspent: ReadonlySet<string>,
 ) {
   const { ordinals, addresses } = await marketAccount(wallet, origin)
 
@@ -160,16 +155,12 @@ export async function commitDestinations(
     requireUnlockedCoins(current, outpoints)
     requireFreshMarketDestinations(destinations, marketReceiveWindow(current, addresses))
 
-    if (!destinations.length && !listings.length) return current
     const first = firstAvailable(current)
 
-    return {
-      ...withReservedReceiveIndexes(
-        current,
-        destinations.map((_, index) => first + index),
-      ),
-      listings: [...current.listings, ...listings].filter(({ outpoint }) => unspent.has(outpoint)),
-    }
+    return withReservedReceiveIndexes(
+      current,
+      destinations.map((_, index) => first + index),
+    )
   })
   requireSameSession(wallet.lockedSince)
 }

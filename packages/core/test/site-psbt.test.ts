@@ -12,7 +12,7 @@ import {
   outpointOf,
   type PreviousOutput,
   parseAddress,
-  readRawTransaction,
+  readPsbt,
   readSitePsbt,
   reviewSitePsbt,
   type SitePsbtCheck,
@@ -154,7 +154,7 @@ function listed(): Uint8Array {
   })
   const { site } = review(listing, [inscribed])
 
-  return signSitePsbt(site, new Map(), privateKeys, true, network).psbt
+  return signSitePsbt(site, new Map(), privateKeys, true, network)
 }
 
 describe('a listing', () => {
@@ -241,7 +241,8 @@ describe('a listing', () => {
     })
     const { site } = review(carried, [inscribed])
 
-    expect(signSitePsbt(site, new Map(), privateKeys, true, network).completed).toBeNull()
+    const signed = signSitePsbt(site, new Map(), privateKeys, true, network)
+    expect(readPsbt(signed).isFinal).toBe(false)
   })
 
   it('holds in a buyer’s transaction that pays its output', () => {
@@ -291,7 +292,7 @@ function sellerListing(): Uint8Array {
   const site = readSitePsbt({ psbt: listing, toSign: null, coins: [sellerCoin] })
   const sellerKeys = new Map([[seller.publicKey, seller.privateKey]])
 
-  return signSitePsbt(site, new Map(), sellerKeys, true, network).psbt
+  return signSitePsbt(site, new Map(), sellerKeys, true, network)
 }
 
 describe('a buy', () => {
@@ -368,9 +369,8 @@ describe('a buy', () => {
 
     const { site } = review(page.toPSBT(), buyerCoins, null, sellerRead)
     const signed = signSitePsbt(site, sellerRead, privateKeys, true, network)
-    const transaction = Transaction.fromPSBT(signed.psbt)
+    const transaction = Transaction.fromPSBT(signed)
 
-    expect(signed.completed).not.toBeNull()
     expect(transaction.isFinal).toBe(true)
     expect(transaction.getInput(3).bip32Derivation).toBeUndefined()
   })
@@ -385,21 +385,21 @@ describe('a buy', () => {
     })
     const { site } = review(psbt, [inscribed, payment])
 
-    expect(signSitePsbt(site, new Map(), privateKeys, true, network).completed).not.toBeNull()
+    const signed = signSitePsbt(site, new Map(), privateKeys, true, network)
+    expect(readPsbt(signed).isFinal).toBe(true)
   })
 
-  it('records the txid of the transaction as finalized, which a nested SegWit script changes', () => {
+  it('finalizes a nested SegWit input whose script changes the txid', () => {
     const nested = synced(signableUtxo(13, keys.nested, 50_000n))
     const psbt = psbtOf((transaction) => {
       transaction.addInput(input(nested))
       addOutput(transaction, external.segwit, 49_000n)
     })
     const { site } = review(psbt, [nested])
-    const { completed } = signSitePsbt(site, new Map(), privateKeys, true, network)
-    const extracted = Transaction.fromRaw(hex.decode(completed?.transactionHex ?? ''))
+    const signed = signSitePsbt(site, new Map(), privateKeys, true, network)
+    const extracted = Transaction.fromRaw(readPsbt(signed).extract())
 
-    expect(completed?.txid).toBe(extracted.id)
-    expect(completed?.txid).not.toBe(site.txid)
+    expect(extracted.id).not.toBe(site.txid)
   })
 
   it('keeps the page’s PSBTv2 lock time on its own input', () => {
@@ -410,10 +410,11 @@ describe('a buy', () => {
     addOutput(transaction, external.segwit, 49_000n)
 
     const { site } = review(transaction.toPSBT(2), [plain])
-    const { psbt, completed } = signSitePsbt(site, new Map(), privateKeys, true, network)
+    const psbt = signSitePsbt(site, new Map(), privateKeys, true, network)
 
-    expect(Transaction.fromPSBT(psbt).lockTime).toBe(900_000)
-    expect(completed?.txid).toBe(site.txid)
+    const signed = readPsbt(psbt)
+    expect(signed.lockTime).toBe(900_000)
+    expect(signed.id).toBe(site.txid)
   })
 
   it('refuses another input’s coin it can’t read, or one the PSBT misstates', () => {
@@ -437,7 +438,8 @@ describe('whole PSBT relay policy', () => {
       addOutput(transaction, external.segwit, 99n)
     })
     const { site } = review(psbt, [dust])
-    expect(signSitePsbt(site, new Map(), privateKeys, true, network).completed).not.toBeNull()
+    const signed = signSitePsbt(site, new Map(), privateKeys, true, network)
+    expect(readPsbt(signed).isFinal).toBe(true)
     expect(review(psbt, [{ ...dust, confirmations: 0 }]).review.ownNotices).toContainEqual(
       expect.stringMatching(/pending/),
     )
@@ -462,8 +464,8 @@ describe('whole PSBT relay policy', () => {
       amount: 0n,
     })
     const { site } = review(transaction.toPSBT(), [funding])
-    const { completed } = signSitePsbt(site, new Map(), privateKeys, true, network)
-    const signed = readRawTransaction(completed?.transactionHex ?? '')
+    const psbt = signSitePsbt(site, new Map(), privateKeys, true, network)
+    const signed = readPsbt(psbt)
     expect(signed.version).toBe(4)
     expect(signed.vsize).toBeGreaterThan(maximumStandardVirtualSize)
   })
@@ -477,7 +479,8 @@ describe('whole PSBT relay policy', () => {
     const { site, review: reviewed } = review(paying(funding.value), [funding])
     expect(reviewed.fee).toBe(0n)
     expect(reviewed.feeRate).toBe(0)
-    expect(signSitePsbt(site, new Map(), privateKeys, true, network).completed).not.toBeNull()
+    const signed = signSitePsbt(site, new Map(), privateKeys, true, network)
+    expect(readPsbt(signed).isFinal).toBe(true)
     expect(() => review(paying(funding.value + 1n), [funding])).toThrow(/more than the inputs hold/)
   })
 })
@@ -511,12 +514,12 @@ describe('refusing', () => {
       expect(checked.ownNotices.join(' ')).toContain('Input 0')
       const paysOutput = sighash === SigHash.ALL_ANYONECANPAY || sighash === SigHash.SINGLE
       expect(committedSiteOutputs(site, checked)).toHaveLength(paysOutput ? 1 : 0)
-      const { psbt, completed } = signSitePsbt(site, new Map(), privateKeys, false, network)
+      const psbt = signSitePsbt(site, new Map(), privateKeys, false, network)
       const result = RawPSBTV2.decode(psbt)
       expect(result.inputs[0]?.partialSig?.[0]?.[1].at(-1)).toBe(sighash)
       expect(result.inputs[0]?.proprietary).toEqual(funding.proprietary)
       expect(result.global.txModifiable).toBe(expectedFlags)
-      expect(completed).toBeNull()
+      expect(readPsbt(psbt).isFinal).toBe(false)
     },
   )
 
@@ -530,11 +533,11 @@ describe('refusing', () => {
     expect(checked.listings.map(({ input }) => input)).toEqual([1])
     expect(checked.ownNotices.join(' ')).toContain('SINGLE|ANYONECANPAY')
     expect(committedSiteOutputs(site, checked)).toEqual(checked.outputs)
-    const { psbt, completed } = signSitePsbt(site, new Map(), privateKeys, true, network)
+    const psbt = signSitePsbt(site, new Map(), privateKeys, true, network)
     const signed = Transaction.fromPSBT(psbt)
     expect(signed.getInput(0).finalScriptWitness?.[0]?.at(-1)).toBe(SigHash.ALL)
     expect(signed.getInput(1).finalScriptWitness?.[0]?.at(-1)).toBe(listingSighash)
-    expect(completed).toBeNull()
+    expect(signed.isFinal).toBe(true)
   })
 
   it('checks whether each SINGLE signature can pay its own output', () => {
@@ -551,7 +554,7 @@ describe('refusing', () => {
     ])
     expect(checked.ownNotices).toContainEqual(expect.stringMatching(/outputs spend more/))
     const signed = signSitePsbt(site, new Map(), privateKeys, true, network)
-    expect(Transaction.fromPSBT(signed.psbt).isFinal).toBe(true)
+    expect(Transaction.fromPSBT(signed).isFinal).toBe(true)
     expect(() => review(pair(SigHash.SINGLE, fixedInputs), [plain, inscribed])).not.toThrow()
     expect(() => review(pair(SigHash.SINGLE, fixedInputs + 1n), [plain, inscribed])).toThrow(
       /more than the inputs hold/,
@@ -624,8 +627,8 @@ describe('refusing', () => {
     ] as const) {
       const { site, review: reviewed } = review(psbt, [plain, inscribed])
       expect(reviewed.ownNotices).toContainEqual(expect.stringMatching(risk))
-      expect(reviewed.requiresBroadcastApproval).toBe(true)
-      expect(signSitePsbt(site, new Map(), privateKeys, true, network).completed).not.toBeNull()
+      const signed = signSitePsbt(site, new Map(), privateKeys, true, network)
+      expect(readPsbt(signed).isFinal).toBe(true)
       expect(() => reviewSitePsbt(site, { ...check(), forBroadcast: true })).toThrow(
         AssetAtRiskError,
       )

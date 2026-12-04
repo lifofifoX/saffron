@@ -24,17 +24,23 @@ async function startTrader(context: BrowserContext, extensionId: string): Promis
   return { popup, dapp, ordinals: addressOf('ordinals'), payment: addressOf('payment') }
 }
 
-// Runs a marketplace flow and signs its one PSBT window, after the check.
+// Listings and offers return signatures. Purchases, accepted offers and bump preparation also push.
 async function signFlow(
   trader: Trader,
-  flow: string,
+  flow: 'list' | 'offer' | 'prepareBumps' | 'buy' | 'accept',
   values: unknown[],
   check: (approval: Page) => Promise<void>,
 ): Promise<Record<string, string>> {
   const approval = await approvalFor(trader.dapp, () => startCall(trader.dapp, flow, values))
 
   await check(approval)
-  await Promise.all([approval.waitForEvent('close'), approveIn(approval, 'Sign')])
+  const sign = () => Promise.all([approval.waitForEvent('close'), approveIn(approval, 'Sign')])
+  if (flow === 'list' || flow === 'offer') {
+    await sign()
+  } else {
+    const broadcast = await approvalFor(trader.dapp, sign)
+    await Promise.all([broadcast.waitForEvent('close'), approveIn(broadcast, 'Broadcast')])
+  }
 
   const outcome = await outcomeOf(trader.dapp, flow)
 

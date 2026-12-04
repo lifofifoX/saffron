@@ -3,13 +3,7 @@ import { getPrevOut } from '@scure/btc-signer/transaction.js'
 import type { BitcoinNetwork } from '../networks'
 import { fingerprintNumber, originFields } from './key-origins'
 import { addCheckedSignature, type InputSignature } from './sign'
-import {
-  finishedSitePsbt,
-  type PreviousOutput,
-  preparedSitePsbt,
-  type SignedSitePsbt,
-  type SitePsbt,
-} from './site-psbt'
+import { finishedSitePsbt, type PreviousOutput, preparedSitePsbt, type SitePsbt } from './site-psbt'
 
 // btc-signer deletes a field given as undefined.
 const noOrigins = { bip32Derivation: undefined, tapBip32Derivation: undefined } as never
@@ -61,7 +55,7 @@ export function signSitePsbtWithSignatures(
   signatures: readonly InputSignature[],
   finalize: boolean,
   network: BitcoinNetwork,
-): SignedSitePsbt {
+): Uint8Array {
   const transaction = preparedSitePsbt(site, previousOutputs, network)
   const byInput = new Map(signatures.map((entry) => [entry.inputIndex, entry]))
   const coins = Array.from({ length: transaction.inputsLength }, (_, index) =>

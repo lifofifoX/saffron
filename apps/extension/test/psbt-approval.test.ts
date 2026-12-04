@@ -43,13 +43,7 @@ function listing(
   }
 }
 
-const earlierListing = { price: '50000', signedAt: 0 }
-
-function listingPsbt(
-  listings: ApprovalPsbt['listings'],
-  ownNotices: string[] = [],
-  earlierListings: ApprovalPsbt['earlierListings'] = [],
-): ApprovalPsbt {
+function listingPsbt(listings: ApprovalPsbt['listings'], ownNotices: string[] = []): ApprovalPsbt {
   return {
     txid: 'cd'.repeat(32),
     commitment: 'listing',
@@ -66,7 +60,6 @@ function listingPsbt(
     unprotectedInscriptions: [],
     ownNotices,
     otherNotices: [],
-    earlierListings,
   }
 }
 
@@ -114,7 +107,6 @@ function wholePsbt(txid: string, outputCount: number): ApprovalPsbt {
     unprotectedInscriptions: [],
     ownNotices: [leavingWarning],
     otherNotices: [unindexedNotice],
-    earlierListings: [earlierListing],
   }
 }
 
@@ -125,7 +117,6 @@ function harmlessPsbt(txid: string, outputCount: number, leaving: string): Appro
     leaving,
     ownNotices: [],
     otherNotices: [],
-    earlierListings: [],
   }
 }
 
@@ -263,17 +254,14 @@ describe('a listing’s window', () => {
   })
 
   // A site sizes the list, so the warnings can't sit below it.
-  it('warns of a payment to someone else and of an earlier listing before the coins', async () => {
-    await showPsbts([
-      listingPsbt([listing()], ['The payment for input 0 goes to someone else'], [earlierListing]),
-    ])
+  it('warns of a payment to someone else before the coins', async () => {
+    await showPsbts([listingPsbt([listing()], ['The payment for input 0 goes to someone else'])])
 
     const warnings = noticesIn(screen())
     const listed = screen().querySelector('[data-testid="approval-listing"]')
 
     expect(warnings.map((warning) => warning.textContent)).toEqual([
       'The payment for input 0 goes to someone else',
-      `You signed a listing containing this coin with a payout of 0.0005 BTC on ${new Date(earlierListing.signedAt).toLocaleDateString()}.`,
     ])
     for (const warning of warnings) expect(positionOf(warning)).toBeLessThan(positionOf(listed))
     expect(screen().querySelector('[data-testid="approval-summary"]')).toBeNull()
@@ -340,7 +328,6 @@ describe('a whole transaction’s window', () => {
       )
       expect(warnings.map((warning) => warning.textContent)).toEqual([
         leavingWarning,
-        expect.stringContaining('You signed a listing containing this coin'),
         unindexedNotice,
       ])
       for (const warning of warnings) expect(positionOf(warning)).toBeLessThan(outputs)
@@ -538,10 +525,7 @@ describe('a window of several PSBTs', () => {
     const firstOutput = positionOf(screen().querySelector('[data-testid="approval-outputs"] li'))
     const before = noticesIn(screen()).filter((notice) => positionOf(notice) < firstOutput)
 
-    expect(before.map((notice) => notice.textContent)).toEqual([
-      `PSBT 20: ${leavingWarning}`,
-      expect.stringContaining('PSBT 20: You signed a listing containing this coin'),
-    ])
+    expect(before.map((notice) => notice.textContent)).toEqual([`PSBT 20: ${leavingWarning}`])
     expect(textOf('approval-summary-leaving')).toBe('0.00068 BTC')
     expect(
       positionOf(screen().querySelector('[data-testid="approval-summary-leaving"]')),
@@ -759,7 +743,6 @@ describe('market package reviews', () => {
     fee: '1000',
     feeRate: 2,
     leaving: '50000',
-    earlierListings: [{ outpoint: asset.outpoint, value: '30000' }],
     walletsPastRestoreWindow: [
       { id: 'first', name: 'Buyer' },
       { id: 'second', name: 'Royalties' },
@@ -793,7 +776,6 @@ describe('market package reviews', () => {
       'Restoring Buyer may miss a payment',
       'Restoring Royalties may miss a payment',
       'Other wallet',
-      'signed a listing',
     ]) {
       expect(
         positionOf(notices.find((notice) => notice.textContent?.includes(warning))),
@@ -820,9 +802,6 @@ describe('market package reviews', () => {
     }))
     await showMarket({ operation: 'listing', assets: coins })
     const assets = section('Inscriptions to list')
-    expect(noticesIn(screen()).map((notice) => notice.textContent)).toContain(
-      `You signed a listing containing ${asset.outpoint} with a payout of 0.0003 BTC.`,
-    )
     expect(positionOf(section('Payout for the whole lot'))).toBeLessThan(positionOf(assets))
     const custody = noticesIn(screen()).find((notice) =>
       notice.textContent?.includes('recovery phrase alone'),

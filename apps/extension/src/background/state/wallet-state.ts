@@ -63,24 +63,6 @@ export type WalletRecord =
   | MiniscriptWalletRecord
   | LedgerWalletRecord
 
-// A transaction this seed signed for its cosigners. Anyone holding enough signatures can broadcast
-// it until a block spends one of its coins, so its change index stays held.
-export type CosignedTransaction = {
-  txid: string
-  outpoints: string[]
-  changeIndex: number | null
-  signedAt: number
-  leaving: string // SATS, fee included
-}
-
-// A coin included in a signed listing and the payout for that listing, including a whole lot.
-export type SignedListing = {
-  outpoint: string
-  address: string | null // that the payment goes to
-  value: string // SATS
-  signedAt: number
-}
-
 // A send Saffron built and broadcast, which only it may speed up or cancel: a transaction that
 // merely spends the wallet's coins may be a site's, or another app's on the same keys.
 export type SentTransaction = {
@@ -111,9 +93,7 @@ export type AccountState = {
   chosenOrdinalsIndex: number // the primary ordinals address: the one the wallet uses and gives out
   lockedOutpoints: string[]
   coinLabels: Record<string, string> // by outpoint
-  cosigned: CosignedTransaction[]
   connectedSites: string[] // origins connected to this wallet on this network
-  listings: SignedListing[]
   sent: SentTransaction[] // newest last
   stalledInscriptions: string[] // SVGs that drew too long, newest last
 }
@@ -157,8 +137,6 @@ export function emptyAccountState(): AccountState {
     chosenOrdinalsIndex: 0,
     lockedOutpoints: [],
     coinLabels: {},
-    cosigned: [],
-    listings: [],
     sent: [],
     connectedSites: [],
     stalledInscriptions: [],
@@ -196,9 +174,7 @@ export function nextChangeIndex(accountState: AccountState, after: number | null
   return freeChangeIndex(
     accountState.usedChangeIndexes,
     Math.max(accountState.reservedChangeIndex, after ?? -1),
-    accountState.cosigned.flatMap((entry) =>
-      entry.changeIndex === null ? [] : [entry.changeIndex],
-    ),
+    [],
   )
 }
 

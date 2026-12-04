@@ -88,11 +88,6 @@ export function MarketApproval({ view, actions }: { view: MarketView; actions: A
           This purchase includes inscriptions from your wallet {name}.
         </Notice>
       ))}
-      {view.earlierListings.map((entry, index) => (
-        <Notice key={index} tone="warning">
-          You signed a listing containing {entry.outpoint} with a payout of {amount(entry.value)}.
-        </Notice>
-      ))}
       <Section label={listing ? 'Inscriptions to list' : 'Inscriptions to receive'}>
         {view.assets.map((asset, index) => (
           <div

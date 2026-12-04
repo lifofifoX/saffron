@@ -85,7 +85,7 @@ const txid = await saffron.pushPsbt(signed)
   What it refuses, the site hears as `-32602` with the reason.
 - **Listings.** Set the seller's input's `sighashType` field to `SIGHASH_SINGLE|ANYONECANPAY` (`0x83`).
   When an input uses a different sighash from another in the same PSBT, the window explains what each signature authorizes.
-- **Broadcasting.** `pushPsbt(psbt)` and `pushTx({ rawtx })` resolve to the txid.
+- **Broadcasting.** `pushPsbt(psbt)` and `pushTx({ rawtx })` open a separate **Broadcast** approval and resolve to the txid.
   After `-1005`, push the same transaction again rather than building another.
 
 ## Integrate a marketplace

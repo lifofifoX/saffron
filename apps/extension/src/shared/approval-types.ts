@@ -66,8 +66,6 @@ export type ApprovalOutput = {
   returns: OwnReceiveOutput['role'] | null // pays this wallet back, outside change
 }
 
-export type EarlierCosign = { txid: string; leaving: string }
-
 export type ApprovalTransaction = {
   walletName: string
   seedName: string
@@ -82,8 +80,7 @@ export type ApprovalTransaction = {
   leaving: string // fee included
   inscriptions: InscriptionName[] // the ones the first output moves, as many as the coin lists
   inscriptionCount: number
-  earlier: EarlierCosign[]
-  replaces: string[] // txids of ones in the mempool or signed before whose every coin it spends
+  replaces: string[] // txids of transactions in the mempool whose every coin it spends
   drops: string[] // txids in the mempool spending what a replaced one paid, which leave with it
 }
 
@@ -139,7 +136,6 @@ export type ApprovalPsbt = {
   unprotectedInscriptions: SpentInscriptionNames[]
   ownNotices: string[] // about the user's coins, here or in other wallets
   otherNotices: string[] // about the coins of the other inputs
-  earlierListings: { price: string; signedAt: number }[]
 }
 
 export type ApprovalView =
@@ -237,7 +233,6 @@ export type ApprovalView =
       fee: string
       feeRate: number
       leaving: string
-      earlierListings: { outpoint: string; value: string }[]
       problem: null
     }
   | {

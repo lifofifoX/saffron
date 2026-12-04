@@ -127,7 +127,7 @@ export function broadcastView(
   }
 }
 
-function approvalPsbt({ review, sharesInput, earlierListings, named }: ReviewedPsbt): ApprovalPsbt {
+function approvalPsbt({ review, sharesInput, named }: ReviewedPsbt): ApprovalPsbt {
   const namedCoin = (spent: SpentInscriptions): SpentInscriptionNames => ({
     ...spent,
     inscriptions: spent.inscriptions.map(named),
@@ -161,6 +161,5 @@ function approvalPsbt({ review, sharesInput, earlierListings, named }: ReviewedP
     unprotectedInscriptions: review.unprotectedInscriptions.map(namedCoin),
     ownNotices: review.ownNotices,
     otherNotices: review.otherNotices,
-    earlierListings: earlierListings.map(({ value, signedAt }) => ({ price: value, signedAt })),
   }
 }

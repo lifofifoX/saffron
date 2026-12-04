@@ -60,7 +60,7 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
           {several && <h2 class="text-sm font-semibold">PSBT {position + 1}</h2>}
           {psbt.commitment === 'listing' ? (
             <>
-              <Warnings warnings={ownWarningsOf(psbt)} />
+              <Warnings warnings={psbt.ownNotices} />
               <Warnings warnings={psbt.otherNotices} />
               <OwnInscriptionLists psbts={[psbt]} />
               <ListingDetails psbt={psbt} layout={view.layout} />
@@ -94,7 +94,7 @@ function Summary({ psbts, layout }: { psbts: ApprovalPsbt[]; layout: WalletLayou
     psbt.listings.map((listing) => ({ position, listing })),
   )
   const warnings = psbts.flatMap((psbt, position) =>
-    ownWarningsOf(psbt).map((warning) => `PSBT ${position + 1}: ${warning}`),
+    psbt.ownNotices.map((warning) => `PSBT ${position + 1}: ${warning}`),
   )
   const { shown, showAll } = useFirstRows(listed)
 
@@ -242,7 +242,7 @@ function TransactionDetails({ psbt, layout }: DetailsProps) {
 
   return (
     <>
-      {partial && <Warnings warnings={ownWarningsOf(psbt)} />}
+      {partial && <Warnings warnings={psbt.ownNotices} />}
       <Section label="You sign">
         <p class="text-sm" data-testid="approval-signing">
           {signing.length} of {psbt.inputs.length} inputs,{' '}
@@ -286,7 +286,7 @@ function TransactionDetails({ psbt, layout }: DetailsProps) {
           </dl>
         </Section>
       )}
-      {!partial && <Warnings warnings={ownWarningsOf(psbt)} />}
+      {!partial && <Warnings warnings={psbt.ownNotices} />}
       <OwnInscriptionLists psbts={[psbt]} />
       <Warnings warnings={psbt.otherNotices} />
       {psbt.listings.length > 0 && <ListingDetails psbt={psbt} layout={layout} />}
@@ -327,22 +327,10 @@ function LeavingRow({ leaving, testId }: { leaving: bigint; testId: string }) {
   )
 }
 
-// What a PSBT warns about the wallet's own coins, its earlier listings among them.
-function ownWarningsOf(psbt: ApprovalPsbt): string[] {
-  return [
-    ...psbt.ownNotices,
-    ...psbt.earlierListings.map(
-      ({ price, signedAt }) =>
-        `You signed a listing containing this coin with a payout of ${formatBitcoin(BigInt(price))} BTC on ${new Date(signedAt).toLocaleDateString()}.`,
-    ),
-  ]
-}
-
 function Warnings({ warnings }: { warnings: string[] }) {
   return (
     <>
       {warnings.map((warning, position) => (
-        // Two listings of one coin can read the same.
         <Notice key={position} tone="warning">
           {warning}
         </Notice>

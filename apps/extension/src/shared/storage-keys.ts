@@ -31,7 +31,6 @@ export const sessionKeys = {
   sitePauses: 'site-pauses',
   siteDocuments: 'site-documents',
   pendingAccountEvent: 'pending-account-event',
-  siteTransactions: 'site-transactions',
   popupMemory: 'popup-memory',
   portalHandoffs: 'portal-handoffs',
   shownPaymentAddress: 'shown-payment-address',

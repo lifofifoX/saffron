@@ -94,7 +94,7 @@ Dismissing Connect after an approval attempt fails and leaves the window open fo
 | `multiSignMessage([{ text, type }])` | Sign message | The signatures, in order |
 | `signPsbt(psbt, { autoFinalized, toSignInputs })` | Sign PSBT | The PSBT, in the encoding it came in |
 | `signPsbts(psbts, options[])` | Sign PSBT | The PSBTs |
-| `pushTx({ rawtx })` / `pushPsbt(psbt)` | Broadcast, for some | The txid |
+| `pushTx({ rawtx })` / `pushPsbt(psbt)` | Broadcast | The txid |
 
 A method that is neither here nor in [portal-api.md](portal-api.md), such as `inscribeTransfer` or `signData`, doesn't exist on `window.saffron`: calling it throws a `TypeError` in the page.
 
@@ -221,7 +221,7 @@ The approval pairs each independent listing with its payout or shows a single pa
 Marketplace anchors pay the listing transfer fees.
 To return the inscriptions intact, the broadcaster keeps the protected inputs in order and appends fee inputs after them.
 A purchase shows the wallet spend and the network fee before the inscriptions and outputs. The first ten outputs are visible, with **Show all** for the rest. An output without an address shows its script and identifies on-chain data.
-Warnings about a previously signed listing or an inscription bought from another local wallet appear before the lists.
+A warning about an inscription bought from another local wallet appears before the lists.
 A purchase reserves the receive addresses it recognizes across local wallets, including the buyer’s change and royalties paid to the buyer, a Ledger wallet or a miniscript wallet.
 Saffron warns when a transfer or purchase settlement has a high estimated fee rate, when a listing pays no more than the inscription postage, or when a purchase pays a seller zero.
 The approval identifies the transaction that uses a different version, omits the explicit fee replacement signal, or sets an absolute or relative lock.
@@ -308,8 +308,6 @@ When a PSBT also proposes a payment, the window shows the listed coin, its price
   If the payout uses `OP_RETURN`, the warning says the seller receives 0 SATS from that output.
 - For a Taproot or Ledger signature with `ANYONECANPAY`, Saffron reads the funding transactions of other inputs that omit their coin.
   An input that already supplies its coin needs no extra lookup for that signature.
-- Saffron keeps the signed listing’s payout for each coin until that coin leaves the wallet.
-  A later signing review shows the prior payout, which can be for a whole lot.
 
 **Several PSBTs.** If every PSBT signs a whole transaction and they spend distinct inputs, the window totals the outgoing payments.
 Incoming payments do not reduce that total.
@@ -329,14 +327,10 @@ Saffron puts the device's signatures into the transaction it reviewed, never a P
 `pushTx({ rawtx })` and `pushPsbt(psbt)` broadcast and resolve to the txid.
 `pushPsbt` needs every input finalized, else `-32602`.
 
-- **No window** for the first push of a completed whole transaction approved for broadcast, while its wallet is active (up to 100 transactions per session).
-  If signing required a warning for a risk that normally blocks broadcasting, a later push opens the Broadcast window.
-  It goes out for a site that is paused or has a request waiting too, since those are about its windows.
-  A site can push a whole `signPsbts` batch together, with up to 20 pushes waiting or being checked for a match.
-  A further push gets `-32002`, or `4001` while the site is paused.
-- A transaction or PSBT Saffron can't decode answers `-32602` before a window opens, while Saffron is locked too.
-  For an unreadable push, a paused site gets `4001` and a site with a request waiting gets `-32002`, regardless of what the wallet has signed.
-- **The Broadcast window** for any other, or for that one pushed again.
+- A paused site gets `4001`, and a site with a request waiting gets `-32002`.
+- Saffron decodes the transaction before opening a window, including while the wallet is locked.
+  An unreadable transaction or PSBT answers `-32602`.
+- Each push opens the **Broadcast** window, including for a transaction the wallet just signed.
   It shows what the transaction pays, labels the wallet's own addresses and warns when it spends the wallet's coins.
   It shows the network fee and fee rate from the final transaction, or **Unknown** when an input amount is unavailable.
   A wallet input amount that disagrees with its funding transaction stops the review with a chain-read error (`-1003`), as does an invalid funding transaction or a server failure.
@@ -351,7 +345,7 @@ Saffron puts the device's signatures into the transaction it reviewed, never a P
   A change to what the window showed requires a fresh approval.
   An output with no address shows its whole script in hex, as in the Sign PSBT window.
 - A transaction spending a coin another transaction already spent is refused with `-32602`, so a site can't replace the user's own send; the same transaction pushed again isn't.
-- A push the server didn't answer, or answered with a server error, while Esplora doesn't show the transaction yet, answers `-1005`: at once without a window, or once the Broadcast window closes or is rejected.
+- A push the server didn't answer, or answered with a server error, while Esplora doesn't show the transaction yet, answers `-1005` once the Broadcast window closes or the user rejects it.
   Pushing the same transaction again is safe.
 
 ## WBIP request interface

@@ -8,8 +8,9 @@ import type {
   SendPreview,
   SpendPathSummary,
 } from '../../shared/wallet-types'
+import { storedUsedIndexes } from '../state/address-indexes'
 import type { AccountState } from '../state/wallet-state'
-import { ownAddressesForAccount, storedUsedIndexes, usedWalletAddresses } from './address-discovery'
+import { ownAddressesForAccount, usedWalletAddresses } from './address-discovery'
 import type { WalletAddresses } from './wallet-addresses'
 
 export type RecipientSources = {

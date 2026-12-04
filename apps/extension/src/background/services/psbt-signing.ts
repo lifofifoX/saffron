@@ -13,7 +13,6 @@ import {
   type PreviousOutput,
   readSitePsbt,
   reviewSitePsbt,
-  type SignedSitePsbt,
   type SitePsbt,
   type SitePsbtCheck,
   type SitePsbtReview,
@@ -24,24 +23,17 @@ import {
 } from '@saffron/core'
 import { hex } from '@scure/base'
 import type { LedgerSignatures } from '../../shared/approval-types'
-import { sessionKeys } from '../../shared/storage-keys'
 import { maximumSyncAgeMilliseconds } from '../../shared/sync-age'
 import type { WalletNetwork } from '../../shared/wallet-types'
-import { loadWalletState, updateAccountState } from '../state/state-store'
-import {
-  accountStateFor,
-  type SignedListing,
-  type WalletRecord,
-  type WalletState,
-} from '../state/wallet-state'
-import { readStorage, updateSession } from '../storage/extension-storage'
+import { loadWalletState } from '../state/state-store'
+import { accountStateFor, type WalletRecord, type WalletState } from '../state/wallet-state'
 import { ownAddressesForAccount } from './address-discovery'
 import { chainClients } from './chain-clients'
 import { requireUnlockedCoins } from './coin-control'
 import { type InscriptionNamer, readInscriptionNamer } from './inscription-names'
 import { ledgerPsbtSignatures } from './ledger-signing'
 import { reserveLocalPayouts } from './local-payouts'
-import { pendingOutpoints, type SpendScope, spentElsewhere } from './pending-spends'
+import { pendingOutpoints, spentElsewhere } from './pending-spends'
 import {
   checkCoinPreviousTransactions,
   withDevicePreviousTransactions,
@@ -65,7 +57,6 @@ export type ReviewedPsbt = {
   committedInputs: string[]
   sharesInput: boolean
   previousOutputs: ReadonlyMap<string, PreviousOutput>
-  earlierListings: SignedListing[] // listings previously signed for the coins in this request
   named: InscriptionNamer // numbers from the read it was reviewed against, and from ord
 }
 
@@ -74,9 +65,6 @@ function sameCoinMessage(peers: number[]): string {
 }
 
 const maximumOtherTransactions = 100
-const maximumSignedTransactions = 100
-
-type SignedTransaction = SpendScope & { txid: string }
 
 // Each PSBT is reviewed against the wallet's coins of a read at most 15 seconds old, as a send is,
 // leaving out coins a broadcast spent meanwhile.
@@ -119,8 +107,7 @@ export async function reviewSitePsbts(
     const previousOutputs = await readPreviousOutputs(readOutpoints, network, {
       suppliedParents: site.suppliedParents,
     })
-    const signing = new Set(site.signing.map(({ coin }) => outpointOf(coin)))
-    const committedInputs = [...signing]
+    const committedInputs = site.signing.map(({ coin }) => outpointOf(coin))
     if (site.requiresPreviousOutputs) {
       for (const { outpoint } of site.otherInputs) committedInputs.push(outpoint)
     }
@@ -153,7 +140,6 @@ export async function reviewSitePsbts(
         forBroadcast,
       }),
       previousOutputs,
-      earlierListings: accountState.listings.filter(({ outpoint }) => signing.has(outpoint)),
     })
   }
 
@@ -166,7 +152,6 @@ export async function reviewSitePsbts(
     if (forBroadcast) throw new Error(`PSBT ${position + 1}: ${message}`)
     item.sharesInput = true
     item.review.ownNotices.push(message)
-    item.review.requiresBroadcastApproval = true
   }
 
   // Optional inputs and the destinations traced from them use the names in the snapshot.
@@ -223,15 +208,14 @@ export async function otherWalletsOf(
   return (address) => lookups.find(({ ownAddress }) => ownAddress(address))?.name ?? null
 }
 
-// Signs what the window showed, once the coins' locks still allow it, and records each listing
-// and each whole transaction it completed.
+// Signs what the window showed, once the coins' locks still allow it.
 export async function signReviewedPsbts(
   record: WalletRecord,
   network: WalletNetwork,
   reviewed: readonly ReviewedPsbt[],
   ledger: LedgerSignatures | null = null,
   lockedSince = watchForLock(),
-): Promise<SignedSitePsbt[]> {
+): Promise<Uint8Array[]> {
   const accountState = accountStateFor(await loadWalletState(), record.id, network)
   const coins = reviewed.flatMap(({ site }) => site.signing.map(({ coin }) => coin))
 
@@ -248,19 +232,12 @@ export async function signReviewedPsbts(
       ? signedWithLedger(reviewed, ledgerPsbtSignatures(ledger, reviewed.length), network)
       : await signedWithKeys(record, reviewed, coins, network)
 
-  await recordListings(record, network, reviewed)
   const outputs = reviewed.flatMap(({ site, review }) => committedSiteOutputs(site, review))
   await reserveLocalPayouts(
     network,
     outputs,
     lockedSince,
     reviewed.some(({ review }) => review.listings.length > 0) ? 'market-payout' : 'reserve',
-  )
-  await recordSignedTransactions(
-    { walletId: record.id, network },
-    signed.flatMap(({ completed }, index) =>
-      completed && !reviewed[index]?.review.requiresBroadcastApproval ? [completed.txid] : [],
-    ),
   )
   // The site can immediately complete and broadcast a payment even when it requested a partial sighash.
   if (reviewed.some(({ site }) => site.commitment !== 'listing')) invalidateSync()
@@ -273,7 +250,7 @@ async function signedWithKeys(
   reviewed: readonly ReviewedPsbt[],
   coins: WalletUtxo[],
   network: WalletNetwork,
-): Promise<SignedSitePsbt[]> {
+): Promise<Uint8Array[]> {
   const privateKeys = await coinKeys(record, coins)
 
   try {
@@ -289,7 +266,7 @@ function signedWithLedger(
   reviewed: readonly ReviewedPsbt[],
   signatures: InputSignature[][],
   network: WalletNetwork,
-): SignedSitePsbt[] {
+): Uint8Array[] {
   return reviewed.map(({ site, previousOutputs, request }, position) =>
     signSitePsbtWithSignatures(
       site,
@@ -299,82 +276,6 @@ function signedWithLedger(
       networks[network],
     ),
   )
-}
-
-// Whether this wallet and network have a completed transaction on the list: without one, a push
-// is none of them whatever it holds, so nothing reads it to tell.
-export async function hasSignedForSite(scope: SpendScope): Promise<boolean> {
-  const recorded =
-    (await readStorage<SignedTransaction[]>('session', sessionKeys.siteTransactions)) ?? []
-
-  return recorded.some(
-    (entry) => entry.walletId === scope.walletId && entry.network === scope.network,
-  )
-}
-
-// Takes a transaction Saffron completed for a site in this session, for this wallet and network,
-// off the list: it goes out without asking once, and pushed again it asks.
-export async function takeSignedForSite(scope: SpendScope, txid: string): Promise<boolean> {
-  let found = false
-
-  await updateSession<readonly SignedTransaction[] | null>(
-    sessionKeys.siteTransactions,
-    (current) => {
-      if (!current) return current
-
-      const remaining = current.filter(
-        (entry) =>
-          entry.txid !== txid ||
-          entry.walletId !== scope.walletId ||
-          entry.network !== scope.network,
-      )
-
-      found = remaining.length < current.length
-
-      return found ? remaining : current
-    },
-  )
-
-  return found
-}
-
-async function recordSignedTransactions(scope: SpendScope, txids: string[]): Promise<void> {
-  if (txids.length === 0) return
-
-  await updateSession<SignedTransaction[]>(sessionKeys.siteTransactions, (current) =>
-    [...(current ?? []), ...txids.map((txid) => ({ ...scope, txid }))].slice(
-      -maximumSignedTransactions,
-    ),
-  )
-}
-
-// Drop the history for coins that left this wallet. Reading a wallet Saffron switched to as it
-// signed would drop every listing from the original wallet.
-async function recordListings(
-  record: WalletRecord,
-  network: WalletNetwork,
-  reviewed: readonly ReviewedPsbt[],
-): Promise<void> {
-  const listed = reviewed.flatMap(({ review }) =>
-    review.listings.map(
-      (listing): SignedListing => ({
-        outpoint: listing.outpoint,
-        address: listing.payment.address,
-        value: listing.payment.value.toString(),
-        signedAt: Date.now(),
-      }),
-    ),
-  )
-
-  if (listed.length === 0) return
-
-  const sync = await siteSync(record, network, maximumSyncAgeMilliseconds)
-  const unspent = new Set(sync.utxos.map(outpointOf))
-
-  await updateAccountState(record.id, network, (current) => ({
-    ...current,
-    listings: [...current.listings, ...listed].filter(({ outpoint }) => unspent.has(outpoint)),
-  }))
 }
 
 // A Legacy coin goes into a PSBT only with its funding transaction, which the sync doesn't keep.

@@ -134,7 +134,6 @@ describe('a window listing outputs a site sized', () => {
         leaving: '1200',
         inscriptions: [],
         inscriptionCount: 0,
-        earlier: [{ txid: 'ef'.repeat(32), leaving: '900' }],
         replaces: ['12'.repeat(32)],
         drops: ['34'.repeat(32)],
       },
@@ -151,7 +150,6 @@ describe('a window listing outputs a site sized', () => {
     expect(before.map((notice) => notice.textContent?.split(/[ .:]/)[0])).toEqual([
       'Replaces',
       'Also',
-      'You',
       'This',
       'Pays',
     ])

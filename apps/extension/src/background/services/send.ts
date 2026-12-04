@@ -337,8 +337,8 @@ async function requireParentWaiting(pending: PendingPlan, place: ReviewPlace): P
   throw staleError(parentGoneMessage, place)
 }
 
-// A sync since the review can find a change address used, or a signing for the portal hold one,
-// and a change address must never be reused. Each one a plan takes is the next free after the last.
+// A sync or another send since the review may have taken a change address.
+// Each one a plan takes must still be the next free after the last.
 async function requireNextChangeIndex(pending: PendingPlan, place: ReviewPlace): Promise<void> {
   const taken = takenChangeIndexes(pending)
 

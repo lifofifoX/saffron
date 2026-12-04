@@ -8,12 +8,9 @@ import {
   type UsedIndexes,
 } from '@saffron/core'
 import type { WalletNetwork } from '../../shared/wallet-types'
+import { storedUsedIndexes } from '../state/address-indexes'
 import type { AccountState } from '../state/wallet-state'
-import {
-  lastReservedReceiveIndex,
-  type ProtectedWindowProof,
-  updateAddresses,
-} from './shown-address'
+import { type ProtectedWindowProof, updateAddresses } from './shown-address'
 import { ownAddressesAtIndexes, type WalletAddress, type WalletAddresses } from './wallet-addresses'
 
 type LaneScan = {
@@ -149,20 +146,6 @@ function windowOf(
   indexes: readonly number[],
 ): { index: number; address: string }[] {
   return indexes.map((index) => ({ index, address: addressAt(index).address }))
-}
-
-// What the account's syncs found used so far and the last receive address it handed out, with no
-// server asked.
-export function storedUsedIndexes(accountState: AccountState) {
-  return {
-    receive: accountState.usedReceiveIndexes,
-    change: accountState.usedChangeIndexes,
-    ordinals: accountState.usedOrdinalsIndexes,
-    handedOutReceive: Math.max(
-      accountState.issuedReceiveIndex,
-      lastReservedReceiveIndex(accountState),
-    ),
-  }
 }
 
 // Reviews include payouts reserved since the last sync.

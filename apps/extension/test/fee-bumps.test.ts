@@ -587,21 +587,6 @@ describe('speeding up a transaction that pays the wallet', () => {
     await expect(confirmSend(preview.planId)).rejects.toThrow(changeMovedMessage)
   })
 
-  it('refuses a child whose change a signing for the portal holds since', async () => {
-    chain.fund(await paymentAddress('receive', 0), 50_000n)
-
-    const txid = await incoming(await paymentAddress('receive', 1))
-    const preview = await prepareChild(bump(txid, 20))
-    const wallet = await requireActiveWallet()
-
-    await updateAccountState(wallet.id, 'regtest', (current) => ({
-      ...current,
-      cosigned: [{ txid, outpoints: [], changeIndex: 1, signedAt: 0, leaving: '0' }],
-    }))
-
-    await expect(confirmSend(preview.planId)).rejects.toThrow(changeMovedMessage)
-  })
-
   it('returns the coin whole on a single-address wallet', async () => {
     await addPrivateKeyWallet({
       name: 'Key',

@@ -124,12 +124,6 @@ function TransactionDetails({
           paid.
         </Notice>
       )}
-      {transaction.earlier.map((earlier) => (
-        <Notice key={earlier.txid} tone="warning">
-          You signed {shortTransactionId(earlier.txid)}, leaving{' '}
-          {formatBitcoin(BigInt(earlier.leaving))} BTC. It spends other coins, so both can confirm.
-        </Notice>
-      ))}
       {waitsAgain(paysItself, transaction.path.older) && (
         <Notice tone="warning">{waitsAgainMessage}</Notice>
       )}

@@ -6,11 +6,11 @@ import {
   networks,
 } from '@saffron/core'
 import type { WalletNetwork } from '../../shared/wallet-types'
+import { storedUsedIndexes, withReservedReceiveIndexes } from '../state/address-indexes'
 import { loadWalletState, stateUpdatesSettled } from '../state/state-store'
 import { accountStateFor, type WalletState } from '../state/wallet-state'
-import { storedUsedIndexes } from './address-discovery'
 import { requireSameSession } from './session'
-import { shownPaymentIndex, updateAddresses, withReservedReceiveIndexes } from './shown-address'
+import { shownPaymentIndex, updateAddresses } from './shown-address'
 import { walletAddresses } from './wallet-addresses'
 
 type Reservation = 'reserve' | 'market-payout'

@@ -348,9 +348,8 @@ pushPsbt(psbt: string): Promise<string>
 
 Broadcasts a PSBT whose inputs are all finalized, and resolves to the txid.
 
-- A completed transaction approved for broadcast in this session goes out without a window the first time. A signing-only risk warning requires a separate broadcast approval.
-- A site can have up to 20 pushes being checked for that match, across `pushPsbt` and `pushTx` together.
-- Any other opens the Broadcast window.
+- Each push asks for approval in the **Broadcast** window, including for a PSBT Saffron just signed.
+- A site with a request waiting gets `-32002`, and a paused site gets `4001`.
 - `-1005`: the push may have gone out.
   Pushing the same transaction again is safe.
 

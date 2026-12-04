@@ -12,39 +12,21 @@ import { providerErrorCodes } from '@saffron/provider'
 import { base64, hex } from '@scure/base'
 import { p2wpkh, Script, SigHash, Transaction } from '@scure/btc-signer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { approvalView, approve, rejectApproval } from '../src/background/provider/approvals'
 import { lockedMessage } from '../src/background/provider/connections'
 import { providerHandlers } from '../src/background/provider/provider-handlers'
-import {
-  maximumPsbts,
-  maximumSighashTypes,
-  maximumToSignInputs,
-} from '../src/background/provider/psbt-params'
+import { maximumSighashTypes, maximumToSignInputs } from '../src/background/provider/psbt-params'
 import { chainFailure } from '../src/background/provider/site-failures'
 import { pausedSiteMessage } from '../src/background/provider/site-pauses'
 import { setOutpointLocked } from '../src/background/services/coin-control'
 import { recordPendingSpends } from '../src/background/services/pending-spends'
 import * as psbtSigning from '../src/background/services/psbt-signing'
-import {
-  reviewSitePsbts,
-  signReviewedPsbts,
-  takeSignedForSite,
-} from '../src/background/services/psbt-signing'
+import { reviewSitePsbts } from '../src/background/services/psbt-signing'
 import { checkActivityFirst, spentMeanwhileMessage } from '../src/background/services/send'
 import { lock, unlock } from '../src/background/services/session'
 import { siteWindow } from '../src/background/services/site-window'
-import {
-  invalidateSync,
-  otherWalletMessage,
-  recentSyncResult,
-  syncActiveWallet,
-} from '../src/background/services/sync'
-import {
-  addPrivateKeyWallet,
-  requireActiveWallet,
-  selectWallet,
-} from '../src/background/services/wallets'
+import { invalidateSync, recentSyncResult, syncActiveWallet } from '../src/background/services/sync'
+import { addPrivateKeyWallet, requireActiveWallet } from '../src/background/services/wallets'
 import { maximumSyncAgeMilliseconds } from '../src/shared/sync-age'
 import { esploraUrl, externalAddress, type FakeChain, fakeInscriptionId } from './fake-chain'
 import {
@@ -291,7 +273,7 @@ it('refreshes an inscription’s broadcast destination when a missing earlier pa
 })
 
 describe('signing a listing', () => {
-  it('shows the inscription and price, signs it alone and remembers it', async () => {
+  it('shows the current inscription and price on every signing and reserves the payout', async () => {
     const outpoint = chain.fund(await ordinalsAddress(), 10_000n)
     const inscription = fakeInscriptionId('listed')
 
@@ -321,7 +303,6 @@ describe('signing a listing', () => {
               payment: { address: price, value: '50000', own: 'receive' },
             },
           ],
-          earlierListings: [],
         },
       ],
     })
@@ -331,13 +312,11 @@ describe('signing a listing', () => {
     expect(signed.getInput(0).finalScriptWitness?.[0]?.at(-1)).toBe(listingSighash)
     const account = await activeAccountState()
     expect(account.reservedReceiveIndexes).toEqual([0])
-    expect(account.listings).toEqual([
-      expect.objectContaining({ outpoint, address: price, value: '50000' }),
-    ])
+    expect(account).not.toHaveProperty('listings')
 
     const again = await approved('signPsbt', { psbt: listing, options: { autoFinalized: false } })
 
-    expect(again.view).toMatchObject({ psbts: [{ earlierListings: [{ price: '50000' }] }] })
+    expect(again.view).toEqual(view)
     expect(
       Transaction.fromPSBT(hex.decode(again.answer as string)).getInput(0).tapKeySig,
     ).toBeDefined()
@@ -502,44 +481,6 @@ describe('signing a listing', () => {
       })),
     })
     expect(answer).toHaveLength(5)
-    expect((await activeAccountState()).listings.map(({ value }) => value)).toEqual([
-      '50000',
-      '600',
-    ])
-  })
-
-  // Approving checks that the wallet is still the active one before it signs, and reads the
-  // wallet's coins after, to drop the listings whose coins left. A switch between the two would
-  // have it read the other wallet's coins, which are none of this one's.
-  it('fails, and keeps every listing, when Saffron switches wallets as it signs', async () => {
-    const outpoint = chain.fund(await ordinalsAddress(), 10_000n)
-
-    chain.inscribe(outpoint, fakeInscriptionId('listed'))
-
-    const inscribed = await coin(outpoint)
-    const listing = psbtHex((transaction) => {
-      transaction.addInput(inputOf(inscribed, { sighashType: listingSighash }))
-      pay(transaction, externalAddress, 50_000n)
-    })
-
-    await approved('signPsbt', { psbt: listing })
-
-    const lister = await requireActiveWallet()
-    const reviewed = await reviewSitePsbts(lister, 'regtest', [
-      { psbt: hex.decode(listing), toSign: null, finalize: true },
-    ])
-
-    await addPrivateKeyWallet({
-      name: 'other',
-      privateKey: '03'.padStart(64, '0'),
-      scriptType: 'p2wpkh',
-    })
-
-    await expect(signReviewedPsbts(lister, 'regtest', reviewed)).rejects.toThrow(otherWalletMessage)
-
-    await selectWallet(lister.id)
-
-    expect((await activeAccountState()).listings).toEqual([expect.objectContaining({ outpoint })])
   })
 })
 
@@ -773,7 +714,7 @@ describe('signing a whole transaction', () => {
     expect(pushed.answer).toBe(final.id)
   })
 
-  it('broadcasts a transaction it completed without a window, and asks for any other', async () => {
+  it('reviews a separate push of a transaction it just signed and one from elsewhere', async () => {
     const funding = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
     const payout = await paymentAddress('receive', 1)
     const spend = psbtHex((transaction) => {
@@ -782,10 +723,13 @@ describe('signing a whole transaction', () => {
     })
     const { answer } = await approved('signPsbt', { psbt: spend })
     expect((await activeAccountState()).reservedReceiveIndexes).toEqual([1])
-    const windows = page.requests.length
-
-    expect(await call('pushPsbt', { psbt: answer })).toMatch(/^[0-9a-f]{64}$/)
-    expect(page.requests).toHaveLength(windows)
+    const signed = await approved('pushPsbt', { psbt: answer })
+    expect(signed.view).toMatchObject({
+      kind: 'broadcast',
+      txid: completedTxid(answer),
+      spendsOwn: true,
+    })
+    expect(signed.answer).toBe(completedTxid(answer))
 
     const foreign = chain.fund(externalAddress, 5_000n)
     const [txid = ''] = foreign.split(':')
@@ -795,24 +739,6 @@ describe('signing a whole transaction', () => {
 
     expect(view).toMatchObject({ kind: 'broadcast', txid, spendsOwn: false, fee: null })
     expect(pushed).toBe(txid)
-  })
-
-  it('tells the site a push the server never answered may have gone out', async () => {
-    const funding = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
-    const spend = psbtHex((transaction) => {
-      transaction.addInput(inputOf(funding))
-      pay(transaction, externalAddress, 49_000n)
-    })
-    const { answer } = await approved('signPsbt', { psbt: spend })
-
-    chain.replyToBroadcast(() => {
-      throw new TypeError('Failed to fetch')
-    })
-
-    expect(await failureOf(call('pushPsbt', { psbt: answer }))).toEqual({
-      code: providerErrorCodes.broadcastUnknown,
-      message: `${mayHaveGoneOutMessage} ${checkActivityFirst}`,
-    })
   })
 
   it('reserves the local receive address and tells the site an unanswered push may have gone out', async () => {
@@ -838,47 +764,6 @@ describe('signing a whole transaction', () => {
     await rejectApproval(requestId)
     expect(await pushed).toEqual({ code: providerErrorCodes.broadcastUnknown, message })
     expect((await activeAccountState()).reservedReceiveIndexes).toEqual([1])
-  })
-
-  it('pushes each completed transaction without a window once, several at a time too', async () => {
-    const spends = []
-
-    for (const value of [50_000n, 60_000n]) {
-      const funding = await coin(chain.fund(await paymentAddress('receive', 0), value))
-
-      spends.push(
-        psbtHex((transaction) => {
-          transaction.addInput(inputOf(funding))
-          pay(transaction, externalAddress, value - 1_000n)
-        }),
-      )
-    }
-
-    const { answer } = await approved('signPsbts', { psbts: spends })
-    const signed = answer as string[]
-    const windows = page.requests.length
-    const broadcastUrl = `${esploraUrl}tx`
-    const firstBroadcast = chain.hold(broadcastUrl)
-    const pushes = signed.map((psbt) => call('pushPsbt', { psbt }))
-
-    await firstBroadcast.held
-    try {
-      await vi.waitFor(() =>
-        expect(chain.fetch.mock.calls.filter(([url]) => String(url) === broadcastUrl)).toHaveLength(
-          2,
-        ),
-      )
-    } finally {
-      firstBroadcast.release()
-    }
-
-    expect(await Promise.all(pushes)).toEqual(signed.map(completedTxid))
-    expect(page.requests).toHaveLength(windows)
-
-    const again = await approved('pushPsbt', { psbt: signed[0] })
-
-    expect(again.view.kind).toBe('broadcast')
-    expect(again.answer).toBe(completedTxid(signed[0]))
   })
 
   it('signs what the latest view showed, even when an older load finishes after it', async () => {
@@ -1056,24 +941,6 @@ describe('signing a whole transaction', () => {
     expect(sync.utxos.map(outpointOf)).not.toContain(outpointOf(funding))
   })
 
-  it('pushes without a window only for the wallet that completed it', async () => {
-    const funding = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
-    const spend = psbtHex((transaction) => {
-      transaction.addInput(inputOf(funding))
-      pay(transaction, externalAddress, 49_000n)
-    })
-    const txid = completedTxid((await approved('signPsbt', { psbt: spend })).answer)
-    const walletId = (await requireActiveWallet()).id
-    const writes = vi.spyOn(fakeBrowser.storage.session, 'set')
-
-    expect(await takeSignedForSite({ walletId: 'another', network: 'regtest' }, txid)).toBe(false)
-    expect(await takeSignedForSite({ walletId, network: 'mainnet' }, txid)).toBe(false)
-    expect(writes).not.toHaveBeenCalled()
-    expect(await takeSignedForSite({ walletId, network: 'regtest' }, txid)).toBe(true)
-    expect(await takeSignedForSite({ walletId, network: 'regtest' }, txid)).toBe(false)
-    expect(writes).toHaveBeenCalledOnce()
-  })
-
   it('refuses, even after a lock, a transaction spending a coin another one spent, but not itself again', async () => {
     const funding = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
     const spending = (value: bigint) =>
@@ -1083,7 +950,7 @@ describe('signing a whole transaction', () => {
       })
     const first = (await approved('signPsbt', { psbt: spending(49_000n) })).answer
     const second = (await approved('signPsbt', { psbt: spending(48_000n) })).answer
-    const txid = (await call('pushPsbt', { psbt: first })) as string
+    const txid = (await approved('pushPsbt', { psbt: first })).answer as string
 
     chain.applyBroadcast(txid)
     expect((await approved('pushPsbt', { psbt: first })).answer).toBe(txid)
@@ -1175,7 +1042,7 @@ describe('signing a whole transaction', () => {
       outpointOf(funding),
     ])
 
-    expect(await failureOf(call('pushPsbt', { psbt: answer }))).toEqual({
+    expect((await refusal('pushPsbt', { psbt: answer })).failure).toEqual({
       code: providerErrorCodes.invalidParams,
       message: 'A coin this spends already went out in another transaction.',
     })
@@ -1204,7 +1071,7 @@ describe('signing for a private key wallet', () => {
     expect(Transaction.fromPSBT(hex.decode(answer as string)).isFinal).toBe(true)
   })
 
-  it('records the txid a nested SegWit script gives, so the push needs no window', async () => {
+  it('shows the finalized txid when broadcasting a nested SegWit spend', async () => {
     const funding = await keyWallet('p2sh-p2wpkh')
     const spend = psbtHex((transaction) => {
       transaction.addInput(inputOf(funding))
@@ -1212,10 +1079,10 @@ describe('signing for a private key wallet', () => {
     })
     const { answer } = await approved('signPsbt', { psbt: spend })
     const txid = completedTxid(answer)
-    const windows = page.requests.length
+    const { view, answer: pushed } = await approved('pushPsbt', { psbt: answer })
 
-    expect(await call('pushPsbt', { psbt: answer })).toBe(txid)
-    expect(page.requests).toHaveLength(windows)
+    expect(view).toMatchObject({ kind: 'broadcast', txid })
+    expect(pushed).toBe(txid)
   })
 })
 
@@ -1345,27 +1212,6 @@ describe('refusing', () => {
     },
   )
 
-  // With no window, nothing shows the node's words, and they may be a proxy's that names itself.
-  it("answers a push the node refuses in words Saffron doesn't know with Saffron's own", async () => {
-    const funding = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
-    const spend = psbtHex((transaction) => {
-      transaction.addInput(inputOf(funding))
-      pay(transaction, externalAddress, 49_000n)
-    })
-    const { answer: signed } = await approved('signPsbt', { psbt: spend })
-    const answerRequest = chain.fetch.getMockImplementation()
-
-    if (!answerRequest) throw new Error('The fake chain answers every request')
-
-    chain.fetch.mockImplementation(async (url, init) =>
-      String(url) === `${esploraUrl}tx` && init?.method === 'POST'
-        ? new Response('node.example.com refused it: bad-new-rule', { status: 400 })
-        : answerRequest(url, init),
-    )
-
-    expect(await failureOf(call('pushPsbt', { psbt: signed }))).toEqual(chainFailure)
-  })
-
   // The reason quotes the server's answer, which can name a server the user never told the site.
   it("keeps a failed read's reason in its window, and tells the site in Saffron's own words", async () => {
     const funding = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
@@ -1380,7 +1226,12 @@ describe('refusing', () => {
       async () => new Response('Forbidden by node.example.com', { status: 403 }),
     )
 
-    expect(await failureOf(call('pushPsbt', { psbt: signed }))).toEqual(chainFailure)
+    const pushed = await refusal('pushPsbt', { psbt: signed })
+    expect(pushed.view).toMatchObject({
+      kind: 'refused',
+      problem: expect.stringContaining('node.example.com'),
+    })
+    expect(pushed.failure).toEqual(chainFailure)
 
     const { view, failure } = await refusal('signPsbt', { psbt: spend })
 
@@ -1398,24 +1249,16 @@ describe('refusing', () => {
       pay(transaction, externalAddress, 49_000n)
     })
     const { answer: signed } = await approved('signPsbt', { psbt: spend })
-    const windows = page.requests.length
-
+    const request = call('pushPsbt', { psbt: signed })
+    const requestId = await waitingRequest(page.requests.length + 1)
     invalidateSync()
-    lockDuringNextRead()
-    expect(await failureOf(call('pushPsbt', { psbt: signed }))).toEqual({
-      code: providerErrorCodes.locked,
-      message: lockedMessage,
-    })
-    expect(page.requests).toHaveLength(windows)
-
-    const answer = call('pushTx', { options: { rawtx: await foreignTransactionHex() } })
-    const requestId = await waitingRequest(windows + 1)
-
-    await unlock(vaultPassword)
     lockDuringNextRead()
     expect(await approvalView(requestId)).toMatchObject({ kind: 'refused', problem: lockedMessage })
     await rejectApproval(requestId)
-    expect(await failureOf(answer)).toMatchObject({ code: providerErrorCodes.locked })
+    expect(await failureOf(request)).toEqual({
+      code: providerErrorCodes.locked,
+      message: lockedMessage,
+    })
   })
 
   it("keeps the site's slot while a window's view reads, even once the page left", async () => {
@@ -1441,7 +1284,7 @@ describe('refusing', () => {
     expect((await approved('pushTx', { options: { rawtx } })).view.kind).toBe('broadcast')
   })
 
-  it("reads nothing for a transaction Saffron didn't complete until it holds the site's one slot", async () => {
+  it("reads nothing for a broadcast until it holds the site's one slot", async () => {
     const rawtx = await foreignTransactionHex()
     const first = call('pushTx', { options: { rawtx } })
     const requestId = await waitingRequest(page.requests.length + 1)
@@ -1494,90 +1337,27 @@ describe('refusing', () => {
     }
   })
 
-  it('checks pushes from one site in turn, with room for a full signing batch', async () => {
-    const checking = Promise.withResolvers<void>()
-    const resume = Promise.withResolvers<void>()
-    const checks = vi.spyOn(psbtSigning, 'hasSignedForSite').mockImplementationOnce(async () => {
-      checking.resolve()
-      await resume.promise
-      return false
+  it('applies the site’s waiting request and pause to a push of a transaction Saffron signed', async () => {
+    const funding = await coin(chain.fund(await paymentAddress('receive', 0), 50_000n))
+    const psbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(funding))
+      pay(transaction, externalAddress, 49_000n)
     })
-    const unreadable = { options: { rawtx: 'not hex' } }
-    const first = failureOf(call('pushTx', unreadable))
-    await checking.promise
-
-    const leaving = new AbortController()
-    const left = failureOf(
-      providerHandlers.pushPsbt(origin, { psbt: 'unreadable' }, leaving.signal),
-    )
-    const queued = Array.from({ length: maximumPsbts - 2 }, () =>
-      failureOf(call('pushTx', unreadable)),
-    )
-    const read = vi.fn(() => 'unreadable')
-    const excess = Object.defineProperty({}, 'psbt', { get: read })
-    const overflow = () => failureOf(call('pushPsbt', excess))
-
-    try {
-      expect(await overflow()).toEqual({
-        code: providerErrorCodes.requestPending,
-        message: 'This site already has a full batch of pushes waiting in Saffron',
-      })
-
-      const waiting = failureOf(call('signMessage', { text: 'Hi' }))
-      const requestId = await waitingRequest(page.requests.length + 1)
-
-      expect(await overflow()).toMatchObject({
-        code: providerErrorCodes.requestPending,
-        message: 'This site already has a request waiting in Saffron',
-      })
-      await rejectApproval(requestId, true)
-      await waiting
-      expect(await overflow()).toEqual({
-        code: providerErrorCodes.userRejected,
-        message: pausedSiteMessage,
-      })
-      expect(checks).toHaveBeenCalledTimes(1)
-      expect(read).not.toHaveBeenCalled()
-    } finally {
-      leaving.abort()
-      resume.resolve()
-      await Promise.all([first, left, ...queued])
-    }
-
-    expect(checks).toHaveBeenCalledTimes(maximumPsbts - 1)
-  })
-
-  // The site's pause and its waiting request are about its windows, and this push opens none.
-  it('pushes a transaction it completed with no window, for a site with a request waiting or paused', async () => {
-    const pushed = []
-
-    for (const value of [50_000n, 60_000n]) {
-      const funding = await coin(chain.fund(await paymentAddress('receive', 0), value))
-      const spend = psbtHex((transaction) => {
-        transaction.addInput(inputOf(funding))
-        pay(transaction, externalAddress, value - 1_000n)
-      })
-
-      pushed.push((await approved('signPsbt', { psbt: spend })).answer)
-    }
-
+    const signed = await approved('signPsbt', { psbt })
     const otherSite = 'https://other.example'
     await connect(otherSite)
+    const push = () => failureOf(call('pushPsbt', { psbt: signed.answer }, otherSite))
     const waiting = failureOf(call('signMessage', { text: 'Hi' }, otherSite))
     const requestId = await waitingRequest(page.requests.length + 1)
 
-    const unreadable = call('pushTx', { options: { rawtx: 'not hex' } }, otherSite)
-    expect(await failureOf(unreadable)).toMatchObject({ code: providerErrorCodes.requestPending })
-    expect(await call('pushPsbt', { psbt: pushed[0] }, otherSite)).toBe(completedTxid(pushed[0]))
-
+    expect(await push()).toMatchObject({ code: providerErrorCodes.requestPending })
     await rejectApproval(requestId, true)
     await waiting
-
-    expect(await failureOf(call('pushPsbt', { psbt: 'not a psbt' }, otherSite))).toEqual({
+    expect(await push()).toEqual({
       code: providerErrorCodes.userRejected,
       message: pausedSiteMessage,
     })
-    expect(await call('pushPsbt', { psbt: pushed[1] }, otherSite)).toBe(completedTxid(pushed[1]))
+    expect(chain.requests).not.toContain(`${esploraUrl}tx`)
   })
 
   it('refuses a push it cannot read before a window, while Saffron is locked too', async () => {
@@ -1741,14 +1521,6 @@ describe('refusing', () => {
         },
       ],
     })
-    const wallet = await requireActiveWallet()
-    expect(
-      await takeSignedForSite(
-        { walletId: wallet.id, network: 'regtest' },
-        completedTxid(burned.answer),
-      ),
-    ).toBe(false)
-
     const unaddressed = psbtHex((transaction) => {
       transaction.addInput(inputOf(inscribed as WalletUtxo))
       transaction.addInput(inputOf(funding as WalletUtxo))

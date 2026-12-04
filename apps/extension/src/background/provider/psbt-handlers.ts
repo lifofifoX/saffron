@@ -1,23 +1,14 @@
-import { completesTransaction, networks, readPsbt, transactionIdOf } from '@saffron/core'
-import { type CommonRequests, ProviderError, providerErrorCodes } from '@saffron/provider'
+import { completesTransaction, networks, readPsbt } from '@saffron/core'
+import type { CommonRequests } from '@saffron/provider'
 import { hex } from '@scure/base'
-import type { WalletNetwork } from '../../shared/wallet-types'
-import {
-  hasSignedForSite,
-  type ReviewedPsbt,
-  signReviewedPsbts,
-  takeSignedForSite,
-} from '../services/psbt-signing'
+import { type ReviewedPsbt, signReviewedPsbts } from '../services/psbt-signing'
 import { requireSameSession, watchForLock } from '../services/session'
 import { loadSettings } from '../services/settings'
 import { type BroadcastReview, broadcastForSite, reviewBroadcast } from '../services/site-broadcast'
 import { siteWindow } from '../services/site-window'
 import { staleError } from '../services/stale-review'
-import type { WalletRecord } from '../state/wallet-state'
 import { RequestProblem, requestApproval } from './approvals'
 import {
-  connectedRecord,
-  isUnlocked,
   requireActiveSite,
   requireConnectionUnlessLocked,
   requireKeyWalletUnlessLocked,
@@ -39,8 +30,6 @@ import {
   recheckIncompleteAssets,
   reviewedOrRefused,
 } from './psbt-views'
-import { heardFailure } from './site-failures'
-import { siteProblemOf } from './site-problems'
 import { siteKeyWallet, siteWallet } from './site-views'
 
 type PsbtMethod = Extract<keyof CommonRequests, 'signPsbt' | 'signPsbts' | 'pushTx' | 'pushPsbt'>
@@ -82,7 +71,11 @@ export const psbtHandlers: Record<PsbtMethod, ProviderHandler> = {
       requesterGone,
     ),
   pushPsbt: async (origin, params, requesterGone) =>
-    pushForSite(origin, () => finalTransactionOf(optionsOf(params).psbt), requesterGone),
+    pushForSite(
+      origin,
+      () => finalTransactionOf(decodedPsbtOf(optionsOf(params).psbt).psbt),
+      requesterGone,
+    ),
 }
 
 export type SignedForSite = { psbt: string; txid: string | null } // txid: once broadcast
@@ -152,25 +145,18 @@ export async function signPsbtsForSite(
         requireSameSession(lockedSince)
         const answers: SignedForSite[] = []
 
-        for (const [position, { psbt, completed }] of signed.entries()) {
+        for (const [position, psbt] of signed.entries()) {
           const text = psbtTextOf(psbt, (calls[position] as SitePsbtCall).encoding)
 
           if (!broadcast) {
             answers.push({ psbt: text, txid: null })
             continue
           }
-          if (!completed) throw new Error(notCompletedMessage)
 
-          await takeSignedForSite({ walletId: record.id, network }, completed.txid)
+          const review = await reviewBroadcast(record, network, finalTransactionOf(psbt), false)
           answers.push({
             psbt: text,
-            txid: await broadcastSigned(
-              origin,
-              record,
-              network,
-              completed.transactionHex,
-              lockedSince,
-            ),
+            txid: await broadcastForSite(origin, record.id, network, review, lockedSince),
           })
         }
 
@@ -181,11 +167,6 @@ export async function signPsbtsForSite(
   )
 }
 
-// A transaction Saffron completed for a site in this session goes out at once, the first time,
-// so each one the user approved is read once; any other is the user's to approve, and read only
-// once it holds the site's one slot. A site sizes its transaction, up to a megabyte of text, so it
-// is decoded before then only while the wallet has completed ones still to push: a site that isn't
-// connected, is paused or has a request waiting is otherwise turned away with nothing decoded.
 async function pushForSite(
   origin: string,
   readTransaction: () => string,
@@ -193,42 +174,7 @@ async function pushForSite(
 ): Promise<string> {
   await requireConnectionUnlessLocked(origin)
 
-  let decoded: Promise<string> | null = null
-  const transactionHex = (): Promise<string> => {
-    decoded ??= Promise.resolve().then(readTransaction)
-
-    return decoded
-  }
-
-  const turn = checkPushInTurn(origin, async () => {
-    const lockedSince = watchForLock()
-    if (requesterGone.aborted || !(await isUnlocked())) return null
-
-    const { record, network } = await connectedRecord(origin)
-    const scope = { walletId: record.id, network }
-
-    if (!(await hasSignedForSite(scope)) || requesterGone.aborted) return null
-
-    // Report a decoding error from the slot check below, so another site's completed
-    // transaction never changes the answer to a paused or waiting site.
-    const raw = await transactionHex().catch(() => null)
-
-    if (raw === null || !(await takeSignedForSite(scope, transactionIdOf(raw)))) return null
-
-    return { raw, record, network, lockedSince }
-  })
-  const signed = await turn
-
-  if (signed) {
-    return broadcastSigned(
-      origin,
-      signed.record,
-      signed.network,
-      signed.raw,
-      signed.lockedSince,
-    ).catch(answeredAsWindow)
-  }
-
+  let transactionHex: string
   let shown: { view: ReturnType<typeof broadcastView>; review: BroadcastReview } | null = null
 
   return requestApproval(
@@ -236,18 +182,11 @@ async function pushForSite(
       origin,
       reasonsFor: 'any site',
       check: async () => {
-        if (turn === null) {
-          throw new ProviderError({
-            code: providerErrorCodes.requestPending,
-            message: 'This site already has a full batch of pushes waiting in Saffron',
-          })
-        }
-
-        await transactionHex()
+        transactionHex = readTransaction()
       },
       view: async () => {
         const { record, network } = await siteWallet(origin)
-        const review = await broadcastOrRefused(record, network, await transactionHex())
+        const review = await broadcastOrRefused(record, network, transactionHex)
 
         const view = broadcastView(origin, record, network, review)
         shown = { view, review }
@@ -274,54 +213,8 @@ async function pushForSite(
   )
 }
 
-const pushChecks = new Map<string, { last: Promise<unknown>; count: number }>()
-
-// One check per site reads at a time, with room to push every answer to one signPsbts request.
-// A full batch goes through the usual pause and slot checks before the site hears it is full.
-function checkPushInTurn<Result>(
-  origin: string,
-  check: () => Promise<Result>,
-): Promise<Result> | null {
-  const batch = pushChecks.get(origin) ?? { last: Promise.resolve(), count: 0 }
-
-  if (batch.count >= maximumPsbts) return null
-
-  batch.count += 1
-  const next = batch.last.then(check).finally(() => {
-    batch.count -= 1
-    if (batch.count === 0) pushChecks.delete(origin)
-  })
-
-  batch.last = next.catch(() => undefined)
-  pushChecks.set(origin, batch)
-
-  return next
-}
-
-async function broadcastSigned(
-  origin: string,
-  record: WalletRecord,
-  network: WalletNetwork,
-  transactionHex: string,
-  lockedSince: () => boolean,
-): Promise<string> {
-  const review = await reviewBroadcast(record, network, transactionHex, false)
-  return broadcastForSite(origin, record.id, network, review, lockedSince)
-}
-
-// With no window to show a refusal, the site hears the code a window would have given it.
-function answeredAsWindow(error: unknown): never {
-  const problem = siteProblemOf(error)
-
-  if (problem instanceof RequestProblem) {
-    throw new ProviderError(heardFailure(problem.code, problem.message))
-  }
-
-  throw problem
-}
-
-function finalTransactionOf(text: unknown): string {
-  const transaction = readPsbt(decodedPsbtOf(text).psbt)
+function finalTransactionOf(psbt: Uint8Array): string {
+  const transaction = invalidUnless(() => readPsbt(psbt))
 
   if (!transaction.isFinal) throw invalidParams('This PSBT has inputs that aren’t finalized yet')
 

@@ -34,7 +34,6 @@ import {
   notHeldMessage,
   noWalletMessage,
   partialReplacementMessage,
-  sharedChangeMessage,
   unsignablePathMessage,
 } from '../src/background/services/cosigning'
 import { addMiniscriptWallet, miniscriptKey } from '../src/background/services/miniscript-wallets'
@@ -175,7 +174,7 @@ function requestSignatures(transaction: string, path: unknown, from = origin) {
 }
 
 describe('signMiniscriptTransaction', () => {
-  it("rebuilds a proposal from Saffron's own coins, signs with the seed's key, and records it", async () => {
+  it("returns the seed's signatures for the reviewed proposal without retaining a signing record", async () => {
     const vault = await addVault(multisig)
     const coin = chain.fund(addressAt(vault, 'receive', 1), 50_000n)
     const transaction = await proposal(vault, [coin], 20_000n)
@@ -196,22 +195,20 @@ describe('signMiniscriptTransaction', () => {
           { address: addressAt(vault, 'change', 0), kind: 'change', returns: null },
         ],
         inscriptionCount: 0,
-        earlier: [],
       },
     })
+
+    const before = await activeAccountState()
 
     await approve(requestId, { walletId: parentWalletId })
 
     const { signatures } = (await answer) as { signatures: unknown[] }
 
     expect(signatures).toEqual([{ input: 0, key: 0, signature: expect.stringMatching(/01$/) }])
-    expect(await activeAccountState()).toMatchObject({
-      reservedChangeIndex: -1,
-      cosigned: [{ txid: transactionIdOf(transaction), outpoints: [coin], changeIndex: 0 }],
-    })
+    expect(await activeAccountState()).toEqual(before)
   })
 
-  it('signs a refresh that pays only its own change address, and holds that index', async () => {
+  it('signs a refresh that pays only its own change address', async () => {
     const vault = await addVault(multisig)
     const coin = chain.fund(addressAt(vault, 'receive', 1), 50_000n)
     const change = addressAt(vault, 'change', 0)
@@ -225,71 +222,7 @@ describe('signMiniscriptTransaction', () => {
     })
 
     await approve(requestId, { walletId: parentWalletId })
-    await answer
-
-    expect(await activeAccountState()).toMatchObject({
-      cosigned: [{ txid: transactionIdOf(transaction), outpoints: [coin], changeIndex: 0 }],
-    })
-  })
-
-  it("holds a signed transaction's change index without moving Saffron's own change past the gap", async () => {
-    const vault = await addVault((key) => `wsh(multi(1,${key}/<0;1>/*,${cosigner}/<0;1>/*))`)
-    const first = chain.fund(addressAt(vault, 'receive', 1), 50_000n)
-    const second = chain.fund(addressAt(vault, 'receive', 1), 60_000n)
-    const answer = requestSignatures(await proposal(vault, [first], 20_000n, 2, 19), vault.path)
-
-    await approvalView(await waitingRequest())
-    await approve(await waitingRequest(), { walletId: parentWalletId })
-    await answer
-
-    const preview = await prepareBitcoinSend({
-      recipient: externalAddress,
-      amount: '10000',
-      feeRate: 2,
-      pathIndex: 0,
-      preimages: [],
-      coins: null,
-    })
-
-    expect(preview.outputs.map((output) => output.address)).toContain(addressAt(vault, 'change', 0))
-
-    requestSignatures(await proposal(vault, [second], 20_000n, 2, 19), vault.path).catch(
-      () => undefined,
-    )
-
-    expect(await approvalView(await waitingRequest(2))).toMatchObject({
-      problem: sharedChangeMessage,
-    })
-  })
-
-  it('warns about an earlier signed transaction that spends other coins, not about its fee bump', async () => {
-    const vault = await addVault(multisig)
-    const first = chain.fund(addressAt(vault, 'receive', 1), 50_000n)
-    const second = chain.fund(addressAt(vault, 'receive', 2), 50_000n)
-    const signed = await proposal(vault, [first], 'max')
-
-    const answer = requestSignatures(signed, vault.path)
-
-    await approvalView(await waitingRequest())
-    await approve(await waitingRequest(), { walletId: parentWalletId })
-    await answer
-
-    const other = requestSignatures(await proposal(vault, [second], 'max'), vault.path)
-    const otherRequest = await waitingRequest(2)
-
-    expect(await approvalView(otherRequest)).toMatchObject({
-      transaction: { earlier: [{ txid: transactionIdOf(signed) }] },
-    })
-
-    await rejectApproval(otherRequest)
-    await other.catch(() => undefined)
-
-    requestSignatures(await proposal(vault, [first], 'max', 4), vault.path).catch(() => undefined)
-
-    expect(await approvalView(await waitingRequest(3))).toMatchObject({
-      problem: null,
-      transaction: { earlier: [], replaces: [transactionIdOf(signed)] },
-    })
+    expect(await answer).toMatchObject({ signatures: [{ input: 0, key: 0 }] })
   })
 
   it('signs change to an address that only a transaction the mempool dropped since paid', async () => {
@@ -332,37 +265,19 @@ describe('signMiniscriptTransaction', () => {
 
     expect(await answer).toMatchObject({ signatures: [{ input: 0, key: 0 }] })
 
-    // While only the mempool spends its coin, the bump can still confirm, so a transaction of
-    // other coins may not pay its change address.
-    const other = chain.fund(addressAt(vault, 'receive', 2), 50_000n)
-    const sharing = await proposal(vault, [other], 20_000n, 2, 1)
-    const sharingAnswer = requestSignatures(sharing, vault.path)
-    const sharingRequest = await waitingRequest(2)
-
-    expect(await approvalView(sharingRequest)).toMatchObject({ problem: sharedChangeMessage })
-
-    await rejectApproval(sharingRequest)
-    await sharingAnswer.catch(() => undefined)
-
-    // Once a block takes the first, its coin is gone for good, and the bump with it.
+    // The confirmed spend rules out the bump.
     chain.mine()
 
     const bumpAnswer = requestSignatures(bump, vault.path)
-    const bumpRequest = await waitingRequest(3)
+    const bumpRequest = await waitingRequest(2)
 
     expect(await approvalView(bumpRequest)).toMatchObject({ problem: notHeldMessage })
 
     await rejectApproval(bumpRequest)
     await bumpAnswer.catch(() => undefined)
-    requestSignatures(sharing, vault.path).catch(() => undefined)
-
-    expect(await approvalView(await waitingRequest(4))).toMatchObject({
-      problem: null,
-      transaction: { earlier: [] },
-    })
   })
 
-  it('refuses a transaction that spends some coins of one it signed earlier, not all of them', async () => {
+  it('reviews a proposal independently of an unbroadcast signature over overlapping inputs and the same change', async () => {
     const vault = await addVault(multisig)
     const first = chain.fund(addressAt(vault, 'receive', 1), 30_000n)
     const second = chain.fund(addressAt(vault, 'receive', 2), 30_000n)
@@ -373,12 +288,22 @@ describe('signMiniscriptTransaction', () => {
     await approvalView(await waitingRequest())
     await approve(await waitingRequest(), { walletId: parentWalletId })
     await answer
-    requestSignatures(await proposal(vault, [first, third], 50_000n, 4, 1), vault.path).catch(
-      () => undefined,
+    const other = requestSignatures(
+      await proposal(vault, [first, third], 50_000n, 4, 0),
+      vault.path,
     )
+    const requestId = await waitingRequest(2)
 
-    expect(await approvalView(await waitingRequest(2))).toMatchObject({
-      problem: partialReplacementMessage(transactionIdOf(signed)),
+    expect(await approvalView(requestId)).toMatchObject({
+      problem: null,
+      transaction: { replaces: [], drops: [] },
+    })
+    await approve(requestId, { walletId: parentWalletId })
+    expect(await other).toMatchObject({
+      signatures: [
+        { input: 0, key: 0 },
+        { input: 1, key: 0 },
+      ],
     })
   })
 
@@ -687,61 +612,6 @@ describe('signMiniscriptTransaction', () => {
     await again.catch(() => undefined)
   })
 
-  it("signs a bump that keeps the change of one it signed, past Saffron's own sends", async () => {
-    const vault = await addVault(multisig)
-    const coin = chain.fund(addressAt(vault, 'receive', 1), 50_000n)
-    const signed = await proposal(vault, [coin], 20_000n, 2, 0)
-    const answer = requestSignatures(signed, vault.path)
-
-    await approvalView(await waitingRequest())
-    await approve(await waitingRequest(), { walletId: parentWalletId })
-    await answer
-    await updateAccountState(vault.record.id, 'regtest', (current) => ({
-      ...current,
-      reservedChangeIndex: 1,
-    }))
-
-    const bump = requestSignatures(await proposal(vault, [coin], 20_000n, 4, 0), vault.path)
-    const bumpRequest = await waitingRequest(2)
-
-    expect(await approvalView(bumpRequest)).toMatchObject({ problem: null })
-
-    await approve(bumpRequest, { walletId: parentWalletId })
-    await bump
-  })
-
-  it('refuses to sign once another window signed a transaction it conflicts with', async () => {
-    const vault = await addVault(multisig)
-    const [first, second] = [
-      chain.fund(addressAt(vault, 'receive', 1), 50_000n),
-      chain.fund(addressAt(vault, 'receive', 2), 50_000n),
-    ]
-    const transaction = await proposal(vault, [second], 20_000n)
-    const answer = requestSignatures(transaction, vault.path)
-    const requestId = await waitingRequest()
-    const signedElsewhere = (outpoints: string[]) =>
-      updateAccountState(vault.record.id, 'regtest', (current) => ({
-        ...current,
-        cosigned: [
-          { txid: 'ee'.repeat(32), outpoints, changeIndex: 0, signedAt: 0, leaving: '1000' },
-        ],
-      }))
-
-    expect(await approvalView(requestId)).toMatchObject({ problem: null })
-
-    await signedElsewhere([second, first])
-    await expect(approve(requestId, { walletId: parentWalletId })).rejects.toThrow(
-      partialReplacementMessage('ee'.repeat(32)),
-    )
-
-    await signedElsewhere([first])
-    await expect(approve(requestId, { walletId: parentWalletId })).rejects.toThrow(
-      sharedChangeMessage,
-    )
-    await rejectApproval(requestId)
-    await answer.catch(() => undefined)
-  })
-
   it('refuses to sign once the user locked a coin while the window was open', async () => {
     const vault = await addVault(multisig)
     const coin = chain.fund(addressAt(vault, 'receive', 1), 50_000n)
@@ -791,7 +661,6 @@ describe('signMiniscriptTransaction', () => {
     await expect(approve(requestId, { walletId: parentWalletId })).rejects.toThrow(
       `${spentMeanwhileMessage} ${askSiteAgain}`,
     )
-    expect((await activeAccountState()).cosigned).toEqual([])
 
     await rejectApproval(requestId)
     await answer.catch(() => undefined)
@@ -846,34 +715,12 @@ describe('signMiniscriptTransaction', () => {
   // A view loaded again, as after a lock, is what the window shows from then on.
   it('reads the wallet again for a view loaded again after a lock, and shows what arose meanwhile', async () => {
     const vault = await addVault(multisig)
-    const [first, second] = [
-      chain.fund(addressAt(vault, 'receive', 1), 50_000n),
-      chain.fund(addressAt(vault, 'receive', 2), 50_000n),
-    ]
-    const answer = requestSignatures(await proposal(vault, [second], 20_000n, 2, 1), vault.path)
+    const coin = chain.fund(addressAt(vault, 'receive', 1), 50_000n)
+    const answer = requestSignatures(await proposal(vault, [coin], 20_000n), vault.path)
     const requestId = await waitingRequest()
-    const signedElsewhere = 'ee'.repeat(32)
 
-    expect(await approvalView(requestId)).toMatchObject({
-      problem: null,
-      transaction: { earlier: [] },
-    })
-
-    await updateAccountState(vault.record.id, 'regtest', (current) => ({
-      ...current,
-      cosigned: [
-        { txid: signedElsewhere, outpoints: [first], changeIndex: 0, signedAt: 0, leaving: '1000' },
-      ],
-    }))
-    await lock()
-    await unlock(vaultPassword)
-
-    expect(await approvalView(requestId)).toMatchObject({
-      problem: null,
-      transaction: { earlier: [{ txid: signedElsewhere }] },
-    })
-
-    await setOutpointLocked(second, true)
+    expect(await approvalView(requestId)).toMatchObject({ problem: null })
+    await setOutpointLocked(coin, true)
     await lock()
     await unlock(vaultPassword)
 
@@ -897,7 +744,6 @@ describe('signMiniscriptTransaction', () => {
     await expect(approve(requestId, { walletId: parentWalletId })).rejects.toThrow(
       `${expiredMessage} ${askSiteAgain}`,
     )
-    expect((await activeAccountState()).cosigned).toEqual([])
 
     expect(await approvalView(requestId)).toMatchObject({ problem: null })
     await approve(requestId, { walletId: parentWalletId })
@@ -913,7 +759,6 @@ describe('signMiniscriptTransaction', () => {
     await expect(approve(requestId, { walletId: parentWalletId })).rejects.toThrow(
       "Saffron can't sign this transaction",
     )
-    expect((await activeAccountState()).cosigned).toEqual([])
 
     await rejectApproval(requestId)
     await answer.catch(() => undefined)

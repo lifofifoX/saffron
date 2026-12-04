@@ -1476,14 +1476,8 @@ describe('Receive screen with a real background', () => {
     await connectSite(wallet, origin, seller)
     for (const count of [gapLimit - 2, 1]) {
       const payouts = await previewDestinations(wallet, origin, 'payout', count)
-      const listings = payouts.map((address) => ({
-        address,
-        outpoint: chain.fund(seller, 1_000n),
-        value: '5000',
-        signedAt: Date.now(),
-      }))
-      const coins = listings.map(({ outpoint }) => outpoint)
-      await commitDestinations(wallet, origin, seller, payouts, listings, coins, new Set(coins))
+      const coins = payouts.map(() => chain.fund(seller, 1_000n))
+      await commitDestinations(wallet, origin, seller, payouts, coins)
       // Publishing the transfers spends the listed coins before their payouts arrive.
       for (const point of coins) chain.spend(point)
     }

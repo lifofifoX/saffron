@@ -568,7 +568,7 @@ test('a connected site sends, signs several PSBTs and broadcasts once approved',
   const { result: signed } = await outcomeOf(dapp, 'signPsbts')
 
   expect(signed).toHaveLength(2)
-  expect(await callDapp(dapp, 'pushPsbt', [(signed as string[])[0]])).toEqual({
+  expect(await approvedCall(dapp, 'pushPsbt', [(signed as string[])[0]], 'Broadcast')).toEqual({
     result: expect.stringMatching(/^[0-9a-f]{64}$/),
   })
 

@@ -22,11 +22,10 @@ import {
 } from '@saffron/miniscript'
 import { shortTransactionId } from '@saffron/ui'
 import type { WalletNetwork } from '../../shared/wallet-types'
-import { loadWalletState, updateAccountState } from '../state/state-store'
+import { loadWalletState } from '../state/state-store'
 import {
   type AccountState,
   accountStateFor,
-  type CosignedTransaction,
   type MiniscriptWalletRecord,
 } from '../state/wallet-state'
 import { requireUnlockedCoins } from './coin-control'
@@ -37,12 +36,10 @@ import { cosignMiniscriptPlan } from './miniscript-signing'
 import { spentElsewhere } from './pending-spends'
 import { checkPlanPreviousTransactions } from './previous-transactions'
 import { spentMeanwhileMessage } from './send'
-import { requireSameSession } from './session'
 import { siteWindow } from './site-window'
 import { staleError } from './stale-review'
 import {
   addressIsUsed,
-  outpointsSpentInBlocks,
   readCoinsSpentInMempool,
   readOutputSpenders,
   readTransaction,
@@ -65,10 +62,8 @@ export type Cosign = {
   changeIndex: number | null
   ownReceiveOutputs: OwnReceiveOutput[]
   leaving: bigint // inputs less what returns to the wallet
-  earlier: CosignedTransaction[] // signed before, can still confirm, and sharing no coin with this one
-  replaces: string[] // txids of ones in the mempool or signed before whose every coin this one spends
+  replaces: string[] // txids of transactions in the mempool whose every coin this one spends
   drops: string[] // txids in the mempool spending what a replaced one paid, which leave with it
-  ended: ReadonlySet<string> // txids of transactions signed before that can no longer confirm
 }
 
 export type CosignCheck = { txid: string; problem: string } | (Cosign & { problem: null })
@@ -89,17 +84,12 @@ export const unsignablePathMessage =
   "This spend path can't be completed: a hash lock beside it could replace one of its signatures."
 export const noLocalKeyMessage =
   "This wallet's recovery phrase holds none of the keys on this spend path."
-export const sharedChangeMessage =
-  'Its change address is the change of a transaction signed earlier that can still confirm, so both could pay it.'
 export const changeTakenMessage =
   'Saffron sent from this wallet to this change address meanwhile. Make a new proposal in the portal.'
 export const changeUsedMessage =
   'Something paid this change address meanwhile. Check the portal before proposing again.'
 export const foreignReplacementMessage =
   "It spends a coin that a transaction in the mempool spends along with coins that aren't this wallet's."
-// Saffron keeps what it signed until a block spends one of its coins, also once the portal lets it go,
-// so the refusal names it: a transaction spending all of its coins, such as a send of everything
-// on the path, is signed.
 export function partialReplacementMessage(replaced: string): string {
   return `It spends only some coins of ${shortTransactionId(replaced)}, which can still confirm. A replacement spends every coin of the one it replaces.`
 }
@@ -253,9 +243,6 @@ async function droppedTransactions(
   ]
 }
 
-// Signs the plan the window showed, then records it, so a later request can warn about it and
-// Saffron's own sends leave its change index alone. Records of transactions that can no longer
-// confirm go.
 export async function signCosign(
   cosign: Cosign,
   lockedSince: () => boolean,
@@ -280,16 +267,6 @@ export async function signCosign(
 
   if (ownSendTookChange(accountState, cosign.changeIndex)) throw new Error(changeTakenMessage)
 
-  // Another window may have signed a transaction of this wallet meanwhile.
-  const live = liveTransactions(accountState.cosigned, cosign.txid, cosign.ended)
-  const problem = recordProblem(
-    live,
-    new Set(cosign.plan.inputs.map(outpointOf)),
-    cosign.changeIndex,
-  )
-
-  if (problem) throw new Error(problem)
-
   const change = cosign.plan.outputs.find((output) => output.kind === 'change')
 
   if (change && (await addressIsUsed(cosign.network, change.address))) {
@@ -299,23 +276,6 @@ export async function signCosign(
   const signatures = await cosignMiniscriptPlan(record, cosign.plan, cosign.path, lockedSince)
   await reserveLocalPayouts(cosign.network, cosign.plan.outputs, lockedSince)
 
-  await updateAccountState(record.id, cosign.network, (current) => ({
-    ...current,
-    cosigned: [
-      ...current.cosigned.filter(
-        (entry) => entry.txid !== cosign.txid && !cosign.ended.has(entry.txid),
-      ),
-      {
-        txid: cosign.txid,
-        outpoints: cosign.plan.inputs.map(outpointOf),
-        changeIndex: cosign.changeIndex,
-        signedAt: Date.now(),
-        leaving: cosign.leaving.toString(),
-      },
-    ],
-  }))
-
-  requireSameSession(lockedSince)
   return signatures
 }
 
@@ -380,15 +340,6 @@ async function checkWith(
     return { txid, problem: changeTakenMessage }
   }
 
-  const inputs = new Set(checked.plan.inputs.map(outpointOf))
-  const ended = await endedTransactions(accountState.cosigned, coins, network)
-  const live = liveTransactions(accountState.cosigned, txid, ended)
-  const problem = recordProblem(live, inputs, checked.changeIndex)
-
-  if (problem) return { txid, problem }
-
-  const earlier = live.filter((entry) => sharedCoins(entry, inputs) === 0)
-  const covered = live.filter((entry) => sharedCoins(entry, inputs) === entry.outpoints.length)
   const { plan } = checked
 
   await checkPlanPreviousTransactions(plan, network)
@@ -404,31 +355,9 @@ async function checkWith(
     changeIndex: checked.changeIndex,
     ownReceiveOutputs: checked.ownReceiveOutputs,
     leaving: amountLeaving(plan, new Set(checked.ownReceiveOutputs.map(({ output }) => output))),
-    earlier,
-    replaces: [...new Set([...replaces, ...covered.map((entry) => entry.txid)])],
+    replaces,
     drops,
-    ended,
   }
-}
-
-// A signed transaction can still confirm until a block spends one of its coins. A transaction in
-// the mempool spending them may be this one, or one this one replaces.
-async function endedTransactions(
-  cosigned: readonly CosignedTransaction[],
-  coins: WalletCoins,
-  network: WalletNetwork,
-): Promise<Set<string>> {
-  const unspent = new Set(coins.utxos.map(outpointOf))
-  const missing = cosigned.flatMap((entry) =>
-    entry.outpoints.filter((outpoint) => !unspent.has(outpoint)),
-  )
-  const spentInBlocks = await outpointsSpentInBlocks(network, missing)
-
-  return new Set(
-    cosigned
-      .filter((entry) => entry.outpoints.some((outpoint) => spentInBlocks.has(outpoint)))
-      .map((entry) => entry.txid),
-  )
 }
 
 function checkedOrProblem(check: () => CheckedTransaction): CheckedTransaction | string {
@@ -439,48 +368,8 @@ function checkedOrProblem(check: () => CheckedTransaction): CheckedTransaction |
   }
 }
 
-function liveTransactions(
-  cosigned: readonly CosignedTransaction[],
-  txid: string,
-  ended: ReadonlySet<string>,
-): CosignedTransaction[] {
-  return cosigned.filter((entry) => entry.txid !== txid && !ended.has(entry.txid))
-}
-
-// Of the transactions signed before that can still confirm, this one may spend every coin of
-// some, which it replaces, or none of others, whose change it then can't pay too.
-function recordProblem(
-  live: readonly CosignedTransaction[],
-  inputs: ReadonlySet<string>,
-  changeIndex: number | null,
-): string | null {
-  const partly = live.find((entry) => {
-    const shared = sharedCoins(entry, inputs)
-
-    return shared > 0 && shared < entry.outpoints.length
-  })
-
-  if (partly) return partialReplacementMessage(partly.txid)
-
-  const sharesChange = live.some(
-    (entry) =>
-      changeIndex !== null && entry.changeIndex === changeIndex && sharedCoins(entry, inputs) === 0,
-  )
-
-  return sharesChange ? sharedChangeMessage : null
-}
-
-function sharedCoins(entry: CosignedTransaction, inputs: ReadonlySet<string>): number {
-  return entry.outpoints.filter((outpoint) => inputs.has(outpoint)).length
-}
-
-// Saffron's own sends take change past every index used or reserved, and reserve it, so an index
-// at or below the reservation may be one of theirs; they skip the ones a transaction Saffron signed
-// holds, so those stay its own, as when a bump of one keeps its change.
 function ownSendTookChange(accountState: AccountState, changeIndex: number | null): boolean {
-  if (changeIndex === null || changeIndex > accountState.reservedChangeIndex) return false
-
-  return !accountState.cosigned.some((entry) => entry.changeIndex === changeIndex)
+  return changeIndex !== null && changeIndex <= accountState.reservedChangeIndex
 }
 
 // Saffron keeps every change index it saw used, also one that only a transaction the mempool has

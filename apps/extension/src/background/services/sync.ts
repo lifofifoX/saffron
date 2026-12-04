@@ -37,6 +37,7 @@ import type {
   WalletNetwork,
   WalletSnapshot,
 } from '../../shared/wallet-types'
+import { storedUsedIndexes } from '../state/address-indexes'
 import { storeSnapshot } from '../state/snapshot-store'
 import { loadWalletState } from '../state/state-store'
 import {
@@ -52,7 +53,6 @@ import {
   foundNewlyUsed,
   lastConfirmedIndex,
   recordUsedIndexes,
-  storedUsedIndexes,
   usedWalletAddresses,
 } from './address-discovery'
 import {
@@ -422,22 +422,6 @@ export async function readOutputSpenders(
   return clients.esplora.outputSpenders(outpoints).catch((error: unknown) => {
     throw syncError(error, clients.endpoints)
   })
-}
-
-// The outpoints among these that a transaction in a block spends.
-export async function outpointsSpentInBlocks(
-  network: WalletNetwork,
-  outpoints: readonly string[],
-): Promise<Set<string>> {
-  if (outpoints.length === 0) return new Set()
-
-  const spenders = await readOutputSpenders(network, outpoints)
-
-  return new Set(
-    [...spenders].flatMap(([outpoint, spender]) =>
-      spender !== null && spender.blockHeight !== null ? [outpoint] : [],
-    ),
-  )
 }
 
 // A page of an address's transactions in blocks, after the one named.

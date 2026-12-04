@@ -56,7 +56,7 @@ Settings → **Portals** lists them, picks the default one, and removes one (Saf
   A problem shows in the window with Approve off.
   Closing it answers a trusted portal `-32602` with the problem, except for local address book refusals, which return the standard `4001` rejection.
   Other sites receive `4001` when this window is dismissed.
-  The window shows where the coins go, the fee, what leaves the wallet, the path, the keys that sign and the txid, and warns about earlier signed transactions of the wallet that could still confirm.
+  The window shows where the coins go, the fee, what leaves the wallet, the path, the keys that sign, the txid and any mempool transactions it replaces.
   A window loaded again, as after Saffron locked, reads and checks again.
   Saffron signs only the plan the window showed last, after checking its locks again, and that no send of its own spent one of the plan's coins meanwhile, but for a transaction the window said this one replaces.
   Before returning its signatures, Saffron reserves local Bitcoin receive addresses paid by the proposal.

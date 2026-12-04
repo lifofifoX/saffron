@@ -2,6 +2,7 @@ import { highestIndex, lastRecoverableIndex } from '@saffron/core'
 import { sessionKeys } from '../../shared/storage-keys'
 import type { ShownPaymentAddress, WalletNetwork } from '../../shared/wallet-types'
 import { announceSyncedPrimary } from '../provider/site-events'
+import { lastReservedReceiveIndex } from '../state/address-indexes'
 import { updateAccountState } from '../state/state-store'
 import type { AccountState, WalletState } from '../state/wallet-state'
 import { removeStorage, writeSession } from '../storage/extension-storage'
@@ -60,20 +61,6 @@ function publishWindow(
   })
   window.turn = next.catch(() => undefined)
   return next
-}
-
-export function lastReservedReceiveIndex(account: AccountState): number {
-  return Math.max(account.reservedReceiveIndex, account.reservedReceiveIndexes.at(-1) ?? -1)
-}
-
-export function withReservedReceiveIndexes(
-  account: AccountState,
-  indexes: readonly number[],
-): AccountState {
-  const reserved = new Set(account.reservedReceiveIndexes)
-  for (const index of indexes) reserved.add(index)
-  if (reserved.size === account.reservedReceiveIndexes.length) return account
-  return { ...account, reservedReceiveIndexes: [...reserved].sort((a, b) => a - b) }
 }
 
 // The payment address Receive shows: the issued one while it is unused, otherwise the one after

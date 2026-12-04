@@ -2,7 +2,9 @@ import { buildNetworks } from '@saffron/chain'
 import {
   addressOrNull,
   fingerprintPattern,
+  gapLimit,
   isCount,
+  lastScannedIndex,
   networks,
   singleAddressScriptTypes,
 } from '@saffron/core'
@@ -10,9 +12,19 @@ import { isKeyName } from '@saffron/miniscript'
 import { isInviteLink } from '../../config/portal'
 import { isValidContactName } from '../../shared/address-book'
 import type { AddressBookEntry, WalletNetwork } from '../../shared/wallet-types'
-import type { AccountState, WalletRecord, WalletSecret, WalletState } from './wallet-state'
+import { chainAddresses } from '../services/wallet-addresses'
+import { storedUsedIndexes, withReservedReceiveIndexes } from './address-indexes'
+import {
+  type AccountState,
+  accountStateKey,
+  emptyAccountState,
+  type WalletRecord,
+  type WalletSecret,
+  type WalletState,
+} from './wallet-state'
 
 type Fields = Record<string, unknown>
+type StoredAccount = AccountState & { listings?: unknown; cosigned?: unknown }
 
 export const newerStateMessage =
   'This wallet data was saved by a newer version of Saffron. Update Saffron to open it.'
@@ -35,8 +47,48 @@ export function parseWalletState(value: unknown): WalletState {
   return {
     ...current,
     wallets: current.wallets.map(withBuildInviteLink),
+    accountStates: withoutSigningRecords(current.accountStates, current.wallets),
     addressBook: readAddressBook(current.addressBook),
   }
+}
+
+// Early wallets kept some receive addresses reserved only in their signed listings.
+function withoutSigningRecords(
+  accounts: Record<string, StoredAccount>,
+  wallets: WalletRecord[],
+): WalletState['accountStates'] {
+  const owners = wallets.flatMap((wallet) =>
+    buildNetworks.map((network) => ({ key: accountStateKey(wallet.id, network), wallet, network })),
+  )
+  return Object.fromEntries(
+    Object.entries(accounts).map(([key, { listings, cosigned: _cosigned, ...kept }]) => {
+      if (!Array.isArray(listings) || listings.length === 0) return [key, kept]
+
+      const owner = owners.find((entry) => entry.key === key)
+      const addresses = owner && chainAddresses(owner.wallet, networks[owner.network])
+      if (!addresses) return [key, kept]
+
+      const account = { ...emptyAccountState(), ...kept }
+      const payouts = new Set(
+        listings.flatMap((listing: unknown) =>
+          isFields(listing) && typeof listing.address === 'string' ? [listing.address] : [],
+        ),
+      )
+      const used = storedUsedIndexes(account)
+      const last = lastScannedIndex(used.receive, gapLimit, used.handedOutReceive)
+      const indexes: number[] = []
+      for (let index = 0; index <= last && payouts.size > 0; index += 1) {
+        if (payouts.delete(addresses.payment('receive', index).address)) indexes.push(index)
+      }
+      if (indexes.length) {
+        kept.reservedReceiveIndexes = withReservedReceiveIndexes(
+          account,
+          indexes,
+        ).reservedReceiveIndexes
+      }
+      return [key, kept]
+    }),
+  )
 }
 
 // Version 1 kept a miniscript wallet's invite link as portalLink, and version 2 had no address
@@ -219,37 +271,13 @@ function isAccountState(value: unknown): value is Partial<AccountState> {
     chosenOrdinalsIndex: isCount,
     lockedOutpoints: (field) => Array.isArray(field) && field.every(isText),
     coinLabels: (field) => isFields(field) && Object.values(field).every(isText),
-    cosigned: (field) => Array.isArray(field) && field.every(isCosigned),
     connectedSites: (field) => Array.isArray(field) && field.every(isText),
-    listings: (field) => Array.isArray(field) && field.every(isListing),
     sent: (field) => Array.isArray(field) && field.every(isSent),
     stalledInscriptions: (field) => Array.isArray(field) && field.every(isText),
   }
 
   return Object.entries(checks).every(
     ([name, check]) => value[name] === undefined || check(value[name]),
-  )
-}
-
-function isCosigned(value: unknown): boolean {
-  return (
-    isFields(value) &&
-    typeof value.txid === 'string' &&
-    Array.isArray(value.outpoints) &&
-    value.outpoints.every(isText) &&
-    (value.changeIndex === null || isCount(value.changeIndex)) &&
-    isCount(value.signedAt) &&
-    typeof value.leaving === 'string'
-  )
-}
-
-function isListing(value: unknown): boolean {
-  return (
-    isFields(value) &&
-    typeof value.outpoint === 'string' &&
-    (value.address === null || typeof value.address === 'string') &&
-    typeof value.value === 'string' &&
-    isCount(value.signedAt)
   )
 }
 

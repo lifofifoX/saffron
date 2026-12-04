@@ -73,7 +73,6 @@ export async function reviewForMarket(
     sync.snapshot,
     ord,
   )
-  const signing = new Set(review.signingCoins.map(outpointOf))
   const wallets = await loadWalletState()
   const sibling = review.kind === 'purchase' ? await otherWalletsOf(wallets, record, network) : null
 
@@ -118,19 +117,16 @@ export async function reviewForMarket(
     fee: review.fee.toString(),
     feeRate: review.feeRate,
     leaving: review.leaving.toString(),
-    earlierListings: state.listings
-      .filter((listing) => signing.has(listing.outpoint))
-      .map(({ outpoint, value }) => ({ outpoint, value })),
     problem: null,
   }
 
   await readSiteAccount(wallet, origin, account.ordinals.address)
 
-  return { review, view, wallet, ordinalsAddress: account.ordinals.address, walletOutpoints }
+  return { review, view, wallet, ordinalsAddress: account.ordinals.address }
 }
 
 export async function signReviewedMarket(
-  { wallet, review, ordinalsAddress, walletOutpoints }: Awaited<ReturnType<typeof reviewForMarket>>,
+  { wallet, review, ordinalsAddress }: Awaited<ReturnType<typeof reviewForMarket>>,
   origin: string,
 ) {
   const outpoints = review.signingCoins.map(outpointOf)
@@ -153,32 +149,7 @@ export async function signReviewedMarket(
     wipeKeys(keys)
   }
 
-  const signedAt = Date.now()
-  const listings =
-    review.kind === 'listing'
-      ? review.assets.map((asset, index) => {
-          const payout = review.payouts.length === 1 ? review.payouts[0] : review.payouts[index]
-
-          if (!payout) throw new Error('The listed coin has no matching payout.')
-
-          return {
-            outpoint: asset.outpoint,
-            address: payout.address,
-            value: payout.value.toString(),
-            signedAt,
-          }
-        })
-      : []
-
-  await commitDestinations(
-    wallet,
-    origin,
-    ordinalsAddress,
-    review.paymentDestinations,
-    listings,
-    outpoints,
-    walletOutpoints,
-  )
+  await commitDestinations(wallet, origin, ordinalsAddress, review.paymentDestinations, outpoints)
   if (review.kind === 'purchase')
     await reserveLocalPayouts(network, review.outputs, lockedSince, 'market-payout')
   await readSiteAccount(wallet, origin, ordinalsAddress)

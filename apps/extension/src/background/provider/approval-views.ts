@@ -169,7 +169,6 @@ async function approvalTransaction(
     leaving: cosign.leaving.toString(),
     inscriptions: sent.map(named),
     inscriptionCount: movesInscriptions ? (first?.inscriptionCount ?? 0) : 0,
-    earlier: cosign.earlier.map(({ txid, leaving }) => ({ txid, leaving })),
     replaces: cosign.replaces,
     drops: cosign.drops,
   }
