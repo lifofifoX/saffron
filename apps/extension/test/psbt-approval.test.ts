@@ -795,34 +795,98 @@ describe('market package reviews', () => {
     expect(rows()).toHaveLength(outputs.length)
   })
 
-  it('shows the lot payout first and warns when separately priced items share a recovery', async () => {
-    const coins = [asset, { ...asset, outpoint: `${'cd'.repeat(32)}:0` }].map((coin) => ({
-      ...coin,
+  it('shows lot and multi-listing layouts cleanly without recovery noise, with expandable payout addresses', async () => {
+    const firstCoin = {
+      ...asset,
       sellingWallet: null,
-    }))
-    await showMarket({ operation: 'listing', assets: coins })
-    const assets = section('Inscriptions to list')
-    expect(positionOf(section('Payout for the whole lot'))).toBeLessThan(positionOf(assets))
+      value: '330',
+      inscriptions: [{ id: listed, number: 11339403 }],
+    }
+    const secondId = `${'ef'.repeat(32)}i0`
+    const secondCoin = {
+      ...asset,
+      outpoint: `${'cd'.repeat(32)}:0`,
+      sellingWallet: null,
+      value: '330',
+      inscriptions: [{ id: secondId, number: 11339408 }],
+    }
+    const secondAddress = 'bcrt1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq'
+
+    // Lot listing (single payout for multiple coins)
+    await showMarket({ operation: 'listing', assets: [firstCoin, secondCoin] })
+    const lotAssets = section('Included inscriptions')
+    expect(screen().querySelector('h1')?.textContent).toBe('List 2 inscriptions as a lot')
+    expect(positionOf(section('Lot price'))).toBeLessThan(positionOf(lotAssets))
     expect(section('Network fee')).toBeUndefined()
-    expect(assets?.textContent).not.toContain(asset.outpoint)
-    expect(
-      noticesIn(screen()).some((notice) => notice.textContent?.includes('share one recovery')),
-    ).toBe(false)
+    expect(lotAssets?.textContent).not.toContain(firstCoin.outpoint)
+    expect(noticesIn(screen()).map((notice) => notice.textContent)).toEqual([
+      'Settlement has a high fee.',
+    ])
+    expect(screen().querySelector('button[aria-label="Copy payout address"]')).not.toBeNull()
+
+    // Independent multiple listings (one unified card + collapsible payout addresses)
     await showMarket({
       operation: 'listing',
-      assets: coins,
+      assets: [firstCoin, secondCoin],
       payouts: [
-        ...view.payouts,
-        { address: 'bcrt1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq', value: '40000' },
+        { address: buyer, value: '99000330' },
+        { address: secondAddress, value: '99000330' },
       ],
     })
-    const shared = noticesIn(screen()).find((notice) =>
-      notice.textContent?.includes('share one recovery'),
+    const listingsSection = section('Listings')
+    expect(screen().querySelector('h1')?.textContent).toBe('List 2 inscriptions')
+    expect(positionOf(section('Total'))).toBeLessThan(positionOf(listingsSection))
+    expect(screen().textContent).toContain('1.9800066 BTC')
+    expect(screen().textContent).toContain('2 listings')
+    expect(screen().textContent).toContain('Sign 2 listings')
+    expect(screen().textContent).not.toContain('Seller payout')
+    expect(screen().textContent).not.toContain('Payout if all listings sell')
+    expect(screen().textContent).not.toContain('share one recovery')
+    expect(screen().textContent).not.toContain('recovery window')
+    expect(listingsSection?.textContent).toContain('#11339403')
+    expect(listingsSection?.textContent).toContain('#11339408')
+    expect(listingsSection?.textContent).toContain('0.9900033 BTC')
+    expect(listingsSection?.textContent).toContain('330 SATS')
+    expect(listingsSection?.textContent).not.toContain('postage')
+    expect(listingsSection?.textContent).toContain(listed)
+    expect(listingsSection?.textContent).toContain(secondId)
+    // Real warnings stay above the list
+    const realWarning = noticesIn(screen()).find((notice) =>
+      notice.textContent?.includes('Settlement has a high fee.'),
     )
-    expect(positionOf(shared)).toBeLessThan(positionOf(section('Inscriptions to list')))
+    expect(positionOf(realWarning)).toBeLessThan(positionOf(listingsSection))
+    // Payout addresses are hidden until expanded, then revealed with copy actions
+    expect(screen().querySelectorAll('button[aria-label="Copy payout address"]')).toHaveLength(0)
+    await click(buttonNamed('Addresses'))
+    expect(screen().querySelectorAll('button[aria-label="Copy payout address"]')).toHaveLength(2)
+    expect(screen().textContent).toContain('Listing 1 · #11339403')
+    expect(screen().textContent).toContain('Listing 2 · #11339408')
+    await click(buttonNamed('Hide'))
+    expect(screen().querySelectorAll('button[aria-label="Copy payout address"]')).toHaveLength(0)
+
+    // Multi-inscription coin in a batch listing labels its drawer entry by count, not just the first item
+    const bundledCoin = {
+      ...firstCoin,
+      inscriptions: [
+        { id: listed, number: 11339403 },
+        { id: secondId, number: 11339408 },
+      ],
+    }
+    await showMarket({
+      operation: 'listing',
+      assets: [bundledCoin, secondCoin],
+      payouts: [
+        { address: buyer, value: '15000000' },
+        { address: secondAddress, value: '8500000' },
+      ],
+    })
+    expect(section('Listings')?.textContent).toContain('2 inscriptions on one coin')
+    await click(buttonNamed('Addresses'))
+    expect(screen().textContent).toContain('Listing 1 · 2 inscriptions')
+    expect(screen().textContent).toContain('Listing 2 · #11339408')
   })
 
-  it('shows a preview, copy actions, and a continuous inscription ID on a listing', async () => {
+  it('shows a preview, copy actions, and a continuous inscription ID on a single listing', async () => {
     const single = {
       ...asset,
       sellingWallet: null,
@@ -840,12 +904,15 @@ describe('market package reviews', () => {
     await showMarket({ operation: 'listing', warnings: [], assets: [single] })
 
     expect(textOf('approval-wallet')).toBe('first')
+    expect(screen().querySelector('h1')?.textContent).toBe('List inscription')
+    expect(section('Listing price')).not.toBeUndefined()
     expect(screen().querySelector('button[aria-label="Copy payout address"]')).not.toBeNull()
     expect(screen().querySelector('button[aria-label="Copy inscription ID"]')).not.toBeNull()
-    expect(section('Inscriptions to list')?.textContent).toContain('Inscription #74007124')
-    expect(section('Inscriptions to list')?.textContent).toContain('330 SATS')
-    expect(section('Inscriptions to list')?.textContent).toContain(listed)
-    expect(section('Inscriptions to list')?.textContent).toContain('HTML')
-    expect(section('Inscriptions to list')?.textContent).not.toContain(single.outpoint)
+    expect(section('Inscription')?.textContent).toContain('Inscription #74007124')
+    expect(section('Inscription')?.textContent).toContain('330 SATS')
+    expect(section('Inscription')?.textContent).toContain(listed)
+    expect(section('Inscription')?.textContent).toContain('HTML')
+    expect(section('Inscription')?.textContent).not.toContain(single.outpoint)
+    expect(noticesIn(screen())).toHaveLength(0)
   })
 })

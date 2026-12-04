@@ -191,7 +191,7 @@ Account, connection, primary address, spendability and destination changes can i
 A signed listing or purchase keeps its addresses for good, whether or not it settles, and a new listing of the same inscription takes new ones.
 These addresses may run past the recovery window, the 20 addresses after the last confirmed payment that a restore from the recovery phrase scans.
 The current installation scans 20 addresses past the last one it issued or reserved. A fresh installation has no record of those reservations. It can miss a confirmed payout or purchase change if the earlier addresses remain unpaid.
-`signMarketPackage` names each local wallet paid at a receive address beyond its own recovery window, including a wallet receiving a seller payout or royalty at checkout.
+On a purchase, `signMarketPackage` names each local wallet paid at a receive address beyond its own recovery window, including a wallet receiving a seller payout or royalty at checkout.
 Direct listings through `signPsbt` and `signPsbts` use the current reservations to label wallet-owned payouts, including addresses quoted since the last sync.
 A restore that scans further is [planned](roadmap.md).
 While reservations fill the window, Receive offers copy and QR only for earlier addresses available for another payment.
@@ -217,7 +217,7 @@ At checkout Saffron verifies that the connected wallet owns every buyer funding 
 Funding must be an unlocked coin the connected wallet can sign.
 If the site supplies a coin from the protected address or a coin with inscriptions, the approval names the funding outpoint and identifies any known inscriptions at risk.
 The wallet checks the whole inscription ranges, seller payout indexes, signing keys, allowed sighashes and recovery destinations.
-The approval pairs each independent listing with its payout or shows a single payout for the entire lot, with each inscription's preview, postage and whole ID.
+A listing approval leads with **Listing price** (single item), **Lot price** (bundle) or **Total** (independent listings), confirms the connected wallet in the card's lower band (with the payout address directly for a single item or lot, or an expandable **Addresses** drawer for independent listings), and lists each inscription in one unified card with its preview, coin value in SATS, price and whole ID.
 Marketplace anchors pay the listing transfer fees, so a listing approval omits the network fee row; a high estimated fee rate still triggers a warning below.
 To return the inscriptions intact, the broadcaster keeps the protected inputs in order and appends fee inputs after them.
 A purchase shows the wallet spend and the network fee before the inscriptions and outputs. The first ten outputs are visible, with **Show all** for the rest. An output without an address shows its script and identifies on-chain data.
@@ -234,7 +234,10 @@ Saffron preserves unknown and proprietary records in the global, input and outpu
 For PSBTv2, Saffron updates the transaction modification flags to reflect the signatures it adds, as required by [BIP 370](https://bips.dev/370/#signer).
 A marketplace can broadcast the transfer before a sale. Saffron does not track the holding address or keep its Taproot policy or signed recovery. If the marketplace loses its records after the transfer, the seller's recovery phrase alone cannot recover the inscriptions.
 The recovery uses `SIGHASH_ALL|ANYONECANPAY`. Its outputs are fixed, but anyone who obtains the signature, including after broadcast, can change the other inputs. The inscriptions can go to the miner as fees or acquire child inscriptions the seller did not approve.
-Independent listings in one request share a recovery. Once an item sells, its holding output has been spent. Recovering the remaining items then requires supplying the value of the sold carriers as well as the fee. The approval warns about this for independent listings. A marketplace can request one listing at a time to give each item its own recovery.
+Independent listings in one request share a recovery.
+Once an item sells, its holding output has been spent.
+Recovering the remaining items then requires supplying the value of the sold carriers as well as the fee.
+A marketplace can request one listing at a time to give each item its own recovery.
 
 ### Signing PSBTs
 

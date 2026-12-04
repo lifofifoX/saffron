@@ -86,7 +86,10 @@ export async function reviewForMarket(
     return owner ? sibling(owner) : null
   }
 
-  const pastWindow = await localPayouts(wallets, network, review.outputs, 'past-restore-window')
+  const pastWindow =
+    review.kind === 'purchase'
+      ? await localPayouts(wallets, network, review.outputs, 'past-restore-window')
+      : []
   const view: MarketView = {
     kind: 'market-package',
     operation: review.kind,

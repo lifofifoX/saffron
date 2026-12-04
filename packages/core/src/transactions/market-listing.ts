@@ -122,7 +122,7 @@ export function checkMarketListing(
     const carrier = marketEntry(transfer.outputs, 0).value
     if (output.value <= carrier) {
       warnings.push(
-        `Seller payout ${index + 1} is ${output.value} SATS for ${carrier} SATS of inscription postage.`,
+        `Listing ${index + 1} is priced at ${output.value} SATS for a ${carrier} SATS coin.`,
       )
     }
     saleSigners.push({ index, coin, path: 'sale', sighash: SigHash.SINGLE_ANYONECANPAY })

@@ -1,68 +1,168 @@
 import { maximumInscriptionsPerCoin } from '@saffron/core'
-import { formatBitcoin, formatFeeRate, formatSats, groupClass, Notice } from '@saffron/ui'
+import {
+  ChevronDownIcon,
+  formatBitcoin,
+  formatFeeRate,
+  formatSats,
+  groupClass,
+  inscriptionLabel,
+  Notice,
+  WalletIcon,
+} from '@saffron/ui'
+import { useState } from 'preact/hooks'
 import type { ApprovalView } from '../../../shared/approval-types'
 import { firstOutputCount, useFirstRows } from '../../hooks/first-rows'
 import type { ApprovalActions } from './approval-app'
-import { ApprovalInscriptionCard, CopyableAddress } from './approval-inscriptions'
+import {
+  ApprovalInscriptionCard,
+  ApprovalInscriptionThumb,
+  CopyableAddress,
+  CopyableInscriptionId,
+} from './approval-inscriptions'
 import { ApprovalLayout, Section } from './approval-layout'
 import { OutputRow } from './output-address'
 
 type MarketView = Extract<ApprovalView, { kind: 'market-package' }>
-
-function amount(value: string | bigint) {
-  return `${formatBitcoin(BigInt(value))} BTC`
-}
+type MarketAsset = MarketView['assets'][number]
 
 export function MarketApproval({ view, actions }: { view: MarketView; actions: ApprovalActions }) {
+  const [addressesOpen, setAddressesOpen] = useState(false)
   const listing = view.operation === 'listing'
   const [payout] = view.payouts
   const singlePayout = listing && view.payouts.length === 1 && payout
+  const multiListing = listing && view.payouts.length > 1
+  const isLot = Boolean(singlePayout && view.assets.length > 1)
+  const totalInscriptions = view.assets.reduce((sum, asset) => sum + asset.inscriptions.length, 0)
   const { shown, showAll } = useFirstRows(view.outputs, view.walletId, firstOutputCount)
   const sellers = new Set(
     view.assets.flatMap(({ sellingWallet }) => (sellingWallet ? [sellingWallet] : [])),
   )
 
-  const summaryLabel = singlePayout
-    ? view.assets.length > 1
-      ? 'Payout for the whole lot'
-      : 'Seller payout'
-    : listing
-      ? 'Payout if all listings sell'
-      : 'Wallet spend'
+  const title = !listing
+    ? 'Buy inscriptions'
+    : isLot
+      ? `List ${totalInscriptions.toLocaleString('en-US')} inscriptions as a lot`
+      : totalInscriptions === 1
+        ? 'List inscription'
+        : `List ${totalInscriptions.toLocaleString('en-US')} inscriptions`
+  const approveLabel = !listing
+    ? 'Sign purchase'
+    : multiListing
+      ? `Sign ${view.payouts.length} listings`
+      : 'Sign listing'
+  const summaryLabel = !listing
+    ? 'Wallet spend'
+    : isLot
+      ? 'Lot price'
+      : singlePayout
+        ? 'Listing price'
+        : 'Total'
+  const summaryCount = multiListing
+    ? `${view.payouts.length} listings`
+    : isLot
+      ? `${totalInscriptions.toLocaleString('en-US')} inscriptions`
+      : null
   const summaryAmount = singlePayout
     ? BigInt(singlePayout.value)
     : listing
       ? view.payouts.reduce((total, item) => total + BigInt(item.value), 0n)
       : BigInt(view.leaving)
+  const assetsLabel = !listing
+    ? 'Inscriptions to receive'
+    : multiListing
+      ? 'Listings'
+      : isLot
+        ? 'Included inscriptions'
+        : totalInscriptions === 1
+          ? 'Inscription'
+          : 'Inscriptions'
 
   return (
     <ApprovalLayout
       origin={view.origin}
-      title={listing ? 'List inscriptions' : 'Buy inscriptions'}
+      title={title}
       headerBadge={listing ? 'Listing' : 'Purchase'}
-      approveLabel={listing ? 'Sign listing' : 'Sign purchase'}
+      approveLabel={approveLabel}
       walletId={view.walletId}
       walletName={view.walletName}
       actions={actions}
     >
       <div class={groupClass}>
         <section class="px-3.5 py-3">
-          <h2 class="text-xs font-medium text-content-muted">{summaryLabel}</h2>
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-xs font-medium text-content-muted">{summaryLabel}</h2>
+            {summaryCount && (
+              <span class="text-[11.5px] font-medium text-content-faint tabular-nums">
+                {summaryCount}
+              </span>
+            )}
+          </div>
           <p class="mt-1 text-[22px] leading-tight font-semibold tracking-tight tabular-nums">
             {formatBitcoin(summaryAmount)}{' '}
             <span class="text-[15px] font-medium text-content-muted">BTC</span>
           </p>
-          {singlePayout && (
-            <div class="mt-2.5 flex flex-col gap-1 border-t border-line pt-2.5">
-              <span class="inline-flex items-center gap-1.5 text-[11px] font-medium text-content-faint">
-                <span class="size-1.5 shrink-0 rounded-full bg-bitcoin" aria-hidden="true" />
-                Paid to your address
-              </span>
-              <CopyableAddress address={singlePayout.address} label="Copy payout address" />
-            </div>
-          )}
         </section>
-        {!listing && (
+        {listing ? (
+          <div class="rounded-b-[calc(var(--saffron-radius-group)-1px)] border-t border-line balance-parts px-3.5 py-2.5">
+            {singlePayout ? (
+              <div class="flex flex-col gap-1">
+                <WalletDestination walletName={view.walletName} />
+                <CopyableAddress
+                  address={singlePayout.address}
+                  label="Copy payout address"
+                  compact
+                />
+              </div>
+            ) : (
+              <>
+                <div class="flex items-center justify-between gap-2">
+                  <WalletDestination walletName={view.walletName} />
+                  <button
+                    type="button"
+                    aria-expanded={addressesOpen}
+                    onClick={() => setAddressesOpen((open) => !open)}
+                    class="-mx-1.5 -my-0.5 inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-content-muted transition-colors duration-150 hover:bg-content/8 hover:text-content"
+                  >
+                    {addressesOpen ? 'Hide' : 'Addresses'}
+                    <span
+                      class={`inline-flex transition-transform duration-150 ${addressesOpen ? 'rotate-180' : ''}`}
+                      aria-hidden="true"
+                    >
+                      <ChevronDownIcon size={13} />
+                    </span>
+                  </button>
+                </div>
+                {addressesOpen && (
+                  <ul class="mt-2 flex flex-col gap-2 border-t border-line pt-2">
+                    {view.payouts.map((item, index) => {
+                      const asset = view.assets[index]
+                      const heading =
+                        asset && asset.inscriptions.length > 1
+                          ? `Listing ${index + 1} · ${asset.inscriptions.length.toLocaleString('en-US')} inscriptions`
+                          : asset?.inscriptions[0]?.number != null
+                            ? `Listing ${index + 1} · #${asset.inscriptions[0].number}`
+                            : `Listing ${index + 1}`
+
+                      return (
+                        <li key={`${index}-${item.address}`} class="flex flex-col gap-0.5">
+                          <div class="flex items-center justify-between gap-2 text-[11px] text-content-faint tabular-nums">
+                            <span>{heading}</span>
+                            <span>{formatBitcoin(BigInt(item.value))} BTC</span>
+                          </div>
+                          <CopyableAddress
+                            address={item.address}
+                            label="Copy payout address"
+                            compact
+                          />
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </>
+            )}
+          </div>
+        ) : (
           <section class="flex items-center justify-between gap-3 rounded-b-[calc(var(--saffron-radius-group)-1px)] border-t border-line balance-parts px-3.5 py-2.5 text-xs">
             <h2 class="font-medium text-content-muted">Network fee</h2>
             <p class="text-right tabular-nums">
@@ -77,42 +177,37 @@ export function MarketApproval({ view, actions }: { view: MarketView; actions: A
           {warning}
         </Notice>
       ))}
-      {listing && view.payouts.length > 1 && (
-        <Notice tone="warning">
-          These listings share one recovery. If one sells, recovering the rest needs extra SATS.
-        </Notice>
-      )}
-      {view.walletsPastRestoreWindow.map(({ id, name }) => (
-        <Notice key={id} tone="warning">
-          Restoring {name} may miss a payment because its address is beyond the wallet’s recovery
-          window.
-        </Notice>
-      ))}
+      {!listing &&
+        view.walletsPastRestoreWindow.map(({ id, name }) => (
+          <Notice key={id} tone="warning">
+            Restoring {name} may miss a payment because its address is beyond the wallet’s recovery
+            window.
+          </Notice>
+        ))}
       {[...sellers].map((name) => (
         <Notice key={name} tone="warning">
           This purchase includes inscriptions from your wallet {name}.
         </Notice>
       ))}
-      <Section label={listing ? 'Inscriptions to list' : 'Inscriptions to receive'}>
-        {view.assets.map((asset, index) => (
-          <div key={asset.outpoint} class={`flex flex-col gap-2.5 px-3.5 py-3 ${groupClass}`}>
-            {listing && !singlePayout && view.payouts[index] && (
-              <div class="flex flex-col gap-1 border-b border-line pb-2.5 text-xs">
-                <span class="text-content-muted">
-                  Seller payout{' '}
-                  <span class="font-semibold text-content tabular-nums">
-                    {amount(view.payouts[index].value)}
-                  </span>
-                </span>
-                <CopyableAddress
-                  address={view.payouts[index].address}
-                  label="Copy payout address"
+      <Section label={assetsLabel}>
+        {listing ? (
+          <ul class={`flex flex-col divide-y divide-line ${groupClass}`}>
+            {view.assets.map((asset, index) => (
+              <li key={asset.outpoint} class="flex flex-col gap-2 px-3.5 py-3">
+                <ListingAsset
+                  asset={asset}
+                  price={multiListing ? (view.payouts[index]?.value ?? null) : null}
                 />
-              </div>
-            )}
-            <AssetInscriptions asset={asset} />
-          </div>
-        ))}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          view.assets.map((asset) => (
+            <div key={asset.outpoint} class={`flex flex-col gap-2.5 px-3.5 py-3 ${groupClass}`}>
+              <PurchaseAsset asset={asset} />
+            </div>
+          ))
+        )}
       </Section>
       {!listing && (
         <Section label="Purchase outputs">
@@ -128,20 +223,99 @@ export function MarketApproval({ view, actions }: { view: MarketView; actions: A
   )
 }
 
-function AssetInscriptions({ asset }: { asset: MarketView['assets'][number] }) {
+function WalletDestination({ walletName }: { walletName: string }) {
+  return (
+    <span class="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-content">
+      <span class="shrink-0 text-bitcoin" aria-hidden="true">
+        <WalletIcon size={14} />
+      </span>
+      <span class="truncate" title={walletName}>
+        {walletName}
+      </span>
+    </span>
+  )
+}
+
+function ListingAsset({ asset, price }: { asset: MarketAsset; price: string | null }) {
   const { shown, showAll } = useFirstRows(
     asset.inscriptions,
     asset.outpoint,
     maximumInscriptionsPerCoin,
   )
-  const postage = `${formatSats(BigInt(asset.value))} SATS`
+  const coinValue = `${formatSats(BigInt(asset.value))} SATS`
+  const [only] = shown
+  const priceTag = price !== null && (
+    <span class="shrink-0 text-right text-sm leading-snug font-semibold tabular-nums">
+      {formatBitcoin(BigInt(price))} <span class="text-xs font-medium text-content-muted">BTC</span>
+    </span>
+  )
+
+  if (asset.inscriptions.length === 1 && only) {
+    const title =
+      price !== null
+        ? only.number === null
+          ? 'Inscription'
+          : `#${only.number}`
+        : inscriptionLabel(only)
+
+    return (
+      <>
+        <div class="flex items-center gap-2.5">
+          <ApprovalInscriptionThumb inscription={only} size={price !== null ? 'row' : 'small'} />
+          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span class="truncate text-sm leading-snug font-semibold">{title}</span>
+            <span class="text-[11.5px] text-content-faint tabular-nums">{coinValue}</span>
+          </div>
+          {priceTag}
+        </div>
+        <CopyableInscriptionId id={only.id} compact />
+      </>
+    )
+  }
+
+  return (
+    <>
+      <div class="flex items-baseline justify-between gap-2.5">
+        <div class="min-w-0">
+          <div class="text-sm leading-snug font-semibold tabular-nums">
+            {asset.inscriptions.length.toLocaleString('en-US')} inscriptions on one coin
+          </div>
+          <div class="text-[11.5px] text-content-faint tabular-nums">{coinValue}</div>
+        </div>
+        {priceTag}
+      </div>
+      <div class="flex flex-col divide-y divide-line border-t border-line pt-2">
+        {shown.map((inscription) => (
+          <div key={inscription.id} class="flex flex-col gap-1.5 py-2 first:pt-0 last:pb-0">
+            <div class="flex items-center gap-2.5">
+              <ApprovalInscriptionThumb inscription={inscription} size="row" />
+              <span class="min-w-0 truncate text-[13px] leading-snug font-semibold">
+                {inscriptionLabel(inscription)}
+              </span>
+            </div>
+            <CopyableInscriptionId id={inscription.id} compact />
+          </div>
+        ))}
+      </div>
+      {showAll}
+    </>
+  )
+}
+
+function PurchaseAsset({ asset }: { asset: MarketAsset }) {
+  const { shown, showAll } = useFirstRows(
+    asset.inscriptions,
+    asset.outpoint,
+    maximumInscriptionsPerCoin,
+  )
+  const coinValue = `${formatSats(BigInt(asset.value))} SATS`
   const [only] = shown
 
   if (asset.inscriptions.length === 1 && only) {
     return (
       <ApprovalInscriptionCard
         inscription={only}
-        subtext={postage}
+        subtext={coinValue}
         size="medium"
         idLabel="Inscription ID"
       />
@@ -152,7 +326,7 @@ function AssetInscriptions({ asset }: { asset: MarketView['assets'][number] }) {
     <div class="flex flex-col gap-2.5">
       <div class="flex items-center justify-between text-xs text-content-muted tabular-nums">
         <span>{asset.inscriptions.length.toLocaleString('en-US')} inscriptions on this coin</span>
-        <span>{postage}</span>
+        <span>{coinValue}</span>
       </div>
       <div class="flex flex-col divide-y divide-line">
         {shown.map((inscription) => (

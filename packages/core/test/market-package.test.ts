@@ -434,7 +434,7 @@ describe('market packages', () => {
       { ...request, psbts: [request.psbts[0] as string, encode(sale), request.psbts[2] as string] },
       context,
     )
-    expect(review.warnings).toEqual([expect.stringMatching(/payout 1 is 0 SATS/)])
+    expect(review.warnings).toEqual([expect.stringMatching(/Listing 1 is priced at 0 SATS/)])
     const signed = signMarketPackage(review, privateKeys)
     const signatures = Transaction.fromPSBT(base64.decode(signed[1] as string)).getInput(
       0,

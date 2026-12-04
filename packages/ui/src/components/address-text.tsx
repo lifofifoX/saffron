@@ -4,11 +4,22 @@
 // made to match those ends is Send's recipient check to catch.
 const emphasizedGroups = 2
 
-export function AddressText({ address, testId }: { address: string; testId?: string }) {
+export function AddressText({
+  address,
+  compact = false,
+  testId,
+}: {
+  address: string
+  compact?: boolean
+  testId?: string
+}) {
   const groups = groupsOf(address)
 
   return (
-    <span class="font-mono text-[13px] leading-relaxed" data-testid={testId}>
+    <span
+      class={`font-mono ${compact ? 'text-[11.5px] leading-normal' : 'text-[13px] leading-relaxed'}`}
+      data-testid={testId}
+    >
       {groups.map((group, position) => {
         const emphasized =
           position < emphasizedGroups || position >= groups.length - emphasizedGroups
@@ -30,10 +41,18 @@ export function AddressText({ address, testId }: { address: string; testId?: str
 // someone else chose the inscription, a few characters won't do: one can be made whose ID starts
 // and ends as another's does, and nothing behind an ID catches a lookalike as Send's check does an
 // address.
-export function InscriptionIdText({ id, testId }: { id: string; testId?: string }) {
+export function InscriptionIdText({
+  id,
+  compact = false,
+  testId,
+}: {
+  id: string
+  compact?: boolean
+  testId?: string
+}) {
   return (
     <span
-      class="break-all font-mono text-xs leading-relaxed text-content-muted"
+      class={`break-all font-mono ${compact ? 'text-[11px] leading-[1.45] text-content-faint' : 'text-xs leading-relaxed text-content-muted'}`}
       data-testid={testId}
     >
       {id}

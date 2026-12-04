@@ -11,9 +11,10 @@ import type { InscriptionName } from '../../../shared/wallet-types'
 import { InscriptionIcon } from '../../components/inscription-media'
 import { MarkTile, tileSizes } from '../../components/mark-tile'
 
-type ThumbSize = 'small' | 'medium'
+type ThumbSize = 'row' | 'small' | 'medium'
 
 const thumbTileSize: Record<ThumbSize, keyof typeof tileSizes> = {
+  row: 'row',
   small: 'heading',
   medium: 'preview',
 }
@@ -21,15 +22,17 @@ const thumbTileSize: Record<ThumbSize, keyof typeof tileSizes> = {
 export function CopyableAddress({
   address,
   label = 'Copy address',
+  compact = false,
   testId,
 }: {
   address: string
   label?: string
+  compact?: boolean
   testId?: string
 }) {
   return (
-    <div class="leading-relaxed">
-      <AddressText address={address} {...(testId ? { testId } : {})} />
+    <div class={compact ? 'leading-normal' : 'leading-relaxed'}>
+      <AddressText address={address} compact={compact} {...(testId ? { testId } : {})} />
       <span class="ml-1 inline-flex align-middle">
         <CopyIconButton value={address} label={label} />
       </span>
@@ -37,10 +40,10 @@ export function CopyableAddress({
   )
 }
 
-export function CopyableInscriptionId({ id }: { id: string }) {
+export function CopyableInscriptionId({ id, compact = false }: { id: string; compact?: boolean }) {
   return (
-    <div class="leading-relaxed">
-      <InscriptionIdText id={id} />
+    <div class={compact ? 'leading-[1.45]' : 'leading-relaxed'}>
+      <InscriptionIdText id={id} compact={compact} />
       <span class="ml-1 inline-flex align-middle">
         <CopyIconButton value={id} label="Copy inscription ID" />
       </span>

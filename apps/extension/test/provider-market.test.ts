@@ -276,7 +276,7 @@ it('signs a reviewed listing and its purchase with a different recovery phrase, 
   expect(listed.view).toMatchObject({
     warnings: [expect.stringContaining('rune balances are unknown')],
     payouts: [{ address: payout, value: '10777' }],
-    walletsPastRestoreWindow: [sellerWallet],
+    walletsPastRestoreWindow: [],
   })
   expect(await activeAccountState()).not.toHaveProperty('listings')
   expect(listed.signed[1]?.getInput(0).tapScriptSig).toHaveLength(1)
