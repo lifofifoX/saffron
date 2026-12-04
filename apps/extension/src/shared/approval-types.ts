@@ -109,6 +109,7 @@ export type ApprovalPsbt = {
     own: boolean
     signs: boolean
     inscriptions: string[] | null
+    inscriptionCount: number
   }[]
   outputs: {
     index: number

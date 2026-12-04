@@ -1,4 +1,4 @@
-import type { WalletLayout } from '@saffron/core'
+import { maximumInscriptionsPerCoin, type WalletLayout } from '@saffron/core'
 import {
   Badge,
   formatBitcoin,
@@ -273,11 +273,14 @@ function InputRows({ inputs, txid }: Pick<ApprovalPsbt, 'inputs' | 'txid'>) {
               {input.value !== null && ` · ${formatBitcoin(BigInt(input.value))} BTC`}
             </span>
             <span class="break-all font-mono text-content-muted">{input.outpoint}</span>
-            {input.inscriptions?.map((id) => (
-              <span key={id} class="break-all font-mono">
-                Inscription {id}
-              </span>
-            ))}
+            {input.inscriptionCount > 0 && (
+              <InscriptionNames
+                inscriptions={(input.inscriptions ?? [])
+                  .slice(0, maximumInscriptionsPerCoin)
+                  .map((id) => ({ id, number: null }))}
+                count={input.inscriptionCount}
+              />
+            )}
           </li>
         ))}
       </ul>

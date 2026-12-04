@@ -140,14 +140,24 @@ export async function reviewSitePsbts(
 
     const peers = new Set(item.committedInputs.flatMap((point) => spenders.get(point) ?? []))
     peers.delete(position + 1)
-    if (!peers.size) continue
-    for (const ancestor of required) {
-      if (peers.has(ancestor)) {
-        throw new Error(
-          `PSBT ${position + 1} depends on PSBT ${ancestor} but spends one of its inputs again.`,
+    if (required.size) {
+      for (const numbers of spenders.values()) {
+        if (numbers.length < 2) continue
+        const first = numbers.find((n) => required.has(n))
+        if (first === undefined) continue
+        const other = numbers.find(
+          (n) =>
+            (n === position + 1 || required.has(n)) &&
+            reviewed[n - 1]?.site.txid !== reviewed[first - 1]?.site.txid,
         )
+        if (other !== undefined) {
+          throw new Error(
+            `PSBT ${position + 1} cannot settle because PSBTs ${first} and ${other} spend the same input.`,
+          )
+        }
       }
     }
+    if (!peers.size) continue
 
     const message = sameCoinMessage([...peers].sort((a, b) => a - b))
     if (forBroadcast) throw new Error(`PSBT ${position + 1}: ${message}`)

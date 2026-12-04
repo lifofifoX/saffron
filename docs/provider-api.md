@@ -309,7 +309,7 @@ The window shows each payment separately for a linked batch.
 It totals outgoing payments when every PSBT signs an independent whole transaction and they spend distinct inputs.
 Other batches show payments by PSBT number.
 Independent alternatives that spend the same input receive a warning.
-A child that commits to spending a required ancestor’s input again is refused.
+Saffron refuses a child if confirming it and its required parents would spend the same coin twice.
 
 ## Marketplace packages
 

@@ -12,7 +12,7 @@ import {
 } from '@saffron/core'
 import { providerErrorCodes } from '@saffron/provider'
 import { base64, hex } from '@scure/base'
-import { p2sh, p2wpkh, Script, SigHash, Transaction } from '@scure/btc-signer'
+import { p2pkh, p2sh, p2wpkh, Script, SigHash, Transaction } from '@scure/btc-signer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { approvalView, approve, rejectApproval } from '../src/background/provider/approvals'
 import { lockedMessage } from '../src/background/provider/connections'
@@ -607,28 +607,33 @@ describe('signing a listing', () => {
     })
   })
 
-  it('refuses a grandchild that also spends its ancestor’s funding input', async () => {
-    const address = await paymentAddress('receive', 0)
-    const funding = await coin(chain.fund(address, 10_000n))
-    const parent = new Transaction()
-    parent.addInput(inputOf(funding))
-    pay(parent, address, 9_000n)
-    const child = new Transaction()
-    child.addInput({ txid: parent.id, index: 0 })
-    pay(child, address, 8_000n)
-    const grandchild = new Transaction()
-    grandchild.addInput({ txid: child.id, index: 0 })
-    grandchild.addInput(inputOf(funding))
-    pay(grandchild, externalAddress, 17_000n)
+  it.each(['grandparent', 'two parents'])(
+    'refuses a child when its required transactions spend the same input twice (%s)',
+    async (relation) => {
+      const address = await paymentAddress('receive', 0)
+      const funding = await coin(chain.fund(address, 10_000n))
+      const parent = new Transaction()
+      parent.addInput(inputOf(funding))
+      pay(parent, address, 9_000n)
+      const parentOutput = { txid: parent.id, index: 0 }
+      const twoParents = relation === 'two parents'
+      const middle = new Transaction()
+      middle.addInput(twoParents ? inputOf(funding) : parentOutput)
+      pay(middle, address, 8_000n)
+      const dependent = new Transaction()
+      dependent.addInput({ txid: middle.id, index: 0 })
+      dependent.addInput(twoParents ? parentOutput : inputOf(funding))
+      pay(dependent, externalAddress, 16_000n)
 
-    const { view } = await refusal('signPsbts', {
-      psbts: [parent, child, grandchild].map((tx) => hex.encode(tx.toPSBT())),
-    })
-    expect(view).toMatchObject({
-      kind: 'refused',
-      problem: 'PSBT 3 depends on PSBT 1 but spends one of its inputs again.',
-    })
-  })
+      const { view } = await refusal('signPsbts', {
+        psbts: [parent, middle, dependent].map((tx) => hex.encode(tx.toPSBT())),
+      })
+      expect(view).toMatchObject({
+        kind: 'refused',
+        problem: `PSBT 3 cannot settle because PSBTs 1 and ${twoParents ? 2 : 3} spend the same input.`,
+      })
+    },
+  )
 
   it('identifies direct conflicts when a payment shares inputs with two separate pairs', async () => {
     const outpoint = chain.fund(await ordinalsAddress(), 10_000n)
@@ -1401,7 +1406,11 @@ describe("a coin of another of Saffron's wallets", () => {
   })
 })
 
-async function chainedInscriptionPayment(childWitnessValue: bigint, feeCoin?: WalletUtxo) {
+async function chainedInscriptionPayment(
+  childWitnessValue: bigint,
+  feeCoin?: WalletUtxo,
+  parentPayout = 8_000n,
+) {
   const source = await ordinalsAddress()
   const intermediate = await paymentAddress('receive', 0)
   const point = chain.fund(source, 8_000n)
@@ -1409,7 +1418,7 @@ async function chainedInscriptionPayment(childWitnessValue: bigint, feeCoin?: Wa
   chain.inscribe(point, inscription)
   const parent = new Transaction()
   parent.addInput(inputOf(await coin(point)))
-  pay(parent, intermediate, 8_000n)
+  pay(parent, intermediate, parentPayout)
   const child = psbtHex((transaction) => {
     transaction.addInput({
       txid: parent.id,
@@ -1485,6 +1494,35 @@ it('signs only the child fee input when a listing payout is optional', async () 
   expect(child.getInput(1).partialSig?.[0]?.[1].at(-1)).toBe(SigHash.ALL_ANYONECANPAY)
 })
 
+it('automatically signs the fee coin when a co-signer’s chained input is optional', async () => {
+  const address = await paymentAddress('receive', 0)
+  const cosigner = parsePrivateKey('3'.padStart(64, '0'))
+  const legacy = p2pkh(cosigner.publicKey, network.addressFormat)
+  const nonWitnessUtxo = hex.decode(await foreignTransactionHex(legacy.address))
+  const parent = new Transaction()
+  parent.addInput(inputOf(await coin(chain.fund(address, 9_000n))))
+  parent.addInput({ txid: Transaction.fromRaw(nonWitnessUtxo).id, index: 0, nonWitnessUtxo })
+  pay(parent, externalAddress, 13_000n)
+  parent.signIdx(cosigner.privateKey, 1)
+  parent.finalizeIdx(1)
+  const child = new Transaction()
+  child.addInput({ txid: parent.id, index: 0 })
+  child.addInput(
+    inputOf(await coin(chain.fund(address, 1_000n)), { sighashType: SigHash.ALL_ANYONECANPAY }),
+  )
+  pay(child, externalAddress, 13_000n)
+
+  const { view, answer } = await approved('signPsbts', {
+    psbts: [parent, child].map((tx) => hex.encode(tx.toPSBT())),
+    options: [{ autoFinalized: false }, { autoFinalized: false }],
+  })
+  expect(view.kind).toBe('sign-psbt')
+  const [, signed] = answer as [string, string]
+  const tx = Transaction.fromPSBT(hex.decode(signed))
+  expect(tx.getInput(0).partialSig).toBeUndefined()
+  expect(tx.getInput(1).partialSig?.[0]?.[1].at(-1)).toBe(SigHash.ALL_ANYONECANPAY)
+})
+
 it('refuses a child whose witness value differs from the reviewed parent output', async () => {
   const { params } = await chainedInscriptionPayment(8_001n)
   const { view } = await refusal('signPsbts', params)
@@ -1492,6 +1530,19 @@ it('refuses a child whose witness value differs from the reviewed parent output'
     kind: 'refused',
     problem: expect.stringContaining('claims a coin other than the one its transaction pays'),
   })
+})
+
+it('rechecks a split inscription carrier when a later child signature requires it', async () => {
+  const feeCoin = await coin(chain.fund(await paymentAddress('receive', 0), 500n))
+  const { params } = await chainedInscriptionPayment(7_900n, feeCoin, 7_900n)
+  const [, optional = ''] = params.psbts
+  const required = Transaction.fromPSBT(hex.decode(optional))
+  required.updateInput(1, { sighashType: SigHash.ALL })
+  const { view } = await refusal('signPsbts', {
+    psbts: [...params.psbts, hex.encode(required.toPSBT())],
+    options: [...params.options, params.options[1]],
+  })
+  expect(view).toMatchObject({ kind: 'refused', problem: expect.stringContaining('cannot trace') })
 })
 
 describe('refusing', () => {

@@ -1,4 +1,5 @@
 import {
+  addressOfScript,
   maximumInscriptionsPerCoin,
   networks,
   type OwnAddress,
@@ -62,27 +63,41 @@ export async function reviewChainedPsbts<
   let start = 0
   for (const [position, request] of requests.entries()) {
     const transaction = readPsbt(request.psbt)
+    const inputs = Array.from({ length: transaction.inputsLength }, (_, index) => {
+      const { txid, index: vout, sighashType } = transaction.getInput(index)
+      const id = txid ? hex.encode(txid) : ''
+      return { index, id, vout, point: `${id}:${vout}`, parent: parents.get(id), sighashType }
+    })
     // With ANYONECANPAY on every requested signature, other inputs are optional.
-    const requested = request.toSign?.map(({ index }) => index)
-    const committedIndexes = requested?.every((index) => {
-      const sighash = transaction.getInput(index).sighashType
+    const requested =
+      request.toSign ??
+      inputs.filter(({ point, parent, vout }) => {
+        if (walletCoins.has(point) || batchOutputs.get(point)?.coin) return true
+        if (!parent || vout === undefined || pending.has(point)) return false
+        const output = parent.tx.outputs[vout]
+        const address = output && addressOfScript(output.script, networks[network])
+        return address && ownAddress(address)
+      })
+    const committedIndexes = requested.every(({ index }) => {
+      const sighash = inputs[index]?.sighashType
       return sighash !== undefined && !signsAllInputs(sighash)
     })
-      ? new Set(requested)
+      ? new Set(requested.map(({ index }) => index))
       : null
-    for (let index = 0; index < transaction.inputsLength; index++) {
-      const { txid, index: vout } = transaction.getInput(index)
-      if (!txid || vout === undefined) continue
-      const id = hex.encode(txid)
-      const parent = parents.get(id)
-      if (!parent) continue
-      const point = `${id}:${vout}`
+    for (const { index, vout, id, point, parent } of inputs) {
+      if (!parent || vout === undefined) continue
       const required = !committedIndexes || committedIndexes.has(index)
       if (pending.has(point)) {
         if (!required) continue
         throw new Error('This chained output was already spent by this wallet.')
       }
-      if (walletCoins.has(point) || batchOutputs.has(point)) continue
+      const cached = batchOutputs.get(point)
+      // An optional payout can have a known value but untraceable inscriptions.
+      if (
+        walletCoins.has(point) ||
+        (cached && (!required || cached.previous.inscriptions !== null))
+      )
+        continue
 
       if (parent.position >= start) {
         reviews.push(...(await reviewGroup(requests.slice(start, position), batchOutputs)))
