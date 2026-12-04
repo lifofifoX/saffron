@@ -19,6 +19,7 @@ import {
   networks,
   outpointOf,
   type PreviousOutput,
+  type readPsbt,
   readSitePsbt,
   reviewSitePsbt,
   type SitePsbt,
@@ -31,13 +32,14 @@ import {
   verifiedPreviousOutput,
   type WalletUtxo,
 } from '@saffron/core'
-import type { LedgerSignatures } from '../../shared/approval-types'
+import type { BatchInputSource, LedgerSignatures } from '../../shared/approval-types'
 import { maximumSyncAgeMilliseconds } from '../../shared/sync-age'
 import type { WalletNetwork } from '../../shared/wallet-types'
 import { loadWalletState } from '../state/state-store'
 import { accountStateFor, type WalletRecord, type WalletState } from '../state/wallet-state'
 import { ownAddressesForAccount } from './address-discovery'
 import { type ChainClients, chainClients, withFundingReads } from './chain-clients'
+import { type BatchOutput, reviewChainedPsbts } from './chained-psbts'
 import { requireUnlockedCoins } from './coin-control'
 import { type InscriptionNamer, readInscriptionNamer } from './inscription-names'
 import { ledgerPsbtSignatures } from './ledger-signing'
@@ -66,12 +68,49 @@ export type ReviewedPsbt = {
   review: SitePsbtReview
   committedInputs: string[]
   sharesInput: boolean
+  batchInputSources?: BatchInputSource[]
   previousOutputs: ReadonlyMap<string, PreviousOutput>
   named: InscriptionNamer // numbers from the read it was reviewed against, and from ord
 }
 
 function sameCoinMessage(peers: number[]): string {
   return `Conflicts with ${peers.length === 1 ? 'PSBT' : 'PSBTs'} ${peers.join(', ')}. Each shared coin can be spent only once.`
+}
+
+type SettlementParent = { position: number; inputs: SitePsbtReview['inputs'] }
+
+function checkSettlementConflicts(
+  position: number,
+  committedInputs: string[],
+  earlierParents: ReadonlyMap<string, SettlementParent>,
+): void {
+  if (!earlierParents.size) return
+  const parents = new Set<SettlementParent>()
+  function includeParent(outpoint: string) {
+    const [txid = ''] = outpoint.split(':')
+    const parent = earlierParents.get(txid)
+    if (parent) parents.add(parent)
+  }
+  for (const outpoint of committedInputs) includeParent(outpoint)
+  if (!parents.size) return
+
+  // A child signature fixes only its committed inputs. Each referenced parent txid fixes
+  // every input in that parent, even when its own signature uses ANYONECANPAY.
+  const spent = new Map(committedInputs.map((point) => [point, position]))
+  for (const parent of parents) {
+    for (const { outpoint } of parent.inputs) {
+      const other = spent.get(outpoint)
+      if (other !== undefined) {
+        const first = Math.min(other, parent.position) + 1
+        const second = Math.max(other, parent.position) + 1
+        throw new Error(
+          `PSBT ${position + 1} cannot settle because PSBTs ${first} and ${second} spend the same input.`,
+        )
+      }
+      spent.set(outpoint, parent.position)
+      includeParent(outpoint)
+    }
+  }
 }
 
 const maximumOtherTransactions = 100
@@ -99,36 +138,158 @@ export async function reviewSitePsbts(
     tipMedianTime: sync.tipMedianTime,
   }
 
-  const parsed = requests.map((request) => {
-    const site = readSitePsbt({ psbt: request.psbt, toSign: request.toSign, coins })
-    const needsInputCoins = site.signsTaproot || record.kind === 'ledger'
-    const readOutpoints = site.otherInputs
-      .filter(
-        ({ hasPreviousOutput }) =>
-          site.requiresPreviousOutputs || (needsInputCoins && !hasPreviousOutput),
-      )
-      .map(({ outpoint }) => outpoint)
-
-    if (outpointsByTransaction(readOutpoints).size > maximumOtherTransactions) {
-      throw new Error(
-        `This PSBT spends coins Saffron doesn't sign from more than ${maximumOtherTransactions} transactions.`,
-      )
+  const { reviews: reviewed, parentTxids } = await reviewChainedPsbts(
+    requests,
+    network,
+    sync.addresses,
+    ownAddress,
+    pending,
+    new Map(coins.map((coin) => [outpointOf(coin), coin])),
+    (request, transaction, batchOutputs) =>
+      parseSitePsbt(request, transaction, batchOutputs, { record, context, coins }),
+    (group, batchOutputs) =>
+      reviewPsbtGroup(group, batchOutputs, {
+        record,
+        network,
+        state,
+        context,
+        ownAddress,
+        forBroadcast,
+      }),
+  )
+  const spenders = new Map<string, number[]>()
+  for (const [position, item] of reviewed.entries()) {
+    for (const outpoint of item.committedInputs) {
+      const numbers = spenders.get(outpoint)
+      if (numbers) numbers.push(position + 1)
+      else spenders.set(outpoint, [position + 1])
     }
+  }
 
-    assertUnlockedSiteInputs(site, context.lockedOutpoints)
+  const earlierParents = new Map<string, SettlementParent>()
+  for (const [position, item] of reviewed.entries()) {
+    checkSettlementConflicts(position, item.committedInputs, earlierParents)
+    const txid = parentTxids[position]
+    if (txid && !earlierParents.has(txid))
+      earlierParents.set(txid, { position, inputs: item.review.inputs })
 
-    return { request, site, readOutpoints }
+    const peers = new Set(item.committedInputs.flatMap((point) => spenders.get(point) ?? []))
+    peers.delete(position + 1)
+    if (!peers.size) continue
+
+    const message = sameCoinMessage([...peers].sort((a, b) => a - b))
+    if (forBroadcast) throw new Error(`PSBT ${position + 1}: ${message}`)
+    item.sharesInput = true
+    item.review.ownNotices.push(message)
+  }
+
+  // Optional inputs and the destinations traced from them use the names in the snapshot.
+  const { ord } = await chainClients(network)
+  const named = await readInscriptionNamer(
+    reviewed.flatMap(({ review, previousOutputs }) => {
+      const verified = review.inputs.filter(
+        (input) => input.signs || previousOutputs.has(input.outpoint),
+      )
+      const incoming =
+        verified.length === review.inputs.length && review.fee !== null
+          ? review.outputs.filter((output) => output.own !== null)
+          : []
+      return [
+        ...verified.flatMap((input) => (input.own ? (input.inscriptions ?? []) : [])),
+        ...incoming.flatMap((output) => output.inscriptions),
+      ]
+    }),
+    sync.snapshot,
+    ord,
+  )
+
+  return reviewed.map((psbt) => ({ ...psbt, named }))
+}
+
+type ParsedSitePsbt = {
+  request: SitePsbtRequest
+  site: SitePsbt
+  readOutpoints: string[]
+  fundingParents: Map<string, SuppliedParentOutputs>
+}
+
+// A PSBT as its group's review takes it: its inputs matched to the wallet's coins and the ones
+// derived from earlier PSBTs, and the coins of the other inputs to read.
+function parseSitePsbt(
+  request: SitePsbtRequest,
+  transaction: ReturnType<typeof readPsbt>,
+  batchOutputs: ReadonlyMap<string, BatchOutput>,
+  {
+    record,
+    context,
+    coins,
+  }: { record: WalletRecord; context: SitePsbtCheck['context']; coins: WalletUtxo[] },
+): ParsedSitePsbt {
+  const site = readSitePsbt({
+    psbt: request.psbt,
+    toSign: request.toSign,
+    transaction,
+    coins: batchOutputs.size
+      ? [...coins, ...[...batchOutputs.values()].flatMap(({ coin }) => coin ?? [])]
+      : coins,
   })
+  const needsInputCoins = site.signsTaproot || record.kind === 'ledger'
+  const fundingParents = new Map(site.suppliedParents)
+  const readOutpoints: string[] = []
+  for (const { hasPreviousOutput, outpoint } of site.otherInputs) {
+    const batch = batchOutputs.get(outpoint)
+    const needsPrevout = needsInputCoins && !hasPreviousOutput
+    if (site.requiresPreviousOutputs || needsPrevout || batch?.previous)
+      readOutpoints.push(outpoint)
+    if (needsPrevout && !site.requiresPreviousOutputs && batch && !batch.previous) {
+      const { txid, outputs } = batch.parent.tx
+      if (!fundingParents.has(txid)) fundingParents.set(txid, outputs)
+    }
+  }
 
-  const allSigningCoins = parsed.flatMap(({ site }) => site.signing.map(({ coin }) => coin))
-  const allReadOutpoints = [...new Set(parsed.flatMap(({ readOutpoints }) => readOutpoints))]
+  if (outpointsByTransaction(readOutpoints).size > maximumOtherTransactions) {
+    throw new Error(
+      `This PSBT spends coins Saffron doesn't sign from more than ${maximumOtherTransactions} transactions.`,
+    )
+  }
+
+  assertUnlockedSiteInputs(site, context.lockedOutpoints)
+
+  return { request, site, readOutpoints, fundingParents }
+}
+
+async function reviewPsbtGroup(
+  parsed: readonly ParsedSitePsbt[],
+  batchOutputs: ReadonlyMap<string, BatchOutput>,
+  {
+    record,
+    network,
+    state,
+    context,
+    ownAddress,
+    forBroadcast,
+  }: {
+    record: WalletRecord
+    network: WalletNetwork
+    state: WalletState
+    context: SitePsbtCheck['context']
+    ownAddress: SitePsbtCheck['ownAddress']
+    forBroadcast: boolean
+  },
+): Promise<Omit<ReviewedPsbt, 'named'>[]> {
+  const allSigningCoins = parsed
+    .flatMap(({ site }) => site.signing.map(({ coin }) => coin))
+    .filter((coin) => !batchOutputs.get(outpointOf(coin))?.coin)
+  const allReadOutpoints = [
+    ...new Set(parsed.flatMap(({ readOutpoints }) => readOutpoints)),
+  ].filter((point) => !batchOutputs.get(point)?.previous)
   const suppliedParents = new Map<
     string,
     SitePsbt['suppliedParents'] extends ReadonlyMap<string, infer Value> ? Value : never
   >()
 
-  for (const { site } of parsed) {
-    for (const [txid, outputs] of site.suppliedParents) {
+  for (const { fundingParents } of parsed) {
+    for (const [txid, outputs] of fundingParents) {
       if (!suppliedParents.has(txid)) suppliedParents.set(txid, outputs)
     }
   }
@@ -152,7 +313,7 @@ export async function reviewSitePsbts(
   const needsOtherWallets = parsed.some(
     ({ site }) => site.requiresPreviousOutputs && site.otherInputs.length > 0,
   )
-  const [coinFundingHexes, allPreviousOutputs, otherWallets, { ord }] = await withFundingReads(
+  const [coinFundingHexes, allPreviousOutputs, otherWallets] = await withFundingReads(
     (trackRead) => {
       const sharedClients =
         sharedTxids.size > 0
@@ -178,21 +339,18 @@ export async function reviewSitePsbts(
           sharedClients,
         ),
         needsOtherWallets ? otherWalletsOf(state, record, network) : null,
-        chainClients(network),
       ])
     },
   )
 
-  const reviewed: Omit<ReviewedPsbt, 'named'>[] = []
-  const spenders = new Map<string, number[]>()
-
-  for (const [position, { request, site, readOutpoints }] of parsed.entries()) {
+  return parsed.map(({ request, site, readOutpoints, fundingParents }) => {
     const siteWithFunding: SitePsbt = {
       ...site,
       signing: site.signing.map((entry) => {
         const previousTransactionHex =
           attach(entry.coin) && !entry.coin.previousTransactionHex
-            ? coinFundingHexes.get(entry.coin.txid)
+            ? (batchOutputs.get(outpointOf(entry.coin))?.parent.tx.rawHex ??
+              coinFundingHexes.get(entry.coin.txid))
             : undefined
 
         return previousTransactionHex
@@ -203,13 +361,13 @@ export async function reviewSitePsbts(
     const previousOutputs = new Map<string, PreviousOutput>()
 
     for (const outpoint of readOutpoints) {
-      const output = allPreviousOutputs.get(outpoint)
+      const output = batchOutputs.get(outpoint)?.previous ?? allPreviousOutputs.get(outpoint)
 
       if (!output) continue
 
       const [txid = ''] = outpoint.split(':')
 
-      if (output.unpublished && !site.suppliedParents.has(txid)) {
+      if (output.unpublished && !fundingParents.has(txid)) {
         throw new Error(
           `This PSBT spends a coin of ${txid}, which isn't on the network yet, so Saffron can't check it.`,
         )
@@ -222,60 +380,38 @@ export async function reviewSitePsbts(
     if (siteWithFunding.requiresPreviousOutputs) {
       for (const { outpoint } of siteWithFunding.otherInputs) committedInputs.push(outpoint)
     }
-    for (const outpoint of committedInputs) {
-      const numbers = spenders.get(outpoint)
-      if (numbers) numbers.push(position + 1)
-      else spenders.set(outpoint, [position + 1])
-    }
 
-    reviewed.push({
+    const review = reviewSitePsbt(siteWithFunding, {
+      previousOutputs,
+      context,
+      network: networks[network],
+      ownAddress,
+      otherWalletName: otherWallets ?? noOtherWallet,
+      forBroadcast,
+    })
+    const parentCounts = new Map<number, number>()
+    for (const { outpoint } of review.inputs) {
+      const batch = batchOutputs.get(outpoint)
+      if (batch) {
+        const position = batch.parent.position
+        parentCounts.set(position, (parentCounts.get(position) ?? 0) + 1)
+      }
+    }
+    return {
       request,
       site: siteWithFunding,
       committedInputs,
       sharesInput: false,
-      review: reviewSitePsbt(siteWithFunding, {
-        previousOutputs,
-        context,
-        network: networks[network],
-        ownAddress,
-        otherWalletName: otherWallets ?? noOtherWallet,
-        forBroadcast,
+      ...(parentCounts.size > 0 && {
+        batchInputSources: Array.from(parentCounts, ([position, outputs]) => ({
+          psbt: position + 1,
+          outputs,
+        })),
       }),
+      review,
       previousOutputs,
-    })
-  }
-
-  for (const [position, item] of reviewed.entries()) {
-    const peers = new Set(item.committedInputs.flatMap((point) => spenders.get(point) ?? []))
-    peers.delete(position + 1)
-    if (!peers.size) continue
-
-    const message = sameCoinMessage([...peers].sort((a, b) => a - b))
-    if (forBroadcast) throw new Error(`PSBT ${position + 1}: ${message}`)
-    item.sharesInput = true
-    item.review.ownNotices.push(message)
-  }
-
-  // Optional inputs and the destinations traced from them use the names in the snapshot.
-  const named = await readInscriptionNamer(
-    reviewed.flatMap(({ review, previousOutputs }) => {
-      const verified = review.inputs.filter(
-        (input) => input.signs || previousOutputs.has(input.outpoint),
-      )
-      const incoming =
-        verified.length === review.inputs.length && review.fee !== null
-          ? review.outputs.filter((output) => output.own !== null)
-          : []
-      return [
-        ...verified.flatMap((input) => (input.own ? (input.inscriptions ?? []) : [])),
-        ...incoming.flatMap((output) => output.inscriptions),
-      ]
-    }),
-    sync.snapshot,
-    ord,
-  )
-
-  return reviewed.map((psbt) => ({ ...psbt, named }))
+    }
+  })
 }
 
 type OtherWallets = SitePsbtCheck['otherWalletName']

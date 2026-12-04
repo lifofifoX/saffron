@@ -77,6 +77,7 @@ function wholePsbt(txid: string, outputCount: number): ApprovalPsbt {
         own: true,
         signs: true,
         inscriptions: [],
+        inscriptionCount: 0,
       },
       {
         index: 1,
@@ -86,6 +87,7 @@ function wholePsbt(txid: string, outputCount: number): ApprovalPsbt {
         own: false,
         signs: false,
         inscriptions: null,
+        inscriptionCount: 0,
       },
     ],
     outputs: Array.from({ length: outputCount }, (_, index) => ({
@@ -203,6 +205,7 @@ describe('a listing’s window', () => {
           signs: true,
           own: true,
           inscriptions: input.index === 0 ? [listed] : [],
+          inscriptionCount: input.index === 0 ? 1 : 0,
         })),
         listings: [
           listing({
@@ -310,10 +313,26 @@ it('shows mutable outputs as proposed and leaves an unknown fee unquoted', async
 describe('a whole transaction’s window', () => {
   // A site sizes a PSBT's outputs, up to thousands, and a request holds up to 20 PSBTs: a long list
   // must not push a PSBT's cost and warnings, or the next PSBT's, out of reach of Approve.
-  it('shows the cost and the warnings before the outputs, and the first outputs', async () => {
+  it('shows costs and warnings before the outputs and bounds lists in chained input details', async () => {
     const outputCount = firstOutputCount + 40
-
-    await showPsbts([wholePsbt('ef'.repeat(32), outputCount), wholePsbt('fe'.repeat(32), 2)])
+    const parent = wholePsbt('ef'.repeat(32), outputCount)
+    const child = wholePsbt('fe'.repeat(32), 2)
+    const ids = Array.from(
+      { length: maximumInscriptionsPerCoin + 1 },
+      (_, i) => `${parent.txid}i${i}`,
+    )
+    child.batchInputSources = [{ psbt: 1, outputs: 1 }]
+    child.inputs = child.inputs.map((input) =>
+      input.own
+        ? input
+        : {
+            ...input,
+            outpoint: `${parent.txid}:1`,
+            inscriptions: ids,
+            inscriptionCount: ids.length + 3,
+          },
+    )
+    await showPsbts([parent, child])
 
     const [crowded, short] = screen().querySelectorAll('[data-testid="approval-psbt"]')
     const outputsOf = (psbt: Element | undefined) =>
@@ -335,6 +354,11 @@ describe('a whole transaction’s window', () => {
 
     expect(outputsOf(crowded)?.querySelectorAll('li')).toHaveLength(firstOutputCount)
     expect(outputsOf(short)?.querySelectorAll('li')).toHaveLength(2)
+    const details = short?.querySelector('details')
+    expect(details?.textContent).toContain('1 output from PSBT 1')
+    expect(details?.textContent).toContain(ids[maximumInscriptionsPerCoin - 1])
+    expect(details?.textContent).not.toContain(ids[maximumInscriptionsPerCoin])
+    expect(details?.textContent).toContain('4 more inscriptions not shown')
 
     await click(buttonNamed(`Show all ${outputCount}`))
 

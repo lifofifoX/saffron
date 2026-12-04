@@ -1,4 +1,4 @@
-import type { WalletLayout } from '@saffron/core'
+import { maximumInscriptionsPerCoin, type WalletLayout } from '@saffron/core'
 import {
   Badge,
   formatBitcoin,
@@ -78,6 +78,23 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
           ) : (
             <TransactionDetails psbt={psbt} layout={view.layout} />
           )}
+          {psbt.batchInputSources && (
+            <details>
+              <summary class="cursor-pointer text-sm font-medium">Transaction inputs</summary>
+              <p class="text-xs text-content-muted">
+                {psbt.batchInputSources
+                  .map(
+                    ({ psbt, outputs }) =>
+                      `${outputs} ${outputs === 1 ? 'output' : 'outputs'} from PSBT ${psbt}`,
+                  )
+                  .join(', ')}
+              </p>
+              <InputRows inputs={psbt.inputs} txid={psbt.txid} />
+              <p class="text-xs text-content-muted">
+                Unconfirmed outputs may contain unindexed inscriptions or runes.
+              </p>
+            </details>
+          )}
         </div>
       ))}
     </ApprovalLayout>
@@ -94,8 +111,8 @@ function commitmentLabelOf(commitment: ApprovalPsbt['commitment']): string {
 // Only independent whole transactions can be summed. An incoming payment can settle separately.
 function Summary({ psbts, layout }: { psbts: ApprovalPsbt[]; layout: WalletLayout }) {
   const canTotal = psbts.every(
-    ({ commitment, sharesInput, leaving }) =>
-      commitment === 'whole' && !sharesInput && leaving !== null,
+    ({ commitment, sharesInput, batchInputSources, leaving }) =>
+      commitment === 'whole' && !sharesInput && !batchInputSources && leaving !== null,
   )
   let wholeSpend = 0n
   const payments: { number: number; proposed: boolean; leaving: string | null }[] = []
@@ -255,10 +272,37 @@ function ListingDetails({ psbt, layout }: DetailsProps) {
   )
 }
 
+function InputRows({ inputs, txid }: Pick<ApprovalPsbt, 'inputs' | 'txid'>) {
+  const { shown, showAll } = useFirstRows(inputs, txid, firstOutputCount)
+  return (
+    <>
+      <ul class={`flex flex-col divide-y divide-line ${groupClass}`}>
+        {shown.map((input) => (
+          <li key={input.index} class="flex flex-col gap-1 px-3.5 py-2.5 text-xs">
+            <span class="font-medium tabular-nums">
+              Input {input.index}
+              {input.value !== null && ` · ${formatBitcoin(BigInt(input.value))} BTC`}
+            </span>
+            <span class="break-all font-mono text-content-muted">{input.outpoint}</span>
+            {input.inscriptionCount > 0 && (
+              <InscriptionNames
+                inscriptions={(input.inscriptions ?? [])
+                  .slice(0, maximumInscriptionsPerCoin)
+                  .map((id) => ({ id, number: null }))}
+                count={input.inscriptionCount}
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+      {showAll}
+    </>
+  )
+}
+
 function TransactionDetails({ psbt, layout }: DetailsProps) {
   const partial = psbt.commitment === 'partial'
   const signing = psbt.inputs.filter(({ signs }) => signs)
-  const signingRows = useFirstRows(signing, psbt.txid, firstOutputCount)
   const { shown, showAll } = useFirstRows(psbt.outputs, psbt.txid, firstOutputCount)
   const signingTotal = signing.reduce((total, input) => total + BigInt(input.value ?? 0), 0n)
   const leaving = psbt.leaving === null ? null : BigInt(psbt.leaving)
@@ -313,22 +357,7 @@ function TransactionDetails({ psbt, layout }: DetailsProps) {
       </div>
       {partial && signing.length > 0 && (
         <Section label="Signed inputs">
-          <ul class={`flex flex-col divide-y divide-line ${groupClass}`}>
-            {signingRows.shown.map((input) => (
-              <li key={input.index} class="flex flex-col gap-1 px-3.5 py-2.5 text-xs">
-                <span class="font-medium tabular-nums">
-                  Input {input.index} · {formatBitcoin(BigInt(input.value ?? 0))} BTC
-                </span>
-                <span class="break-all font-mono text-content-muted">{input.outpoint}</span>
-                {input.inscriptions?.map((id) => (
-                  <span key={id} class="break-all font-mono">
-                    Inscription {id}
-                  </span>
-                ))}
-              </li>
-            ))}
-          </ul>
-          {signingRows.showAll}
+          <InputRows inputs={signing} txid={psbt.txid} />
         </Section>
       )}
       {!partial && <Warnings warnings={psbt.ownNotices} />}

@@ -79,6 +79,9 @@ export type PreviousOutput = Pick<CoinAssets, 'hasRunes'> & {
   value: bigint
   scriptPubKey: string
   inscriptions: string[] | null
+  inscriptionCount?: number // a batch parent may retain only the first few names
+  walletInscriptions?: string[] // known wallet IDs carried through a co-signer's batch output
+  traceComplete?: boolean // false when a batch parent's inscriptions can't all be traced into it
   unpublished?: boolean
   unconfirmed?: boolean // Esplora verified the transaction in its mempool
 }
@@ -126,6 +129,7 @@ export type SitePsbtReview = {
   commitment: SignatureCommitment
   inputs: ReviewedInput[]
   outputs: ReviewedOutput[]
+  walletInscriptionsByOutput?: Map<number, string[]>
   listings: PsbtListing[]
   fee: bigint | null
   feeRate: number | null // for a whole signature, erring high
@@ -167,12 +171,13 @@ export function readSitePsbt({
   psbt,
   toSign,
   coins,
+  transaction = readPsbt(psbt),
 }: {
   psbt: Uint8Array
   toSign: readonly ToSignInput[] | null
   coins: readonly WalletUtxo[]
+  transaction?: Transaction // the PSBT, when the caller has read it already
 }): SitePsbt {
-  const transaction = readPsbt(psbt)
   const byOutpoint = new Map(coins.map((coin) => [outpointOf(coin), coin]))
   const suppliedParents = new Map<string, ParentOutputs>()
   const inputs = range(transaction.inputsLength).map((index) => {
@@ -369,7 +374,7 @@ export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtRe
       signs: signed.has(index),
       inscriptions,
       inscriptionCount:
-        coin?.inscriptionCount ??
+        previous?.inscriptionCount ??
         (previous ? inscriptions?.length : otherCoin?.inscriptionCount) ??
         0,
     }
@@ -460,6 +465,7 @@ export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtRe
   const landings = landInscriptions(
     inputs,
     outputs,
+    check.previousOutputs,
     site.commitment,
     check.forBroadcast === true,
     policyNotices,
@@ -710,10 +716,12 @@ export function reviewInscriptionDestinations(
 function landInscriptions(
   inputs: ReviewedInput[],
   outputs: ReviewedOutput[],
+  previousOutputs: SitePsbtCheck['previousOutputs'],
   commitment: SignatureCommitment,
   forBroadcast: boolean,
   policyNotices: string[],
 ): {
+  walletInscriptionsByOutput: Map<number, string[]>
   atRiskInscriptions: SpentInscriptions[]
   leavingInscriptions: SpentInscriptions[]
   possibleParents: SpentInscriptions[]
@@ -726,6 +734,7 @@ function landInscriptions(
   )
   if (forBroadcast && blocking.length > 0) throw new AssetAtRiskError(blocking)
 
+  const walletInscriptionsByOutput = new Map<number, string[]>()
   for (const input of inputs) {
     const index = wholeOutputs[input.index]
     const output = index == null ? null : outputs[index]
@@ -733,7 +742,13 @@ function landInscriptions(
     const listed = input.inscriptions ?? []
     const room = maximumInscriptionsPerCoin - output.inscriptions.length
     output.inscriptions.push(...listed.slice(0, room))
-    output.inscriptionCount += Math.max(input.own ? input.inscriptionCount : 0, listed.length)
+    output.inscriptionCount += input.inscriptionCount
+    const walletIds = input.own ? listed : previousOutputs.get(input.outpoint)?.walletInscriptions
+    if (walletIds?.length) {
+      const kept = walletInscriptionsByOutput.get(output.index) ?? []
+      kept.push(...walletIds.slice(0, maximumInscriptionsPerCoin - kept.length))
+      walletInscriptionsByOutput.set(output.index, kept)
+    }
   }
 
   const othersSign = inputs.some(({ signs }) => !signs)
@@ -757,6 +772,7 @@ function landInscriptions(
   }
 
   return {
+    walletInscriptionsByOutput,
     atRiskInscriptions,
     leavingInscriptions: leaving,
     possibleParents,
@@ -766,6 +782,14 @@ function landInscriptions(
       ...unindexedNotices(
         inputs
           .filter(({ value, inscriptions }) => value !== null && inscriptions === null)
+          .map(({ index }) => index),
+      ),
+      ...untracedNotices(
+        inputs
+          .filter(
+            ({ outpoint, inscriptions }) =>
+              inscriptions !== null && previousOutputs.get(outpoint)?.traceComplete === false,
+          )
           .map(({ index }) => index),
       ),
     ],
@@ -797,6 +821,22 @@ function unindexedNotices(indexes: number[]): string[] {
 
   return [
     `ord hasn't indexed the coins of ${indexes.length.toLocaleString('en-US')} inputs yet, so their inscriptions aren't shown`,
+  ]
+}
+
+// So do the coins of an earlier PSBT in the batch that hold more than the names traced into them.
+function untracedNotices(indexes: number[]): string[] {
+  const [first] = indexes
+
+  if (first === undefined) return []
+  if (indexes.length === 1) {
+    return [
+      `Saffron couldn't trace every inscription into input ${first}'s coin, so some may not be shown`,
+    ]
+  }
+
+  return [
+    `Saffron couldn't trace every inscription into the coins of ${indexes.length.toLocaleString('en-US')} inputs, so some may not be shown`,
   ]
 }
 

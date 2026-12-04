@@ -94,11 +94,14 @@ export type BroadcastInscriptionTransfer = SpentInscriptionNames & {
   message: string
 }
 
+export type BatchInputSource = { psbt: number; outputs: number }
+
 // A site's PSBT as Saffron reviewed it, SATS as text. listing: each coin anyone can take by paying
 // the output at its index. whole: the transaction as it will be.
 export type ApprovalPsbt = {
   txid: string
   commitment: SignatureCommitment
+  batchInputSources?: BatchInputSource[]
   sharesInput: boolean // another PSBT in the batch commits to a spend of the same coin
   inputs: {
     index: number
@@ -108,6 +111,7 @@ export type ApprovalPsbt = {
     own: boolean
     signs: boolean
     inscriptions: string[] | null
+    inscriptionCount: number
   }[]
   outputs: {
     index: number

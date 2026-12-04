@@ -44,8 +44,10 @@ export async function recheckIncompleteAssets(
       site.signing.some(({ coin }) => !coin.indexed) ||
       site.otherInputs.some(({ coin }) => coin?.indexed === false),
   )
-  const pendingOther = reviewed.some(({ previousOutputs }) =>
-    [...previousOutputs.values()].some(({ inscriptions }) => inscriptions === null),
+  const pendingOther = reviewed.some(
+    ({ batchInputSources, previousOutputs }) =>
+      batchInputSources ||
+      [...previousOutputs.values()].some(({ inscriptions }) => inscriptions === null),
   )
   if (!pendingOwn && !pendingOther) return reviewed
 
@@ -127,7 +129,12 @@ export function broadcastView(
   }
 }
 
-function approvalPsbt({ review, sharesInput, named }: ReviewedPsbt): ApprovalPsbt {
+function approvalPsbt({
+  review,
+  sharesInput,
+  batchInputSources,
+  named,
+}: ReviewedPsbt): ApprovalPsbt {
   const namedCoin = (spent: SpentInscriptions): SpentInscriptionNames => ({
     ...spent,
     inscriptions: spent.inscriptions.map(named),
@@ -137,6 +144,7 @@ function approvalPsbt({ review, sharesInput, named }: ReviewedPsbt): ApprovalPsb
     txid: review.txid,
     commitment: review.commitment,
     sharesInput,
+    ...(batchInputSources && { batchInputSources }),
     inputs: review.inputs.map((input) => ({ ...input, value: input.value?.toString() ?? null })),
     outputs: review.outputs.map((output) => ({
       ...output,

@@ -238,6 +238,12 @@ export {
   verifiedPreviousOutput,
 } from './transactions/psbt'
 export {
+  type PsbtParent,
+  psbtParent,
+  psbtParentProblem,
+  untraceableChainedOutputs,
+} from './transactions/psbt-parent'
+export {
   childFee,
   feeRateOf,
   outbids,
@@ -262,6 +268,7 @@ export {
   type SignatureCommitment,
   sighashCommitment,
   sighashMessages,
+  signsAllInputs,
 } from './transactions/sighash'
 export {
   finalizeWithSignatures,

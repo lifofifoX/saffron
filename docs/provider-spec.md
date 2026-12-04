@@ -256,7 +256,23 @@ The broadcaster’s node applies its relay policy when the transaction is submit
 - Saffron signs its coins on their key path only, so `disableTweakSigner`, `useTweakedSigner: false` and `tapLeafHashToSign` answer `-32602`.
 - `signPsbts` takes 1 to 20 PSBTs and an optional options list of at most one entry per PSBT.
   It reviews each as `signPsbt` does, against the same read, in one window, and signs all or none.
-  If signatures in different PSBTs commit to spending the same coin, each affected PSBT shows a warning.
+  A later PSBT can spend a wallet output created by an earlier PSBT in the same request, before either transaction is broadcast.
+  To derive a wallet coin, Saffron requires a parent signature covering every input and output, verifies the final txid, and traces the inscriptions in the payout.
+  One selected `ALL` or Taproot `DEFAULT` signature provides that commitment even when another selected signature authorizes a partial listing.
+  Saffron can reconstruct the final txid of a native or wrapped SegWit parent before collecting witness signatures.
+  For a co-signer’s payout, the child can also supply the full funding transaction in `nonWitnessUtxo`.
+  Its verified txid links it to the parent for the batch’s conflict checks.
+  When every selected child input uses `ANYONECANPAY`, other inputs are optional, including a payout from a partial listing.
+  This applies whether the site selects the inputs or Saffron selects them automatically.
+  Transaction input details group linked outputs by parent PSBT and list their outpoints.
+  When wallet and co-signer inscriptions share an output, the child’s departure warning prioritizes known wallet inscription IDs within the display limit.
+  If another carrier splits across outputs, the window still names inscriptions known to have reached a proposed wallet input, including when Saffron signs only a separate fee input.
+  A notice on that PSBT says Saffron couldn't trace every inscription into the input's coin, so some may not be shown.
+  The expanded details explain that unconfirmed outputs may contain unindexed inscriptions or runes.
+  If independent PSBTs commit to spending the same coin, each affected PSBT shows a warning.
+  If a later signature requires a wallet payout, Saffron checks its inscription trace even if the payout was optional earlier in the batch.
+  The batch is refused if confirming a child and its required parents would spend the same coin twice.
+  The child’s outpoint fixes every input of the parent it names, including inputs the parent’s own `ANYONECANPAY` signatures leave optional.
 
 The window reviews the PSBT under the rules below.
 Risks appear before signing. An invalid transaction, a request outside the wallet’s signing authority, or a marketplace checkout whose spend differs from the quote is refused.
@@ -310,13 +326,15 @@ When a PSBT also proposes a payment, the window shows the listed coin, its price
   A payout script with no address is shown in full with a warning.
   If the payout uses `OP_RETURN`, the warning says the seller receives 0 SATS from that output.
 - For a Taproot or Ledger signature with `ANYONECANPAY`, Saffron reads the funding transactions of other inputs that omit their coin.
+  An earlier PSBT in the batch can supply an optional input’s amount and script when its transaction hashes to the referenced txid.
   An input that already supplies its coin needs no extra lookup for that signature.
 
-**Several PSBTs.** If every PSBT signs a whole transaction and they spend distinct inputs, the window totals the outgoing payments.
+**Several PSBTs.** If every PSBT signs an independent whole transaction and they spend distinct inputs, the window totals the outgoing payments.
 Incoming payments do not reduce that total.
 For any other batch, the window shows each payment by PSBT number with its amount, or **Spend unknown** when it cannot be calculated.
 Amounts for partial signatures are marked as proposed.
-When signatures commit to the same input, each warning names the other PSBTs that commit to spending it.
+For independent alternatives that commit to spending the same input, each warning names the other PSBTs that use it.
+Input details show up to 20 inscription IDs per coin and the number omitted.
 Then come every warning about the user's own coins, each naming its PSBT, each coin a PSBT lists with its price and who is paid, and each PSBT in full.
 
 **Ledger wallets.** The window's **Sign on Ledger** hands the device each reviewed PSBT with key origins on the inputs Saffron signs alone, and takes every other key origin off, so the device signs only those inputs; each SegWit v0 coin carries its funding transaction.
