@@ -8,6 +8,8 @@ import {
   joinUrl,
   parseAnswer,
   requestText,
+  type TrackChainRead,
+  untrackedRead,
 } from './http'
 
 export type OrdStatus = {
@@ -79,11 +81,14 @@ export function createOrdClient(
   baseUrl: string,
   fetcher: Fetcher = defaultFetcher,
   timeoutMilliseconds = defaultTimeoutMilliseconds,
+  trackRead: TrackChainRead = untrackedRead,
 ): OrdClient {
   async function requestJson<Value>(path: string, init: RequestInit): Promise<Value> {
     const url = joinUrl(baseUrl, path)
 
-    return parseAnswer<Value>(await requestText(fetcher, url, init, timeoutMilliseconds))
+    return parseAnswer<Value>(
+      await trackRead(() => requestText(fetcher, url, init, timeoutMilliseconds)),
+    )
   }
 
   function getJson<Value>(path: string): Promise<Value> {

@@ -11,7 +11,7 @@ import { hex } from '@scure/base'
 import type { ApprovalView } from '../../shared/approval-types'
 import { maximumSyncAgeMilliseconds } from '../../shared/sync-age'
 import { ownAddressesForAccount } from '../services/address-discovery'
-import { chainClients } from '../services/chain-clients'
+import { chainClients, withFundingReads } from '../services/chain-clients'
 import { requireUnlockedCoins } from '../services/coin-control'
 import { readInscriptionNamer } from '../services/inscription-names'
 import { localPayouts, reserveLocalPayouts } from '../services/local-payouts'
@@ -46,13 +46,15 @@ export async function reviewForMarket(
   await readSiteAccount(wallet, origin)
 
   // Purchases verify buyer funding ownership before requesting roots from Esplora and ord.
-  const [account, sync, listingPreviousOutputs] = await Promise.all([
-    marketAccount(wallet, origin),
-    siteSync(record, network, maximumSyncAgeMilliseconds),
-    buyerFunding.length === 0
-      ? readPreviousOutputs(rootOutpoints, network, { marketRoots: true })
-      : null,
-  ])
+  const [account, sync, listingPreviousOutputs] = await withFundingReads((trackRead) =>
+    Promise.all([
+      trackRead(() => marketAccount(wallet, origin)),
+      trackRead(() => siteSync(record, network, maximumSyncAgeMilliseconds)),
+      buyerFunding.length === 0
+        ? readPreviousOutputs(rootOutpoints, network, { marketRoots: true }, trackRead)
+        : null,
+    ]),
+  )
   const [state, pending] = await Promise.all([
     readSiteAccount(wallet, origin, account.ordinals.address),
     pendingOutpoints({ walletId: record.id, network }),

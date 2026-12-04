@@ -698,7 +698,8 @@ interface OrdClient {      // ord server, Accept: application/json
   A read that fails in Saffron's own words alone, such as an address with more coins than the server lists, isn't a `ChainError`: where no read made for a site wraps it, a site that hears why hears those words with `-32603`.
 - **Unknown transactions.** `tx/:txid/status` answers `{"confirmed":false}` even for a txid Esplora never saw, so `transaction` reads `tx/:txid`, which answers 404.
   `readPreviousOutputs` avoids downloading full `tx/:txid` JSON by pairing `tx/:txid/status` with `tx/:txid/hex` (`decodedTransaction`), running both in parallel when uncached.
-  Once a transaction's outputs have been verified against its txid in the current unlocked session (`previous-transactions.ts`, bounded to 500 entries and cleared on lock or endpoint change), a confirmed `tx/:txid/status` reuses those outputs without re-downloading `/hex`; an unconfirmed status still reads `/hex` to prove Esplora holds the transaction.
+  A review keeps only the funding outputs it uses. The session cache holds up to 100,000 characters of outpoint keys and script hex and clears on lock or endpoint change.
+  When every requested outpoint is cached, a confirmed `tx/:txid/status` reuses those outputs. An unconfirmed status still reads `/hex` to prove Esplora holds the transaction.
 - **No HTTP caching.** Esplora answers live endpoints with `cache-control: max-age`, so every chain request uses `cache: 'no-store'`.
   Otherwise a sync right after a payment reads the old balance.
 - **No redirects.** A redirect would send a request, with the addresses or outpoints in it (after a 307 or 308, a POST's body too), to whatever host it names, not one the user chose.
@@ -2378,6 +2379,7 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
     btc-signer reads every input's coin for a Taproot signature, whatever its sighash, so a Taproot listing beside an input that doesn't carry its coin is refused.
   - **A whole signature** fixes the transaction.
     Saffron reads each distinct funding transaction for the inputs it doesn't sign once across all PSBTs in the request, checks its txid and uses the same decoded outputs for all its referenced outputs (`readPreviousOutputs`, pairing `esplora.transactionStatus` with `esplora.decodedTransaction`, overlapping `esplora.outputSpenders` for market roots, running cached confirmed status checks at `statsConcurrency` without re-downloading `/hex`, and enforcing each PSBT's own `suppliedParents`).
+    If a funding check fails, the review stops starting requests and holds the site's approval slot until its active funding reads finish.
     For marketplace listings (`reviewForMarket`), `marketAccount`, `siteSync` and `readPreviousOutputs` run in parallel after verifying site authorization, and `signReviewedMarket` passes the reviewed `addresses` into `commitDestinations` so a protected primary address at index 20 or above isn't rechecked twice.
     When `localPayouts` scans wallets for matching receive addresses, it parses the paid output types first so standard `p2wpkh` payouts never load the miniscript WASM engine.
     It gets those coins’ inscriptions from ord. For an unpublished parent supplied as `nonWitnessUtxo`, signing checks the complete parent against its txid and warns that its inscriptions are unknown.

@@ -232,8 +232,8 @@ export {
   checkPreviousTransactions,
   needsPreviousTransaction,
   needsPreviousTransactionToBuild,
-  outputsOfTransaction,
   type VerifiedPreviousOutput,
+  verifiedPreviousOutput,
 } from './transactions/psbt'
 export {
   childFee,

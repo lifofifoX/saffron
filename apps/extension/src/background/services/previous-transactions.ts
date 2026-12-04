@@ -1,10 +1,11 @@
-import { transactionHexes } from '@saffron/chain'
+import { type TrackChainRead, transactionHexes } from '@saffron/chain'
 import {
   addPreviousTransactions,
   attachPreviousTransactions,
   checkPreviousTransactions,
   needsPreviousTransaction,
   needsPreviousTransactionToBuild,
+  outpointOf,
   type TransactionPlan,
   type VerifiedPreviousOutput,
   type WalletUtxo,
@@ -14,13 +15,16 @@ import { chainClients } from './chain-clients'
 import { onEndpointsChanged } from './endpoints'
 import { onLock } from './session'
 
-const maximumCachedTransactions = 500
-const verifiedOutputs = new Map<string, readonly VerifiedPreviousOutput[]>()
+// Counting the outpoint and hex script bounds both the number of entries and their variable data.
+const maximumCachedCharacters = 100_000
+const verifiedOutputs = new Map<string, VerifiedPreviousOutput>()
+let cachedCharacters = 0
 let cacheGeneration = 0
 
 function clearVerifiedOutputs(): void {
   cacheGeneration += 1
   verifiedOutputs.clear()
+  cachedCharacters = 0
 }
 
 onLock(clearVerifiedOutputs)
@@ -31,25 +35,36 @@ export function verifiedOutputsGeneration(): number {
 }
 
 export function cachedTransactionOutputs(
-  txid: string,
-): readonly VerifiedPreviousOutput[] | undefined {
-  return verifiedOutputs.get(txid)
-}
+  inputs: readonly { outpoint: string; vout: number }[],
+): ReadonlyMap<number, VerifiedPreviousOutput> | undefined {
+  const outputs = new Map<number, VerifiedPreviousOutput>()
 
-export function rememberTransactionOutputs(
-  txid: string,
-  outputs: readonly VerifiedPreviousOutput[],
-  startedGeneration: number,
-): void {
-  if (startedGeneration !== cacheGeneration || verifiedOutputs.has(txid)) return
-
-  if (verifiedOutputs.size >= maximumCachedTransactions) {
-    const oldest = verifiedOutputs.keys().next().value
-
-    if (oldest !== undefined) verifiedOutputs.delete(oldest)
+  for (const { outpoint, vout } of inputs) {
+    const output = verifiedOutputs.get(outpoint)
+    if (!output) return undefined
+    outputs.set(vout, output)
   }
 
-  verifiedOutputs.set(txid, outputs)
+  return outputs
+}
+
+export function rememberTransactionOutput(
+  point: string,
+  output: VerifiedPreviousOutput,
+  startedGeneration: number,
+): void {
+  if (startedGeneration !== cacheGeneration || verifiedOutputs.has(point)) return
+
+  const characters = point.length + output.scriptPubKey.length
+  if (characters > maximumCachedCharacters) return
+
+  for (const [oldPoint, oldOutput] of verifiedOutputs) {
+    if (cachedCharacters + characters <= maximumCachedCharacters) break
+    verifiedOutputs.delete(oldPoint)
+    cachedCharacters -= oldPoint.length + oldOutput.scriptPubKey.length
+  }
+  verifiedOutputs.set(point, output)
+  cachedCharacters += characters
 }
 
 // Fetched before coin selection, since a plan can't be built without them.
@@ -108,11 +123,13 @@ export async function prepareSiteCoinPreviousTransactions(
   coins: readonly WalletUtxo[],
   network: WalletNetwork,
   attachAll: boolean,
+  trackRead?: TrackChainRead,
 ): Promise<Map<string, string>> {
   return verifyAndFetchCoinPreviousTransactions(
     coins,
     network,
     attachAll ? needsPreviousTransaction : needsPreviousTransactionToBuild,
+    trackRead,
   )
 }
 
@@ -120,6 +137,7 @@ async function verifyAndFetchCoinPreviousTransactions(
   coins: readonly WalletUtxo[],
   network: WalletNetwork,
   needsHex: (utxo: WalletUtxo) => boolean,
+  trackRead?: TrackChainRead,
 ): Promise<Map<string, string>> {
   const needed = coins.filter(needsPreviousTransaction)
 
@@ -132,25 +150,26 @@ async function verifyAndFetchCoinPreviousTransactions(
       previousTransactionHex ? [[txid, previousTransactionHex] as const] : [],
     ),
   )
-  const cachedOutputs = new Map<string, readonly VerifiedPreviousOutput[]>()
+  const cachedOutputs = new Map<string, VerifiedPreviousOutput>()
 
-  for (const { txid } of needed) {
-    if (attached.has(txid) || cachedOutputs.has(txid)) continue
+  for (const utxo of needed) {
+    if (attached.has(utxo.txid)) continue
 
-    const cached = verifiedOutputs.get(txid)
+    const point = outpointOf(utxo)
+    const cached = verifiedOutputs.get(point)
 
-    if (cached) cachedOutputs.set(txid, cached)
+    if (cached) cachedOutputs.set(point, cached)
   }
 
   const toFetch = needed.filter(
-    (utxo) => !attached.has(utxo.txid) && (needsHex(utxo) || !cachedOutputs.has(utxo.txid)),
+    (utxo) => !attached.has(utxo.txid) && (needsHex(utxo) || !cachedOutputs.has(outpointOf(utxo))),
   )
-  const fetched = await fetchPreviousTransactions(toFetch, network)
+  const fetched = await fetchPreviousTransactions(toFetch, network, trackRead)
   const byTxid = new Map([...attached, ...fetched])
   const newlyVerified = checkPreviousTransactions(coins, byTxid, cachedOutputs)
 
-  for (const [txid, outputs] of newlyVerified) {
-    rememberTransactionOutputs(txid, outputs, startedGeneration)
+  for (const [point, output] of newlyVerified) {
+    rememberTransactionOutput(point, output, startedGeneration)
   }
 
   return byTxid
@@ -159,10 +178,11 @@ async function verifyAndFetchCoinPreviousTransactions(
 async function fetchPreviousTransactions(
   utxos: WalletUtxo[],
   network: WalletNetwork,
+  trackRead?: TrackChainRead,
 ): Promise<Map<string, string>> {
   if (utxos.length === 0) return new Map()
 
-  const { esplora } = await chainClients(network)
+  const { esplora } = await chainClients(network, trackRead)
 
   return transactionHexes(
     esplora,

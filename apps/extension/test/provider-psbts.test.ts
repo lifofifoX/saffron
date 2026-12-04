@@ -1,3 +1,4 @@
+import { requestConcurrency } from '@saffron/chain'
 import {
   gapLimit,
   maximumInscriptionsPerCoin,
@@ -1635,6 +1636,42 @@ describe('an output that only reads like the wallet’s address', () => {
 })
 
 describe('previous transaction and batch signing fast paths', () => {
+  it('drains active funding reads and stops queued reads when a cached parent disappears', async () => {
+    const cached = chain.fund(externalAddress, 9_000n, { confirmed: false })
+    const [cachedId = ''] = cached.split(':')
+    await readPreviousOutputs([cached], 'regtest')
+    chain.drop(cachedId)
+
+    const active = Array.from({ length: requestConcurrency }, () =>
+      chain.fund(externalAddress, 10_000n),
+    )
+    const queued = chain.fund(externalAddress, 11_000n)
+    const [queuedId] = queued.split(':')
+    const held = active.map((point) => chain.hold(`tx/${point.split(':')[0]}/hex`))
+    const missing = chain.hold(`tx/${cachedId}/hex`)
+    let failed = false
+    const review = readPreviousOutputs([cached, ...active, queued], 'regtest')
+    const result = expect(review)
+      .rejects.toThrow(cachedId)
+      .then(() => {
+        failed = true
+      })
+
+    await Promise.all([missing.held, held[0]?.held])
+    missing.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // Give the other workers a chance to take another item while one active read still waits.
+    for (const read of held.slice(1)) read.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const failedWithActiveRead = failed
+    held[0]?.release()
+    await result
+
+    expect.soft(failedWithActiveRead).toBe(false)
+    expect(chain.requests).not.toContain(`${esploraUrl}tx/${queuedId}/status`)
+    expect(chain.requests).not.toContain(`${esploraUrl}tx/${queuedId}/hex`)
+  })
+
   it('checks tx status + hex without full tx JSON, reuses confirmed outputs until lock, and still checks mempool existence', async () => {
     const confirmed = chain.fund(externalAddress, 15_000n)
     const [confirmedTxid = ''] = confirmed.split(':')

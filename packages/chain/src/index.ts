@@ -95,6 +95,7 @@ export {
   readAnswer,
   readRequestBody,
   redirectMessage,
+  type TrackChainRead,
   withSecurityHeaders,
 } from './http'
 export { forgetLockStartTimes, lockStartTimes } from './lock-start'

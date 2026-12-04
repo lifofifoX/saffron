@@ -156,15 +156,13 @@ export function needsPreviousTransaction(utxo: WalletUtxo): boolean {
 
 export type VerifiedPreviousOutput = { amount: bigint; scriptPubKey: string }
 
-export function outputsOfTransaction(transaction: Transaction): VerifiedPreviousOutput[] {
-  return Array.from({ length: transaction.outputsLength }, (_, index) => {
-    const output = transaction.getOutput(index)
-
-    return {
-      amount: output.amount ?? 0n,
-      scriptPubKey: hex.encode(output.script ?? new Uint8Array()),
-    }
-  })
+export function verifiedPreviousOutput(
+  output: ReturnType<Transaction['getOutput']>,
+): VerifiedPreviousOutput {
+  return {
+    amount: output.amount ?? 0n,
+    scriptPubKey: hex.encode(output.script ?? new Uint8Array()),
+  }
 }
 
 // The amount check once for each funding transaction rather than once for each input, for a PSBT
@@ -173,28 +171,39 @@ export function outputsOfTransaction(transaction: Transaction): VerifiedPrevious
 export function checkPreviousTransactions(
   inputs: readonly WalletUtxo[],
   previousTransactions: ReadonlyMap<string, string>,
-  verifiedOutputs?: ReadonlyMap<string, readonly VerifiedPreviousOutput[]>,
-): Map<string, readonly VerifiedPreviousOutput[]> {
-  const verified = new Map<string, readonly VerifiedPreviousOutput[]>()
+  verifiedOutputs?: ReadonlyMap<string, VerifiedPreviousOutput>,
+): Map<string, VerifiedPreviousOutput> {
+  const verified = new Map<string, VerifiedPreviousOutput>()
+  const byTransaction = new Map<string, { inputIndex: number; utxo: WalletUtxo }[]>()
 
   for (const [inputIndex, utxo] of inputs.entries()) {
     if (!needsPreviousTransaction(utxo)) continue
 
-    let outputs = verified.get(utxo.txid) ?? verifiedOutputs?.get(utxo.txid)
+    const entry = { inputIndex, utxo }
+    const group = byTransaction.get(utxo.txid)
 
-    if (!outputs) {
-      outputs = outputsOfTransaction(
-        readPreviousTransaction(inputIndex, utxo, previousTransactions),
-      )
-      verified.set(utxo.txid, outputs)
-    }
+    if (group) group.push(entry)
+    else byTransaction.set(utxo.txid, [entry])
+  }
 
-    const output = outputs[utxo.vout]
+  for (const group of byTransaction.values()) {
+    let transaction: Transaction | undefined
 
-    if (output?.amount !== utxo.value || output.scriptPubKey !== utxo.scriptPubKey) {
-      throw new Error(
-        `Input ${inputIndex} (${outpointOf(utxo)}) isn't what its previous transaction pays`,
-      )
+    for (const { inputIndex, utxo } of group) {
+      const point = outpointOf(utxo)
+      let output = verified.get(point) ?? verifiedOutputs?.get(point)
+
+      if (!output) {
+        transaction ??= readPreviousTransaction(inputIndex, utxo, previousTransactions)
+        if (utxo.vout < transaction.outputsLength) {
+          output = verifiedPreviousOutput(transaction.getOutput(utxo.vout))
+          verified.set(point, output)
+        }
+      }
+
+      if (output?.amount !== utxo.value || output.scriptPubKey !== utxo.scriptPubKey) {
+        throw new Error(`Input ${inputIndex} (${point}) isn't what its previous transaction pays`)
+      }
     }
   }
 

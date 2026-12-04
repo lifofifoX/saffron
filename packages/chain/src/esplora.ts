@@ -12,6 +12,7 @@ import {
   parseAnswer,
   readTextWithRetries,
   requestText,
+  type TrackChainRead,
 } from './http'
 import { checkTipAge } from './stale-tip'
 
@@ -157,6 +158,7 @@ export function createEsploraClient(
   fetcher: Fetcher = defaultFetcher,
   timeoutMilliseconds = defaultTimeoutMilliseconds,
   retryDelaysMilliseconds = defaultRetryDelaysMilliseconds,
+  trackRead?: TrackChainRead,
 ): EsploraClient {
   function readText(path: string, init: RequestInit = {}): Promise<string> {
     return readTextWithRetries(
@@ -165,6 +167,7 @@ export function createEsploraClient(
       init,
       timeoutMilliseconds,
       retryDelaysMilliseconds,
+      trackRead,
     )
   }
 
