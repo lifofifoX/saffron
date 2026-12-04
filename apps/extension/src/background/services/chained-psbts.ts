@@ -54,9 +54,11 @@ export async function reviewChainedPsbts<
     group: readonly T[],
     batchOutputs: ReadonlyMap<string, BatchOutput>,
   ) => Promise<R[]>,
-): Promise<R[]> {
+): Promise<{ reviews: R[]; parentTxids: string[] }> {
   const batchOutputs = new Map<string, BatchOutput>()
-  if (requests.length === 1) return reviewGroup(requests, batchOutputs)
+  const parentTxids: string[] = []
+  if (requests.length === 1)
+    return { reviews: await reviewGroup(requests, batchOutputs), parentTxids }
 
   const parents = new Map<string, Parent>()
   const reviews: R[] = []
@@ -65,10 +67,24 @@ export async function reviewChainedPsbts<
     const transaction = readPsbt(request.psbt)
     const suppliedTxids = new Set<string>()
     const inputs = Array.from({ length: transaction.inputsLength }, (_, index) => {
-      const { txid, index: vout, sighashType, nonWitnessUtxo } = transaction.getInput(index)
+      const {
+        txid,
+        index: vout,
+        sighashType,
+        nonWitnessUtxo,
+        witnessUtxo,
+      } = transaction.getInput(index)
       const id = txid ? hex.encode(txid) : ''
       if (nonWitnessUtxo) suppliedTxids.add(id)
-      return { index, id, vout, point: `${id}:${vout}`, parent: parents.get(id), sighashType }
+      return {
+        index,
+        id,
+        vout,
+        point: `${id}:${vout}`,
+        parent: parents.get(id),
+        sighashType,
+        missingPrevout: !nonWitnessUtxo && !witnessUtxo,
+      }
     })
     // With ANYONECANPAY on every requested signature, other inputs are optional.
     const requested =
@@ -86,7 +102,7 @@ export async function reviewChainedPsbts<
     })
       ? new Set(requested.map(({ index }) => index))
       : null
-    for (const { index, vout, id, point, parent } of inputs) {
+    for (const { index, vout, id, point, parent, missingPrevout } of inputs) {
       if (!parent || vout === undefined) continue
       const required = !committedIndexes || committedIndexes.has(index)
       if (pending.has(point)) {
@@ -111,10 +127,11 @@ export async function reviewChainedPsbts<
       const raw = parent.tx.outputs[vout]
       if (!output || !raw) continue
       const owner = output.address && ownAddress(output.address)
-      // The child's full funding transaction already hashes to this parent. Link it even
-      // when normal funding reads must supply its co-signer's amount and asset status.
+      // Keep the parent for funding reads when the child supplies its full transaction,
+      // or when an optional input can use the matching parent's bytes for its missing prevout.
       const supplied = !owner && suppliedTxids.has(id)
-      if (supplied && !cached) batchOutputs.set(point, { parent })
+      if (!cached && (supplied || (!required && missingPrevout)))
+        batchOutputs.set(point, { parent })
       if (!parent.untraceable) {
         const needsWalletCoin = owner && required
         // A mixed request may include a signature that fixes every input and output.
@@ -199,8 +216,9 @@ export async function reviewChainedPsbts<
         networks[network],
       )
       parents.set(tx.txid, { position, tx })
+      parentTxids.push(tx.txid)
     }
   }
   reviews.push(...(await reviewGroup(requests.slice(start), batchOutputs)))
-  return reviews
+  return { reviews, parentTxids }
 }

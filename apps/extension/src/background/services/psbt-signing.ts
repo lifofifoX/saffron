@@ -66,7 +66,6 @@ export type ReviewedPsbt = {
   site: SitePsbt
   review: SitePsbtReview
   committedInputs: string[]
-  committedParents: number[]
   sharesInput: boolean
   batchInputSources?: BatchInputSource[]
   previousOutputs: ReadonlyMap<string, PreviousOutput>
@@ -75,6 +74,42 @@ export type ReviewedPsbt = {
 
 function sameCoinMessage(peers: number[]): string {
   return `Conflicts with ${peers.length === 1 ? 'PSBT' : 'PSBTs'} ${peers.join(', ')}. Each shared coin can be spent only once.`
+}
+
+type SettlementParent = { position: number; inputs: SitePsbtReview['inputs'] }
+
+function checkSettlementConflicts(
+  position: number,
+  committedInputs: string[],
+  earlierParents: ReadonlyMap<string, SettlementParent>,
+): void {
+  if (!earlierParents.size) return
+  const parents = new Set<SettlementParent>()
+  function includeParent(outpoint: string) {
+    const [txid = ''] = outpoint.split(':')
+    const parent = earlierParents.get(txid)
+    if (parent) parents.add(parent)
+  }
+  for (const outpoint of committedInputs) includeParent(outpoint)
+  if (!parents.size) return
+
+  // A child signature fixes only its committed inputs. Each referenced parent txid fixes
+  // every input in that parent, even when its own signature uses ANYONECANPAY.
+  const spent = new Map(committedInputs.map((point) => [point, position]))
+  for (const parent of parents) {
+    for (const { outpoint } of parent.inputs) {
+      const other = spent.get(outpoint)
+      if (other !== undefined) {
+        const first = Math.min(other, parent.position) + 1
+        const second = Math.max(other, parent.position) + 1
+        throw new Error(
+          `PSBT ${position + 1} cannot settle because PSBTs ${first} and ${second} spend the same input.`,
+        )
+      }
+      spent.set(outpoint, parent.position)
+      includeParent(outpoint)
+    }
+  }
 }
 
 const maximumOtherTransactions = 100
@@ -102,7 +137,7 @@ export async function reviewSitePsbts(
     tipMedianTime: sync.tipMedianTime,
   }
 
-  const reviewed = await reviewChainedPsbts(
+  const { reviews: reviewed, parentTxids } = await reviewChainedPsbts(
     requests,
     network,
     sync.addresses,
@@ -129,34 +164,15 @@ export async function reviewSitePsbts(
     }
   }
 
-  const ancestors: Set<number>[] = []
+  const earlierParents = new Map<string, SettlementParent>()
   for (const [position, item] of reviewed.entries()) {
-    const required = new Set<number>()
-    for (const parent of item.committedParents) {
-      required.add(parent + 1)
-      for (const ancestor of ancestors[parent] ?? []) required.add(ancestor)
-    }
-    ancestors.push(required)
+    checkSettlementConflicts(position, item.committedInputs, earlierParents)
+    const txid = parentTxids[position]
+    if (txid && !earlierParents.has(txid))
+      earlierParents.set(txid, { position, inputs: item.review.inputs })
 
     const peers = new Set(item.committedInputs.flatMap((point) => spenders.get(point) ?? []))
     peers.delete(position + 1)
-    if (required.size) {
-      for (const numbers of spenders.values()) {
-        if (numbers.length < 2) continue
-        const first = numbers.find((n) => required.has(n))
-        if (first === undefined) continue
-        const other = numbers.find(
-          (n) =>
-            (n === position + 1 || required.has(n)) &&
-            reviewed[n - 1]?.site.txid !== reviewed[first - 1]?.site.txid,
-        )
-        if (other !== undefined) {
-          throw new Error(
-            `PSBT ${position + 1} cannot settle because PSBTs ${first} and ${other} spend the same input.`,
-          )
-        }
-      }
-    }
     if (!peers.size) continue
 
     const message = sameCoinMessage([...peers].sort((a, b) => a - b))
@@ -219,14 +235,18 @@ async function reviewPsbtGroup(
       coins: availableCoins,
     })
     const needsInputCoins = site.signsTaproot || record.kind === 'ledger'
-    const readOutpoints = site.otherInputs
-      .filter(
-        ({ hasPreviousOutput, outpoint }) =>
-          site.requiresPreviousOutputs ||
-          (needsInputCoins && !hasPreviousOutput) ||
-          batchOutputs.get(outpoint)?.previous,
-      )
-      .map(({ outpoint }) => outpoint)
+    const fundingParents = new Map(site.suppliedParents)
+    const readOutpoints: string[] = []
+    for (const { hasPreviousOutput, outpoint } of site.otherInputs) {
+      const batch = batchOutputs.get(outpoint)
+      const needsPrevout = needsInputCoins && !hasPreviousOutput
+      if (site.requiresPreviousOutputs || needsPrevout || batch?.previous)
+        readOutpoints.push(outpoint)
+      if (needsPrevout && !site.requiresPreviousOutputs && batch && !batch.previous) {
+        const { txid, outputs } = batch.parent.tx
+        if (!fundingParents.has(txid)) fundingParents.set(txid, outputs)
+      }
+    }
 
     if (outpointsByTransaction(readOutpoints).size > maximumOtherTransactions) {
       throw new Error(
@@ -236,7 +256,7 @@ async function reviewPsbtGroup(
 
     assertUnlockedSiteInputs(site, context.lockedOutpoints)
 
-    return { request, site, readOutpoints }
+    return { request, site, readOutpoints, fundingParents }
   })
 
   const allSigningCoins = parsed
@@ -250,8 +270,8 @@ async function reviewPsbtGroup(
     SitePsbt['suppliedParents'] extends ReadonlyMap<string, infer Value> ? Value : never
   >()
 
-  for (const { site } of parsed) {
-    for (const [txid, outputs] of site.suppliedParents) {
+  for (const { fundingParents } of parsed) {
+    for (const [txid, outputs] of fundingParents) {
       if (!suppliedParents.has(txid)) suppliedParents.set(txid, outputs)
     }
   }
@@ -305,7 +325,7 @@ async function reviewPsbtGroup(
     },
   )
 
-  return parsed.map(({ request, site, readOutpoints }) => {
+  return parsed.map(({ request, site, readOutpoints, fundingParents }) => {
     const siteWithFunding: SitePsbt = {
       ...site,
       signing: site.signing.map((entry) => {
@@ -329,7 +349,7 @@ async function reviewPsbtGroup(
 
       const [txid = ''] = outpoint.split(':')
 
-      if (output.unpublished && !site.suppliedParents.has(txid)) {
+      if (output.unpublished && !fundingParents.has(txid)) {
         throw new Error(
           `This PSBT spends a coin of ${txid}, which isn't on the network yet, so Saffron can't check it.`,
         )
@@ -363,9 +383,6 @@ async function reviewPsbtGroup(
       request,
       site: siteWithFunding,
       committedInputs,
-      committedParents: committedInputs.flatMap(
-        (point) => batchOutputs.get(point)?.parent.position ?? [],
-      ),
       sharesInput: false,
       ...(parentCounts.size > 0 && {
         batchInputSources: Array.from(parentCounts, ([position, outputs]) => ({

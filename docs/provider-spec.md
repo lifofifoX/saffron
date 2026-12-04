@@ -270,6 +270,7 @@ The broadcaster’s node applies its relay policy when the transaction is submit
   If independent PSBTs commit to spending the same coin, each affected PSBT shows a warning.
   If a later signature requires a wallet payout, Saffron checks its inscription trace even if the payout was optional earlier in the batch.
   The batch is refused if confirming a child and its required parents would spend the same coin twice.
+  The child’s outpoint fixes every input of the parent it names, including inputs the parent’s own `ANYONECANPAY` signatures leave optional.
 
 The window reviews the PSBT under the rules below.
 Risks appear before signing. An invalid transaction, a request outside the wallet’s signing authority, or a marketplace checkout whose spend differs from the quote is refused.
@@ -323,6 +324,7 @@ When a PSBT also proposes a payment, the window shows the listed coin, its price
   A payout script with no address is shown in full with a warning.
   If the payout uses `OP_RETURN`, the warning says the seller receives 0 SATS from that output.
 - For a Taproot or Ledger signature with `ANYONECANPAY`, Saffron reads the funding transactions of other inputs that omit their coin.
+  An earlier PSBT in the batch can supply an optional input’s amount and script when its transaction hashes to the referenced txid.
   An input that already supplies its coin needs no extra lookup for that signature.
 
 **Several PSBTs.** If every PSBT signs an independent whole transaction and they spend distinct inputs, the window totals the outgoing payments.
