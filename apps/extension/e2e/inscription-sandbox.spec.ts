@@ -1,8 +1,17 @@
-import type { Frame, Locator, Page } from '@playwright/test'
+import type { Frame, JSHandle, Locator, Page } from '@playwright/test'
 import { contentRendering, type Rendering, sandboxDraw } from '../src/sandbox/content'
+import { nearViewMargin } from '../src/ui/hooks/near-view'
 import { rendererCheckLimit, svgDrawDeadline } from '../src/ui/stores/svg-draws'
 import { expect, launchProfile, test } from './fixtures'
-import { backUpNewMnemonic, password, popupSize, setPassword, showInscription } from './flows'
+import {
+  backUpNewMnemonic,
+  goBack,
+  openSettings,
+  password,
+  popupSize,
+  setPassword,
+  showInscription,
+} from './flows'
 import { inscribeFile, inscribeText } from './regtest'
 
 const pixel = Buffer.from(
@@ -200,6 +209,19 @@ test('the gallery frames an inscription once a scroll brings it near', async ({
   await page.goto(`chrome-extension://${extensionId}/popup.html`)
   await backUpNewMnemonic(page)
   await setPassword(page)
+
+  // A read of the collections API that fails stands a card over the tiles, which puts the second
+  // one beyond the margin. Switched off, Saffron reads no collections, and the tab holds the tiles
+  // alone.
+  const collectionsOff = page
+    .getByRole('group', { name: 'Group inscriptions by collection' })
+    .getByRole('button', { name: 'Off' })
+
+  await openSettings(page)
+  await collectionsOff.click()
+  await expect(collectionsOff).toHaveAttribute('aria-pressed', 'true')
+  await goBack(page)
+
   await page.getByRole('button', { name: 'Receive' }).click()
   await page.getByRole('tab', { name: 'Protected' }).click()
 
@@ -222,10 +244,15 @@ test('the gallery frames an inscription once a scroll brings it near', async ({
   expect(await framed(tiles.first()).count()).toBe(1)
   await expect(framed(tiles.first()).contentFrame().locator('p')).toHaveText(/^The \w+ note$/)
 
-  // The second tile is below what the window shows, and near enough to be framed ahead of a scroll.
+  // The second tile is below what the window shows, and near enough to what the list shows to be
+  // framed ahead of a scroll.
   const ahead = await tiles.nth(1).boundingBox()
+  const listEnd = await tiles
+    .nth(1)
+    .evaluate((tile) => (tile.closest('main') as HTMLElement).getBoundingClientRect().bottom)
 
   expect(ahead?.y).toBeGreaterThan(narrowWindow.height)
+  expect(ahead?.y).toBeLessThan(listEnd + Number.parseFloat(nearViewMargin))
   await expect(framed(tiles.nth(1))).toHaveCount(1)
   await expect(framed(tiles.last())).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('before-scroll.png') })
@@ -377,6 +404,50 @@ test('raster images still show and animate, and an SVG is drawn once, still, how
   })
 })
 
+type DrawSeen = {
+  framed: boolean
+  pressedWhileFramed: boolean | null // null when the page was given nothing to press
+}
+
+// With tracing on, a Playwright command first takes a snapshot of every frame, and the snapshot of a
+// sandbox frame whose renderer an SVG holds waits until that frame is gone, about svgDrawDeadline.
+// So a command sent while the hostile SVG draws reaches the page only once the draw is over. The
+// page itself records whether the screen in front framed an inscription, from before the click that
+// starts the draw, and the record is read afterwards. Given a control to press, the page presses it
+// `after` milliseconds after the frame shows, and records whether the frame was still there.
+async function watchDraw(
+  page: Page,
+  press?: { control: Locator; after: number },
+): Promise<JSHandle<DrawSeen>> {
+  const control = (await press?.control.elementHandle()) ?? null
+
+  return page.evaluateHandle(
+    ({ control, after }) => {
+      const seen: DrawSeen = { framed: false, pressedWhileFramed: null }
+      const framed = () =>
+        [...document.querySelectorAll('main iframe')].some((frame) => frame.checkVisibility())
+      const observer = new MutationObserver(() => {
+        if (!framed()) return
+
+        observer.disconnect()
+        seen.framed = true
+
+        if (!control) return
+
+        setTimeout(() => {
+          seen.pressedWhileFramed = framed()
+          ;(control as HTMLElement).click()
+        }, after)
+      })
+
+      observer.observe(document.body, { childList: true, subtree: true })
+
+      return seen
+    },
+    { control, after: press?.after ?? 0 },
+  )
+}
+
 test('an SVG that draws too long is marked, the tiles around it still draw, and it stays marked', async ({
   page,
   extensionId,
@@ -457,8 +528,16 @@ test('an SVG that draws too long is marked, the tiles around it still draw, and 
     await expect(page.getByText(marked)).toBeVisible()
     await expect(shown).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath('marked-detail.png') })
+
+    const draw = await watchDraw(page)
+
     await page.getByRole('button', { name: 'Draw again' }).click()
-    await expect(shown).toHaveCount(1)
+    await expect
+      .poll(() => draw.jsonValue(), marking)
+      .toEqual({
+        framed: true,
+        pressedWhileFramed: null,
+      })
     await expect(page.getByText(marked)).toBeVisible(marking)
     await expect(shown).toHaveCount(0)
     // The stall took the frames of the gallery behind the detail view too.
@@ -473,10 +552,20 @@ test('an SVG that draws too long is marked, the tiles around it still draw, and 
 
   await test.step('its frame leaving mid-draw changes nothing: it is marked, and the gallery draws around it', async () => {
     await bombTile.click()
+
+    // The page presses Back itself: a click from Playwright would land after the deadline.
+    const draw = await watchDraw(page, {
+      control: page.getByRole('button', { name: 'Back' }),
+      after: svgDrawDeadline / 4,
+    })
+
     await page.getByRole('button', { name: 'Draw again' }).click()
-    await expect(shown).toHaveCount(1)
-    await page.waitForTimeout(svgDrawDeadline / 4)
-    await page.getByRole('button', { name: 'Back' }).click()
+    await expect
+      .poll(() => draw.jsonValue(), marking)
+      .toEqual({
+        framed: true,
+        pressedWhileFramed: true,
+      })
     await expect(bombTile).toContainText('image/svg+xml', recovering)
     await expect(bombTile.locator('iframe')).toHaveCount(0)
     await expect(harmlessTile.frameLocator('iframe').locator('canvas')).toHaveCount(1, recovering)
