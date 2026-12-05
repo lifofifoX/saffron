@@ -1,4 +1,5 @@
 import { lastRecoverableIndex, networks, receiveWindowFullMessage } from '@saffron/core'
+import { buildNetwork } from '../../config/network'
 import { backupFirstMessage } from '../../shared/miniscript-backup'
 import type { ListedPaymentAddress, ReceiveAnswer, WalletNetwork } from '../../shared/wallet-types'
 import {
@@ -15,7 +16,6 @@ import {
   withChosenOrdinalsAddress,
   withoutOrdinalsAddress,
 } from './ordinals-addresses'
-import { loadSettings } from './settings'
 import { shownPaymentIndex, updateAddresses } from './shown-address'
 import { type WalletAddresses, walletAddresses } from './wallet-addresses'
 import { requireActiveWallet } from './wallets'
@@ -112,7 +112,7 @@ async function activeAddresses(): Promise<ActiveAddresses> {
 
   if (needsBackup(record)) throw new Error(backupFirstMessage)
 
-  const { network } = await loadSettings()
+  const network = buildNetwork()
 
   return { record, network, addresses: await walletAddresses(record, networks[network]) }
 }

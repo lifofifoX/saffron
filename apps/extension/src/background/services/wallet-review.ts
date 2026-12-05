@@ -1,12 +1,12 @@
 import { checkKeyNames, shownKeyNames, type WalletAnalysis } from '@saffron/miniscript'
 import { spendConditionsOf } from '@saffron/ui'
+import { buildNetwork } from '../../config/network'
 import type { ApprovalKey, ImportReview, WalletReview } from '../../shared/approval-types'
 import type { WalletNetwork } from '../../shared/wallet-types'
 import { loadWalletState } from '../state/state-store'
 import { setupAddresses } from './miniscript-addresses'
 import { analyzeWithoutCaching } from './miniscript-analysis'
 import { newWalletProblem, readImport, requireParent, seedsHolding } from './miniscript-wallets'
-import { loadSettings } from './settings'
 import { heldPathIndexes, readSoloKeys } from './spend-paths'
 import { keyNamesFromParents, ownWalletNames } from './wallet-key-names'
 import { walletName } from './wallets'
@@ -54,7 +54,7 @@ export async function reviewImport({
   text: string
 }): Promise<ImportReview> {
   const parent = await requireParent(parentWalletId)
-  const { network } = await loadSettings()
+  const network = buildNetwork()
   const source = await readImport(text, network)
   const analysis = await analyzeWithoutCaching(source.descriptor, network)
 

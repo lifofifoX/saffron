@@ -29,7 +29,7 @@ import {
   walletCoin,
 } from '@saffron/core'
 import { needsLockStartTimes } from '@saffron/miniscript'
-import { canFramePreviews } from '../../config/network'
+import { buildNetwork, canFramePreviews } from '../../config/network'
 import { sessionKeys } from '../../shared/storage-keys'
 import { scanLagMilliseconds } from '../../shared/sync-age'
 import type {
@@ -75,7 +75,6 @@ import { policySummaryOf } from './policy-summary'
 import { pastRecipients } from './recipient-check'
 import { readOpenings } from './refresh'
 import { onLock, requireSameSession } from './session'
-import { loadSettings } from './settings'
 import { type ProtectedWindowRead, updateAddresses, withProtectedWindowRead } from './shown-address'
 import {
   type BumpContext,
@@ -157,7 +156,7 @@ onEndpointsChanged(() => {
 // that started before an invalidation is never returned, cached or stored.
 export async function syncActiveWallet(): Promise<SyncResult> {
   const record = await requireActiveWallet()
-  const { network } = await loadSettings()
+  const network = buildNetwork()
   const key = accountStateKey(record.id, network)
   const running = inFlight.get(key)
   const current = running?.generation === generation ? running : startSync(key, record, network)
@@ -190,7 +189,7 @@ export function lastSyncResult(): Promise<SyncResult> {
 
 export async function recentSyncResult(maximumAgeMilliseconds: number): Promise<SyncResult> {
   const record = await requireActiveWallet()
-  const { network } = await loadSettings()
+  const network = buildNetwork()
   const cached = results.get(accountStateKey(record.id, network))
 
   if (cached && Date.now() - cached.syncedAt < maximumAgeMilliseconds) return cached

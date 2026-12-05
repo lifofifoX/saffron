@@ -394,6 +394,7 @@ When opening an older wallet, Saffron carries forward the receive addresses rese
   A new recovery phrase or an imported secret also goes from memory once Back leaves the onboarding screens (`watchWalletDraft`).
 - While Saffron is locked, its toolbar icon is grey and faded and its title says so.
   The icon ships with the extension, drawn from the normal one ahead of time (`public/icon-locked`, by `apps/extension/scripts/render-icons.ts`), and the service worker switches to it when a session starts or locks, and when the service worker starts (`showLockState`).
+  Session storage keeps the state last shown (`shownLockState`), and Chrome forgets the icon it was given only when it forgets session storage, so a service worker that starts again finds the state shown and loads no icon ahead of answering the page that woke it.
   It doesn't watch storage for it, since Chrome would hand every write, sealed snapshots included, to that listener.
 
 ### Switching wallets
