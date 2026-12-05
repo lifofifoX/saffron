@@ -1,5 +1,6 @@
 import type { FeeOptions } from '@saffron/chain'
 import { endpointsFor } from '../../config/network'
+import { browsingSyncMilliseconds } from '../../shared/sync-age'
 import { appState, perform } from './app'
 
 type Estimate = { source: string; options: FeeOptions; at: number }
@@ -8,10 +9,10 @@ type Reading = { source: string | null; answer: Promise<FeeOptions> }
 // Rates read in the last minute from the Esplora in use show at once while fresh ones load.
 const freshMilliseconds = 60_000
 
-// Home reads the rates again once they are this old: less than the time between its syncs, so the
-// rates it keeps stay fresh however long it is open, and the sync that follows its opening reads
-// none.
-const readAheadMilliseconds = 15_000
+// Home reads the rates again once they are this old: half the time between its syncs, so every
+// sync reads them but the one that follows its opening, and the rates it keeps stay fresh however
+// long it is open.
+const readAheadMilliseconds = browsingSyncMilliseconds / 2
 
 let last: Estimate | null = null
 let reading: Reading | null = null

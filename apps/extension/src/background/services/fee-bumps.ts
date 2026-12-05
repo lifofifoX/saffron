@@ -101,6 +101,7 @@ async function planReplacement(
   const replacedCoins = readReplacedCoins(record, sync.network, sync, stuck)
 
   replacedCoins.catch(() => undefined)
+
   await requireNoDescendants(sync.network, stuck)
 
   const replaced = await replacedCoins

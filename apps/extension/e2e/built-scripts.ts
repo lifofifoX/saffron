@@ -20,50 +20,66 @@ export function startingStyleBytes(pageFile: string): number {
   return styles.reduce((total, file) => total + Buffer.byteLength(readFileSync(file, 'utf8')), 0)
 }
 
-// The bytes of script a built page loads before any of it runs: the scripts its HTML names, and
-// every script those import by name. What a script imports with `import()` loads later.
-export function startingScriptBytes(pageFile: string): number {
-  const html = readFileSync(join(extensionPath, pageFile), 'utf8')
-  const waiting = [...html.matchAll(pageScripts)].map(([, source = '']) =>
-    join(extensionPath, source),
-  )
-  const sizes = new Map<string, number>()
+// The scripts given and every script they import by name, which load together. What a script
+// imports with `import()` loads later.
+function loadedTogether(scripts: readonly string[]): Set<string> {
+  const waiting = [...scripts]
+  const found = new Set<string>()
 
   while (waiting.length > 0) {
     const file = waiting.pop()
 
-    if (!file || sizes.has(file)) continue
+    if (!file || found.has(file)) continue
 
-    const script = readFileSync(file, 'utf8')
+    found.add(file)
 
-    sizes.set(file, Buffer.byteLength(script))
-
-    for (const [, specifier = ''] of script.matchAll(staticImports)) {
+    for (const [, specifier = ''] of readFileSync(file, 'utf8').matchAll(staticImports)) {
       waiting.push(resolve(dirname(file), specifier))
     }
   }
 
-  if (sizes.size === 0) throw new Error(`${pageFile} names no script`)
-
-  return [...sizes.values()].reduce((total, size) => total + size, 0)
+  return found
 }
 
-// The scripts a built page's first script imports with `import()`, its app, that the page doesn't
-// name for Chrome to fetch beside that script.
+function firstScripts(pageFile: string, html: string): string[] {
+  const scripts = [...html.matchAll(pageScripts)].map(([, source = '']) =>
+    join(extensionPath, source),
+  )
+
+  if (scripts.length === 0) throw new Error(`${pageFile} names no script`)
+
+  return scripts
+}
+
+// The bytes of script a built page loads before any of it runs: the scripts its HTML names, and
+// every script those import by name.
+export function startingScriptBytes(pageFile: string): number {
+  const html = readFileSync(join(extensionPath, pageFile), 'utf8')
+  const scripts = loadedTogether(firstScripts(pageFile, html))
+
+  return [...scripts].reduce(
+    (total, file) => total + Buffer.byteLength(readFileSync(file, 'utf8')),
+    0,
+  )
+}
+
+// The scripts a built page's app loads with, which are what its first script imports with
+// `import()` and every script those import by name, that neither load with the first script nor
+// are named by the page for Chrome to fetch beside it.
 export function appScriptsLeftToFetch(pageFile: string): string[] {
   const html = readFileSync(join(extensionPath, pageFile), 'utf8')
   const named = new Set(
     [...html.matchAll(pagePreloads)].map(([, source = '']) => join(extensionPath, source)),
   )
-  const imported = [...html.matchAll(pageScripts)].flatMap(([, source = '']) => {
-    const file = join(extensionPath, source)
-
-    return [...readFileSync(file, 'utf8').matchAll(dynamicImports)].map(([, specifier = '']) =>
+  const first = firstScripts(pageFile, html)
+  const withFirst = loadedTogether(first)
+  const imported = first.flatMap((file) =>
+    [...readFileSync(file, 'utf8').matchAll(dynamicImports)].map(([, specifier = '']) =>
       resolve(dirname(file), specifier),
-    )
-  })
+    ),
+  )
 
   if (imported.length === 0) throw new Error(`${pageFile} imports no app`)
 
-  return imported.filter((file) => !named.has(file))
+  return [...loadedTogether(imported)].filter((file) => !named.has(file) && !withFirst.has(file))
 }

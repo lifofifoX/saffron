@@ -78,13 +78,34 @@ describe('the toolbar icon', () => {
     expect(icon).toHaveBeenCalledTimes(2)
   })
 
-  it('follows the state the last of two calls read, whichever answers first', async () => {
+  // Two calls at once would each read the state shown, load an icon and record it, in any order.
+  it('is loaded by one call at a time, so the state shown last is the state recorded', async () => {
     const { icon } = watchToolbar()
-    const first = showLockState()
+    let showLocked = (): void => {}
 
+    icon.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          showLocked = resolve
+        }),
+    )
+
+    const locked = showLockState()
+
+    await vi.waitFor(() => expect(icon).toHaveBeenCalledTimes(1))
     await fakeBrowser.storage.session.set({ [sessionKeys.dataKey]: 'key' })
-    await Promise.all([first, showLockState()])
 
-    expect(icon).toHaveBeenLastCalledWith({ path: openIcons })
+    const unlocked = showLockState()
+
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(icon).toHaveBeenCalledTimes(1)
+
+    showLocked()
+    await Promise.all([locked, unlocked])
+
+    expect(icon.mock.calls).toEqual([[{ path: lockedIcons }], [{ path: openIcons }]])
+    expect(await fakeBrowser.storage.session.get(sessionKeys.shownLockState)).toEqual({
+      [sessionKeys.shownLockState]: 'unlocked',
+    })
   })
 })

@@ -104,7 +104,10 @@ const screensFromHome = [
   InscriptionScreen,
   CollectionScreen,
   WalletsScreen,
+  WalletDetailsScreen,
   SettingsScreen,
+  ConsolidateScreen,
+  RefreshScreen,
 ]
 
 // A page that opens on a screen of its own, such as the Ledger tab, keeps no popup memory: the popup

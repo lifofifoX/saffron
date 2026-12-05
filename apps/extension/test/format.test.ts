@@ -11,7 +11,7 @@ import {
   shortInscriptionLabel,
 } from '../src/ui/format/inscriptions'
 import { hasLargePostage } from '../src/ui/format/send-cost'
-import { formatRelativeTime } from '../src/ui/format/time'
+import { formatDate, formatDateTime, formatRelativeTime } from '../src/ui/format/time'
 import { describeSoloKeys } from '../src/ui/format/wallet-path'
 
 describe('formatBitcoin', () => {
@@ -101,6 +101,15 @@ describe('a date format', () => {
     formatRelativeTime(lastMonth, now)
 
     expect(built).toHaveBeenCalledTimes(1)
+  })
+
+  // Esplora's block time is any whole number, and a formatter throws at one no date can hold.
+  it('writes a time no date can hold as the date writes itself', () => {
+    const beyondAnyDate = 9e12
+
+    expect(formatDate(beyondAnyDate)).toBe('Invalid Date')
+    expect(formatDateTime(beyondAnyDate)).toBe('Invalid Date')
+    expect(formatRelativeTime(-beyondAnyDate, 0)).toBe('Invalid Date')
   })
 })
 

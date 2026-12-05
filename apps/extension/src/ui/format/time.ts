@@ -21,6 +21,11 @@ function reused(options: Intl.DateTimeFormatOptions): () => Intl.DateTimeFormat 
   }
 }
 
+// A time no date can hold is written as the date writes itself, where a formatter would throw.
+function written(format: Intl.DateTimeFormat, date: Date): string {
+  return Number.isNaN(date.getTime()) ? String(date) : format.format(date)
+}
+
 const dayFormat = reused({ month: 'short', day: 'numeric' })
 const dayAndYearFormat = reused({ month: 'short', day: 'numeric', year: 'numeric' })
 const dateFormat = reused({ dateStyle: 'medium' })
@@ -39,13 +44,13 @@ export function formatRelativeTime(unixSeconds: number, nowMilliseconds = Date.n
   const date = new Date(unixSeconds * 1000)
   const thisYear = date.getFullYear() === new Date(nowMilliseconds).getFullYear()
 
-  return (thisYear ? dayFormat() : dayAndYearFormat()).format(date)
+  return written(thisYear ? dayFormat() : dayAndYearFormat(), date)
 }
 
 export function formatDate(unixSeconds: number): string {
-  return dateFormat().format(new Date(unixSeconds * 1000))
+  return written(dateFormat(), new Date(unixSeconds * 1000))
 }
 
 export function formatDateTime(unixSeconds: number): string {
-  return dateAndTimeFormat().format(new Date(unixSeconds * 1000))
+  return written(dateAndTimeFormat(), new Date(unixSeconds * 1000))
 }
