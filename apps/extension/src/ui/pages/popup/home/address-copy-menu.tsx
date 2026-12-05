@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import type { ReceiveAnswer } from '../../../../shared/wallet-types'
 import { MarkTile, tileSizes } from '../../../components/mark-tile'
 import { MenuShell } from '../../../components/menu'
+import { useScreenPlace } from '../../../hooks/screen-place'
 import {
   activeSyncTarget,
   activeWallet,
@@ -65,13 +66,16 @@ function WalletCopyMenu() {
   const primary = appState.value?.primaryOrdinalsAddress
   const told = toldPaymentAddress()
   const problem = readProblem ?? refusal
+  const inFront = useScreenPlace() === 'front'
 
   // Asked for when the menu opens, again after each sync while it is open, which may have found
-  // the Bitcoin address used, and again after the wallet refuses a copy, whose rows are old.
+  // the Bitcoin address used, and again after the wallet refuses a copy, whose rows are old. The
+  // keyboard can leave the menu open as it opens another screen: kept behind that screen, it asks
+  // for nothing, and asks again as Home comes back in front.
   useEffect(() => {
     let current = true
 
-    if (!open) return
+    if (!open || !inFront) return
 
     const context = currentReceiveContext()
 
@@ -92,7 +96,7 @@ function WalletCopyMenu() {
     return () => {
       current = false
     }
-  }, [open, syncedAt, refusals, primary, told])
+  }, [open, inFront, syncedAt, refusals, primary, told])
 
   // The rows come after the menu opened, which focuses its first row only if it has one.
   const current = addresses && namesShownAddress(addresses) ? addresses : null

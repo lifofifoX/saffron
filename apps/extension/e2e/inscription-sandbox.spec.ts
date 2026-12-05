@@ -105,21 +105,31 @@ test('inscriptions render in the sandbox page, and HTML runs only in the detail 
     ).toEqual(['null', 'blocked', 'none'])
   })
 
+  // The gallery stays in the page, hidden, behind the detail view, so the frame that shows is the
+  // detail view's.
+  const detail = page.locator('iframe').filter({ visible: true }).contentFrame()
+  const drawnTile = await (
+    await page.getByTestId(`inscription-${picture}`).locator('iframe').elementHandle()
+  )?.contentFrame()
+
   await test.step("the detail view frames ord's preview inside the sandbox page", async () => {
     await page.getByTestId(`inscription-${html}`).click()
     await expect(page.getByText('Untrusted code made by the inscriber')).toBeVisible()
-    await expect(page.frameLocator('iframe').frameLocator('iframe').locator('#probe')).toHaveText(
-      contained,
-    )
+    await expect(detail.frameLocator('iframe').locator('#probe')).toHaveText(contained)
     await page.screenshot({ path: testInfo.outputPath('detail.png') })
   })
 
+  await test.step('the gallery comes back with the tiles it had drawn, not loaded again', async () => {
+    await page.getByRole('button', { name: 'Back' }).click()
+    await expect(page.getByTestId(`inscription-${picture}`)).toBeVisible()
+    expect(drawnTile?.isDetached()).toBe(false)
+  })
+
   await test.step('a send from the detail view ends the preview, so what is typed reaches the send', async () => {
-    const keys = page.frameLocator('iframe').frameLocator('iframe').locator('#keys')
+    const keys = detail.frameLocator('iframe').locator('#keys')
     const recipient = page.getByLabel('Recipient')
     const typed = 'bcrt1qtyped'
 
-    await page.getByRole('button', { name: 'Back' }).click()
     await page.getByTestId(`inscription-${taker}`).click()
     await expect(keys).toHaveText('none')
     await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe('IFRAME')
@@ -141,6 +151,23 @@ test('inscriptions render in the sandbox page, and HTML runs only in the detail 
 
     await page.getByRole('button', { name: 'Back' }).click()
     await expect(keys).toHaveText('none')
+  })
+
+  await test.step('the gallery keeps no frame behind a send, and frames its tiles again after it', async () => {
+    const noteText = page.getByTestId(`inscription-${note}`).frameLocator('iframe').locator('p')
+
+    await page.getByRole('button', { name: 'Back' }).click()
+    await expect(noteText).toHaveText('Hello from the sandbox')
+
+    await page.getByTestId(`inscription-${taker}`).click()
+    await page.getByRole('button', { name: 'Send inscription' }).click()
+    await expect(page.getByLabel('Recipient')).toBeVisible()
+    await viewReported(page)
+    await expect(page.locator('iframe')).toHaveCount(0)
+
+    await page.getByRole('button', { name: 'Back' }).click()
+    await page.getByRole('button', { name: 'Back' }).click()
+    await expect(noteText).toHaveText('Hello from the sandbox')
   })
 })
 
@@ -374,7 +401,9 @@ test('an SVG that draws too long is marked, the tiles around it still draw, and 
   const pictureTile = page.getByTestId(`inscription-${picture}`)
   const marked = 'Saffron stopped drawing this SVG because it took too long.'
   const stopped = 'Saffron stopped drawing SVGs in this window.'
-  const shown = page.locator('main iframe')
+  // The gallery stays in the page, hidden, behind the detail view, so a frame that shows there is
+  // the detail view's.
+  const shown = page.locator('main iframe').filter({ visible: true })
   const marking = { timeout: svgDrawDeadline * 5 }
   // A debugger holds a stalled renderer for seconds after its frames are gone, so under Playwright
   // the built-in SVG is drawn several times before one answers.
@@ -407,8 +436,8 @@ test('an SVG that draws too long is marked, the tiles around it still draw, and 
     await pictureTile.click()
     await expect
       .poll(() =>
-        page
-          .frameLocator('iframe')
+        shown
+          .contentFrame()
           .locator('img')
           .evaluate((image: HTMLImageElement) => image.naturalWidth),
       )
@@ -432,9 +461,11 @@ test('an SVG that draws too long is marked, the tiles around it still draw, and 
     await expect(shown).toHaveCount(1)
     await expect(page.getByText(marked)).toBeVisible(marking)
     await expect(shown).toHaveCount(0)
+    // The stall took the frames of the gallery behind the detail view too.
+    await expect(page.locator('main iframe')).toHaveCount(0)
   })
 
-  await test.step('with no other frame in the page, the page still draws again afterwards', async () => {
+  await test.step('with the frames of the gallery behind it removed too, the page still draws again afterwards', async () => {
     await page.getByRole('button', { name: 'Back' }).click()
     await expect(harmlessTile.frameLocator('iframe').locator('canvas')).toHaveCount(1, recovering)
     await expect(bombTile).toContainText('image/svg+xml')

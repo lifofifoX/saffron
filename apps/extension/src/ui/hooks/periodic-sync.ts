@@ -10,12 +10,15 @@ export const syncIntervals = {
   sending: (maximumSyncAgeMilliseconds * 2) / 3,
 }
 
-export function usePeriodicSync(purpose: keyof typeof syncIntervals): void {
+// A screen kept on the page behind another takes no turns, and syncs as it comes back in front.
+export function usePeriodicSync(purpose: keyof typeof syncIntervals, inFront = true): void {
   const walletId = activeWallet.value?.id
   const network = appState.value?.settings.network
   const intervalMilliseconds = syncIntervals[purpose]
 
   useEffect(() => {
+    if (!inFront) return
+
     let skippedTurn = false
 
     const turn = () => {
@@ -47,5 +50,5 @@ export function usePeriodicSync(purpose: keyof typeof syncIntervals): void {
       clearInterval(interval)
       document.removeEventListener('visibilitychange', backInSight)
     }
-  }, [walletId, network, intervalMilliseconds])
+  }, [walletId, network, intervalMilliseconds, inFront])
 }

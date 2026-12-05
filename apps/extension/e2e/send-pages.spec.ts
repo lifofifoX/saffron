@@ -6,6 +6,8 @@ import {
   expectAllAvailable,
   expectFeeRate,
   goBack,
+  homeScrollArea,
+  homeScrollTop,
   popupSize,
   setPassword,
 } from './flows'
@@ -63,7 +65,7 @@ test("Receive and Send are pages of their own: Back leaves them, and Review's ca
     await page.getByRole('button', { name: 'Receive' }).click()
     await expect(page.getByRole('heading', { name: 'Receive' })).toBeVisible()
     await expect(page.getByRole('dialog')).toHaveCount(0)
-    await expect(page.getByTestId('total-balance')).toHaveCount(0)
+    await expect(page.getByTestId('total-balance')).toBeHidden()
     fund((await page.getByTestId('receive-address').textContent()) ?? '', '0.1')
     await goBack(page)
     await expectAllAvailable(page, '0.1BTC', { timeout: 20_000 })
@@ -106,5 +108,25 @@ test("Receive and Send are pages of their own: Back leaves them, and Review's ca
     await expect(amount).toHaveValue('0.01')
     await goBack(page)
     await expectAllAvailable(page, '0.1BTC')
+  })
+
+  await test.step('Home comes back scrolled to where it was left, from Receive and from Send', async () => {
+    // The side panel is as tall as its window, and in one this short Home scrolls.
+    await page.setViewportSize({ ...popupSize, height: 320 })
+    await page.goto(`chrome-extension://${extensionId}/sidepanel.html`)
+    await expectAllAvailable(page, '0.1BTC')
+    await homeScrollArea(page).evaluate((area) => area.scrollTo(0, area.scrollHeight))
+
+    const left = await homeScrollTop(page)
+
+    expect(left).toBeGreaterThan(0)
+
+    for (const opened of ['Receive', 'Send']) {
+      await page.getByRole('button', { name: opened, exact: true }).click()
+      await expect(page.getByRole('button', { name: 'Back', exact: true })).toBeVisible()
+      await goBack(page)
+      await expect(page.getByTestId('total-balance')).toBeVisible()
+      expect(await homeScrollTop(page)).toBe(left)
+    }
   })
 })

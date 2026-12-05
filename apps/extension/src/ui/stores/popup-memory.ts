@@ -4,7 +4,7 @@ import { sessionKeys } from '../../shared/storage-keys'
 import type { WalletNetwork } from '../../shared/wallet-types'
 import { appState, currentSessionEpoch, onSessionInvalidated } from './app'
 import { takeAskedPopupMemory } from './early-state'
-import { restoreStack, type Screen, screenStack } from './navigation'
+import { restoreStack, type Screen, screenStack, sendScreens } from './navigation'
 import { draftsFor, type SendDraft, sendDrafts } from './send-draft'
 import { type ServerDraft, serverDraft } from './server-draft'
 
@@ -33,14 +33,6 @@ const keptScreens = new Set<Screen['name']>([
   'address-book',
   'add-miniscript',
   'settings',
-])
-const sendScreens = new Set<Screen['name']>([
-  'send',
-  'send-inscription',
-  'refresh',
-  'bump',
-  'consolidate',
-  'review',
 ])
 
 // The popup closes as soon as the user clicks a page, say to copy an address, and while Chrome

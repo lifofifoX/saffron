@@ -66,16 +66,38 @@ export async function openSettings(page: Page): Promise<void> {
   await page.getByRole('menuitem', { name: 'Settings' }).click()
 }
 
-// Scrolls the scrolling area of a popup screen or an approval window.
+// The scrolling area of the popup screen in front, or of an approval window. Home's is on the page
+// too, hidden, behind a screen opened from it.
+export function scrollArea(page: Page): Locator {
+  return page.locator('main').filter({ visible: true })
+}
+
+// The facts the screen in front lists. Home's balance is a list of the same kind, and is on the
+// page too behind a screen opened from it.
+export function shownFacts(page: Page): Locator {
+  return page.locator('dl').filter({ visible: true })
+}
+
 export async function scrollRequest(page: Page, to: 'top' | 'end'): Promise<void> {
-  await page
-    .locator('main')
-    .evaluate((area, end) => area.scrollTo(0, end ? area.scrollHeight : 0), to === 'end')
+  await scrollArea(page).evaluate(
+    (area, end) => area.scrollTo(0, end ? area.scrollHeight : 0),
+    to === 'end',
+  )
 }
 
 // Receive and every step of a send are pages of their own, which the arrow in their header leaves.
 export async function goBack(page: Page): Promise<void> {
   await page.locator('header').getByRole('button', { name: 'Back', exact: true }).click()
+}
+
+// The part of Home that scrolls, under its header: the balance and the lists.
+export function homeScrollArea(page: Page): Locator {
+  return page.locator('main').filter({ has: page.getByTestId('total-balance') })
+}
+
+// How far Home is scrolled, in pixels.
+export function homeScrollTop(page: Page): Promise<number> {
+  return homeScrollArea(page).evaluate((area) => area.scrollTop)
 }
 
 // Picks an option from the menu of the protected address at this place, from 1, on the page

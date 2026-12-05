@@ -48,12 +48,38 @@ export const onboardingScreens: ReadonlySet<Screen['name']> = new Set([
   'set-password',
 ])
 
+// The screens of a send under way: its forms and its Review.
+export const sendScreens: ReadonlySet<Screen['name']> = new Set([
+  'send',
+  'send-inscription',
+  'refresh',
+  'bump',
+  'consolidate',
+  'review',
+])
+
+// Where a screen on the page stands: in front, or kept behind the screen in front, hidden. Behind
+// a send it keeps no sandbox frame.
+export type ScreenPlace = 'front' | 'behind' | 'behind-send'
+
 const home: Screen = { name: 'home' }
 const stack = signal<Screen[]>([home])
 
 export const screenStack = computed<readonly Screen[]>(() => stack.value)
 export const currentScreen = computed(() => stack.value.at(-1) ?? home)
 export const canGoBack = computed(() => stack.value.length > 1)
+
+// Where Home stands while it is on the stack. A send's screens stay on the stack under what they
+// open, such as the address book or the sent screen, so Home is behind a send until they are all
+// left.
+export const homePlace = computed<ScreenPlace | null>(() => {
+  const screens = stack.value
+
+  if (!screens.some((screen) => screen.name === 'home')) return null
+  if (currentScreen.value.name === 'home') return 'front'
+
+  return screens.some((screen) => sendScreens.has(screen.name)) ? 'behind-send' : 'behind'
+})
 
 export function navigate(screen: Screen): void {
   stack.value = [...stack.value, screen]

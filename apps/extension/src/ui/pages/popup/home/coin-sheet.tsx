@@ -62,7 +62,14 @@ export function CoinSheet({ coin, inscriptions, onClose }: CoinSheetProps) {
       }
       onClose={onClose}
     >
-      {coin && <CoinSheetContents key={coin.outpoint} coin={coin} inscriptions={inscriptions} />}
+      {coin && (
+        <CoinSheetContents
+          key={coin.outpoint}
+          coin={coin}
+          inscriptions={inscriptions}
+          onClose={onClose}
+        />
+      )}
     </Sheet>
   )
 }
@@ -79,9 +86,11 @@ function LockMark() {
 function CoinSheetContents({
   coin,
   inscriptions,
+  onClose,
 }: {
   coin: SnapshotUtxo
   inscriptions: readonly SnapshotInscription[]
+  onClose: () => void
 }) {
   const [error, setError] = useState<string | null>(null)
   const [labelling, setLabelling] = useState(false)
@@ -148,7 +157,12 @@ function CoinSheetContents({
                 <button
                   key={inscription.id}
                   type="button"
-                  onClick={() => navigate({ name: 'inscription', inscriptionId: inscription.id })}
+                  onClick={() => {
+                    // Home stays on the page behind the inscription, and its sheet would stay
+                    // open over it.
+                    onClose()
+                    navigate({ name: 'inscription', inscriptionId: inscription.id })
+                  }}
                   class="font-semibold tabular-nums text-ordinals hover:underline"
                 >
                   {shortInscriptionLabel(inscription)}

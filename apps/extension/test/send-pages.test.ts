@@ -94,6 +94,13 @@ function backButton(): Element | undefined {
   return screen().querySelector('header button[aria-label="Back"]') ?? undefined
 }
 
+// Home stays on the page behind the screens opened from it, hidden.
+function homeShows(): boolean {
+  const balance = screen().querySelector('[data-testid="total-balance"]')
+
+  return balance !== null && balance.closest('[hidden]') === null
+}
+
 function facts(): string[] {
   return [...screen().querySelectorAll('dl dt')].map((name) => name.textContent ?? '')
 }
@@ -115,19 +122,19 @@ describe('a send on a page of its own', () => {
   it('takes the place of the page it was opened from, with no dialog over it', async () => {
     await showPopup()
 
-    expect(screen().querySelector('[data-testid="total-balance"]')).not.toBeNull()
+    expect(homeShows()).toBe(true)
 
     await act(() => navigate({ name: 'send' }))
     await settle()
 
     expect(title()).toBe('Send bitcoin')
     expect(screen().querySelector('dialog')).toBeNull()
-    expect(screen().querySelector('[data-testid="total-balance"]')).toBeNull()
+    expect(homeShows()).toBe(false)
 
     await click(backButton())
 
     expect(currentScreen.value).toEqual({ name: 'home' })
-    expect(screen().querySelector('[data-testid="total-balance"]')).not.toBeNull()
+    expect(homeShows()).toBe(true)
   })
 
   it('goes back to the page it was opened from, not always Home', async () => {

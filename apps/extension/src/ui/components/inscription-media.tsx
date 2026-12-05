@@ -1,7 +1,7 @@
 import { fetchWithoutRedirects } from '@saffron/chain'
 import { Button, shortInscriptionId } from '@saffron/ui'
 import type { ComponentChild } from 'preact'
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import {
   contentRendering,
   type InscriptionVariant,
@@ -14,6 +14,7 @@ import {
 import type { SnapshotInscription } from '../../shared/wallet-types'
 import { contentKind, inscriptionLabel } from '../format/inscriptions'
 import { useNearView } from '../hooks/near-view'
+import { useScreenPlace } from '../hooks/screen-place'
 import { frameGeneration, requestSvgDraw, svgShowing } from '../stores/sandbox-frames'
 import { clearStall } from '../stores/stalled-inscriptions'
 import { palette, theme } from '../stores/theme'
@@ -36,10 +37,27 @@ type InscriptionFrameProps = {
   onFailure: () => void
 }
 
+type SandboxFrameProps = InscriptionFrameProps & {
+  onDrawn: (drawn: boolean) => void // true once the page has finished, false as the frame goes
+}
+
 const frameClass = 'aspect-square w-full overflow-hidden rounded-group bg-surface-raised'
 
-export function InscriptionMedia({ inscription, variant }: InscriptionMediaProps) {
+// Whether the content didn't load. A tile and a coin row's square offer no Try again, so one that
+// failed asks for the content again as a screen kept behind another comes back in front.
+function useLoadFailure(): [boolean, (failed: boolean) => void] {
   const [failed, setFailed] = useState(false)
+  const inFront = useScreenPlace() === 'front'
+
+  useEffect(() => {
+    if (inFront) setFailed(false)
+  }, [inFront])
+
+  return [failed, setFailed]
+}
+
+export function InscriptionMedia({ inscription, variant }: InscriptionMediaProps) {
+  const [failed, setFailed] = useLoadFailure()
   const rendering = contentRendering(inscription.contentType)
   const contentType = inscription.contentType ?? ''
   const showing = rendering === 'svg' ? svgShowing(inscription.id) : 'drawable'
@@ -123,7 +141,7 @@ export function InscriptionMedia({ inscription, variant }: InscriptionMediaProps
 
 // A coin row's square: the image itself, else what kind of content it is.
 export function InscriptionIcon({ inscription }: { inscription: ThumbnailInscription }) {
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useLoadFailure()
   const rendering = contentRendering(inscription.contentType)
   const mark = (
     <span class="font-mono text-[9px] font-semibold">{contentKind(inscription.contentType)}</span>
@@ -182,12 +200,26 @@ function InscriptionFrame(props: InscriptionFrameProps) {
 
 // Reads frameGeneration, theme and palette only once the tile has come near the view, so tiles
 // that have never come near hold none of those subscriptions.
+//
+// A screen kept on the page behind another is hidden, and its frames with it. One that has drawn
+// stays, so the screen comes back with its inscriptions shown. One still loading goes, and none is
+// made while the screen is hidden, where a change of theme would make one: a hidden frame has no
+// size, and an SVG drawn in it would be drawn at none. The inscription is framed again when the
+// screen is back in front. Behind a send every frame goes (section 12 of architecture.md).
 function NearSandboxFrame(props: InscriptionFrameProps) {
   const generation = frameGeneration.value
+  const place = useScreenPlace()
+  const [drawnFrame, setDrawnFrame] = useState<string | null>(null)
 
   if (generation === null) return null
 
-  return <SandboxFrame key={`${generation} ${theme.value} ${palette.value}`} {...props} />
+  const frame = `${generation} ${theme.value} ${palette.value}`
+
+  if (place === 'behind-send' || (place === 'behind' && drawnFrame !== frame)) return null
+
+  return (
+    <SandboxFrame key={frame} {...props} onDrawn={(drawn) => setDrawnFrame(drawn ? frame : null)} />
+  )
 }
 
 // One shared window listener routes sandbox completion replies by frame window, removing each
@@ -240,7 +272,14 @@ function watchSandboxFinish(target: Window, onFinish: () => void): () => void {
 // Only the detail view's frame takes focus or clicks; a dialog would otherwise focus a tile's
 // frame as it opens. A frame takes content only as it loads, so a caller showing another
 // inscription in its place keys it.
-function SandboxFrame({ inscription, url, rendering, variant, onFailure }: InscriptionFrameProps) {
+function SandboxFrame({
+  inscription,
+  url,
+  rendering,
+  variant,
+  onFailure,
+  onDrawn,
+}: SandboxFrameProps) {
   const frame = useRef<HTMLIFrameElement>(null)
   const [ready, setReady] = useState(false)
   const [delivery] = useState(() => ({
@@ -308,6 +347,16 @@ function SandboxFrame({ inscription, url, rendering, variant, onFailure }: Inscr
       delivery.content = null
     }
   }, [delivery])
+
+  // Before paint, so a screen that opens in the frame this one drew in, or left in, finds what
+  // has drawn as it is.
+  useLayoutEffect(() => {
+    if (!ready) return
+
+    onDrawn(true)
+
+    return () => onDrawn(false)
+  }, [ready])
 
   return (
     <span class="relative block size-full">

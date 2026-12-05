@@ -11,6 +11,7 @@ import {
   sendBitcoin,
   setPassword,
   showInscription,
+  shownFacts,
 } from './flows'
 import { collectionFakesControlUrl, collectionsApiUrl } from './local-services'
 import {
@@ -109,10 +110,10 @@ test('the Inscriptions tab groups the children of a listed parent, values them a
     await expect(page.getByRole('heading', { name })).toBeVisible()
     await expect(page.getByTestId(`inscription-${first.childId}`)).toBeVisible()
     await expect(page.getByTestId(`inscription-${second.childId}`)).toBeVisible()
-    await expect(page.getByTestId(`inscription-${loose}`)).toHaveCount(0)
+    await expect(page.getByTestId(`inscription-${loose}`)).toBeHidden()
     await expect(page.getByText('Floor price')).toBeVisible()
-    await expect(page.locator('dl')).toContainText('0.00025')
-    await expect(page.locator('dl')).toContainText('0.0005')
+    await expect(shownFacts(page)).toContainText('0.00025')
+    await expect(shownFacts(page)).toContainText('0.0005')
     await goBack(page)
   })
 

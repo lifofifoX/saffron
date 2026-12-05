@@ -5,6 +5,7 @@ import { SyncingPlaceholder } from '../../../components/syncing-placeholder'
 import { WalletHeader } from '../../../components/wallet-header'
 import { useCollections } from '../../../hooks/collections'
 import { usePeriodicSync } from '../../../hooks/periodic-sync'
+import { useScreenPlace } from '../../../hooks/screen-place'
 import { snapshot, syncError } from '../../../stores/app'
 import { prefetchFees } from '../../../stores/fee-estimates'
 import {
@@ -28,10 +29,14 @@ export function HomeScreen() {
   const [tab, setTab] = useState<HomeTab>(storedHomeTab)
   const offeredTabs = offeredHomeTabs(snapshot.value)
   const shownTab = shownHomeTab(tab, offeredTabs)
+  const inFront = useScreenPlace() === 'front'
 
-  usePeriodicSync('browsing')
-  useCollections(shownTab !== 'inscriptions')
-  useEffect(prefetchFees, [])
+  // Kept on the page behind another screen, Home asks for nothing, and asks again as it comes back.
+  usePeriodicSync('browsing', inFront)
+  useCollections(inFront && shownTab !== 'inscriptions')
+  useEffect(() => {
+    if (inFront) prefetchFees()
+  }, [inFront])
 
   // A tab the wallet's snapshot doesn't offer stays away: Home keeps the one it showed instead, so an
   // inscription arriving later doesn't pull Home to it. A wallet with no snapshot yet changes nothing.

@@ -181,6 +181,13 @@ service worker ──tabs.sendMessage (tab, document)──▶ bridge.content �
 - **Screens.** The popup moves between screens on a stack (`ui/stores/navigation.ts`), and each one takes the whole popup, under its title and a back arrow (`Screen` in `ui/components/screen.tsx`).
   Receive, Send, an inscription's send, Refresh, a fee bump's screen, Combine coins, Review and the sent screen are screens like Settings or an inscription's page: none rises over the page it was opened from.
   So nothing of that page stays drawn while a send is in front, and an inscription's preview is gone before the user types a recipient (**Rendering inscriptions**, section 12).
+  Home alone stays on the page behind the screens opened from it, hidden (`KeptHome` in `ui/pages/popup/popup-app.tsx`), so Back shows it as it was left: scrolled to the same place, with the lists that **Show all N** had shown whole, and with the inscriptions it had drawn.
+  **Done**, once a send is out, shows it so too, its inscriptions framed again.
+  It is kept in the page's own memory, for as long as it is on the stack and the wallet is the same: none of it goes to popup memory or to storage, a lock takes every screen off the page and Home with them, another wallet's Home starts over, and so does Home in a popup that opens again.
+  Home is put on the page the first time it is in front, so a popup that opens again on a send draws no Home behind it.
+  Behind another screen Home asks for nothing, neither a sync nor collections nor fee rates, nor the addresses of a copy menu the keyboard left open, and asks again as it comes back in front.
+  Behind a send, or whatever a send opens, it holds no sandbox frame (`homePlace` in `ui/stores/navigation.ts`, which a component reads through `useScreenPlace`; **Rendering inscriptions**, section 12).
+  A sheet of Home's closes before a row of it opens another screen, so none is left open over that screen.
   Back goes to the screen before.
   A page within a screen has its own Back (`onBack` on `Screen`).
   Receive's **Protected addresses** returns to Receive, and **Choose coins** returns to Send with the previously applied selection.
@@ -875,6 +882,7 @@ interface OrdClient {      // ord server, Accept: application/json
     A floor counts only when the collection has one and at least one of its inscriptions sold in the last 30 days (`floorCounts`): a floor is what a seller asks, and without a sale nothing says anyone pays near it.
     A group whose floor doesn't count has no value and adds nothing to the total.
   - **In the popup.** Home (for a wallet that holds inscriptions), its **Inscriptions** tab (`InscriptionsTab`), and a collection's screen ask for a read as they open and after every sync they see (`useCollections` in `ui/hooks/collections.ts`, `requestCollections` in `ui/stores/collections.ts`); whether one is due is the service worker's to say.
+    Home, kept behind another screen (section 4, **Screens**), asks for none until it is back in front.
     Both draw from the snapshot, so the groups and values the last read left show before any request.
     Where the tab leaves out inscriptions on other protected addresses (section 6, **Home's inscriptions**), the groups are counted and valued again for the ones it lists (`listedCollections` in `ui/stores/inscriptions.ts`, with `carriedCollections`), so a row's count, a collection's screen and the total match the tiles.
     Each collection the wallet holds is a row (`CollectionRows`): the first of its inscriptions the wallet lists, its name, how many the wallet holds, and their value, or **No floor price** or **No sales in 30 days** where it has none.
@@ -2256,6 +2264,10 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
     The page has an opaque origin and no `chrome.*` APIs, so the inscription can't reach the extension's origin, its pages or its storage, and an opaque origin has no cookies, localStorage or IndexedDB of its own.
   - An inscription is framed once its place comes within 250 px of what its page shows, in the window or in a list that scrolls inside it (`useNearView` and `nearViewMargin` in `ui/hooks/near-view.ts`, sharing one `IntersectionObserver` across tiles), so a long list loads the tiles a user can see and the row or two after them.
     A frame made is kept when its place leaves the view, since one that left while its SVG drew could never answer (below).
+    Home stays on the page, hidden, behind the screens opened from it (**Screens**, section 4), and the frames of it that have drawn stay with it, so Back shows its inscriptions without loading them again.
+    A frame of it still loading is removed as Home is hidden, none is made while it is hidden, as a change of theme in Settings would, and the inscription is framed again once Home is back in front: a hidden frame has no size, and an SVG drawn in one would be drawn at none.
+    Behind a send, and behind whatever a send opens, Home holds no frame at all, and frames its inscriptions again once it is back in front (`NearSandboxFrame` in `ui/components/inscription-media.tsx`, by `ScreenPlace` in `ui/stores/navigation.ts`).
+    A tile or a coin row's square whose content didn't load, neither of which offers **Try again**, asks for it again then too (`useLoadFailure`).
   - As soon as a tile is framed, the popup starts fetching the content from ord's `/content` (host access covers custom servers too) in parallel with the iframe loading, and posts the bytes to it once both are ready, with `*` as the target since an opaque origin has no name.
     The fetch follows no redirect (**No redirects** in section 7): a redirect fails it.
     Only public inscription data crosses.
@@ -2295,7 +2307,7 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
     A frame made while a stalled one is still in the page lands in its renderer and never loads, and the stalled renderer can outlive its frames: Chrome 156 on macOS gave a fresh frame a new renderer 0.1 to 1.2 seconds after the old frames went, and ended the stalled one up to 12 seconds after; with a debugger attached, as under Playwright, it kept the stalled one for about 7 seconds and gave a fresh frame no other meanwhile.
     Each Saffron page has a renderer of its own for its sandbox frames, so a stall in the popup leaves the side panel's tiles drawing.
     So no frame is made again until a built-in SVG has drawn in a fresh one, within 2 seconds of its frame being made, and one that misses is replaced by another, up to 8 times (`rendererCheckLimit`).
-    Once one draws, Saffron frames again, in the new renderer, the inscriptions it had framed, images and text included; if none does, it frames them again all the same, marks nothing more, and draws no SVG until the page closes.
+    Once one draws, Saffron frames again, in the new renderer, the inscriptions it had framed, images and text included, those of a Home kept behind another screen once it is back in front; if none does, it frames them again all the same, marks nothing more, and draws no SVG until the page closes.
     A page that has stalled 3 times (`svgStallLimit`) draws no more SVGs either, since each stall costs seconds and fetches every framed tile again, and anyone can send the wallet many SVGs that stall.
     A frame that leaves the page while its SVG draws, as when the user opens another screen, can never answer, so the built-in SVG draws in its place at once, in a frame made before the other is gone and so in the same renderer: if it draws, nothing is blamed, and if it misses the deadline, the SVG whose frame left is.
     A change of theme or palette frames every framed inscription anew, so the page never loads again in a frame whose SVG is being drawn.
@@ -2556,6 +2568,7 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
 | Send's fee rates | Rates read in the last minute from the same Esplora show at once while fresh ones load. Home reads them ahead when it opens, and prefetches collections too when the wallet holds inscriptions. |
 | Inscription grid | Each tile is a sandbox page frame, whose `/content` fetch starts as soon as it is framed (overlapping with iframe load). Chrome doesn't lazy-load extension frames, so Saffron frames a tile only once it comes near what its page shows (`useNearView` with a shared `IntersectionObserver`, section 12), and the gallery shows its first rows until the user asks for all (`useFirstRows`). SVGs then draw one at a time, each within 2 seconds (section 12). The page loads once for each tile, so its script stays under 10 KB (~4 KB now) and its standalone stylesheet (`src/sandbox/inscription.css`) stays under 4 KB (~1.3 KB now). It imports `previewPolicy` from `config/content-security-policy.ts`, which imports core, and the bundler leaves out the code the page doesn't use only while core calls nothing as it loads that the bundler can't drop |
 | Long lists | Coins, Inscriptions and Send's coin list draw their first 100 rows, then **Show all N** |
+| Back to Home | Home stays on the page, hidden, behind the screens opened from it (section 4, **Screens**), so Back makes none of it again: it shows where it was scrolled to, with the lists it showed whole and the tiles it had drawn. Hidden, it is neither laid out nor painted, its frames draw nothing, and it asks for no sync, though it still takes in each snapshot the screen in front syncs. After a send every tile that had come near is framed again, its content from Chrome's HTTP cache |
 
 How the snapshot works:
 

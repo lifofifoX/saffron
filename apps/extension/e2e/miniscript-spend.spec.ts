@@ -13,6 +13,7 @@ import {
   popupSize,
   setPassword,
   showInscription,
+  shownFacts,
 } from './flows'
 import { expectWalletPage, signInWithSaffron, walletIdOfPage } from './portal-flows'
 import {
@@ -86,7 +87,7 @@ test('spends miniscript wallets alone: the key path, an inscription, a refresh, 
     await goBack(page)
     await page.getByRole('button', { name: 'Review' }).click()
     await expect(page.getByTestId('review-recipient')).toHaveText(minerRecipient)
-    await expect(page.locator('dl')).toContainText('Spend withYour key')
+    await expect(shownFacts(page)).toContainText('Spend withYour key')
     await page.screenshot({
       path: testInfo.outputPath('review-miniscript.png'),
       animations: 'disabled',
@@ -138,7 +139,7 @@ test('spends miniscript wallets alone: the key path, an inscription, a refresh, 
     await expect(page.getByRole('button', { name: /^Normal/ })).toContainText('sat/vB')
     await page.getByRole('button', { name: 'Review' }).click()
     await expect(page.getByTestId('review-recipient')).toHaveText(nextChange ?? '')
-    await expect(page.locator('dl')).toContainText('Spend withYour key')
+    await expect(shownFacts(page)).toContainText('Spend withYour key')
     await page.screenshot({
       path: testInfo.outputPath('review-refresh.png'),
       animations: 'disabled',
@@ -186,7 +187,7 @@ test('spends miniscript wallets alone: the key path, an inscription, a refresh, 
     await page.reload()
     await reviewSend('0.1')
     await expect(page.getByTestId('review-recipient')).toHaveText(recipient)
-    await expect(page.locator('dl')).toContainText('Spend withYour key, after 10 blocks per coin')
+    await expect(shownFacts(page)).toContainText('Spend withYour key, after 10 blocks per coin')
     await page.screenshot({
       path: testInfo.outputPath('review-timelocked.png'),
       animations: 'disabled',
@@ -232,7 +233,7 @@ test('spends miniscript wallets alone: the key path, an inscription, a refresh, 
     await page.getByLabel(/^Secret for sha256\(/).fill(secret)
     await page.screenshot({ path: testInfo.outputPath('send-secret.png'), animations: 'disabled' })
     await page.getByRole('button', { name: 'Review' }).click()
-    await expect(page.locator('dl')).toContainText('Spend withYour key, with a secret')
+    await expect(shownFacts(page)).toContainText('Spend withYour key, with a secret')
     await approveIn(page, 'Confirm and send')
     await expectNoAlert(page, page.getByText('Bitcoin sent'))
 

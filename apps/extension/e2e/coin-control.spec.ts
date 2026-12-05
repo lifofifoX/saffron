@@ -8,6 +8,7 @@ import {
   expectNoAlert,
   goBack,
   popupSize,
+  scrollArea,
   scrollRequest,
   setPassword,
 } from './flows'
@@ -113,7 +114,7 @@ test('picks the coins of a send by hand, a protected one only after confirming i
 
   expect(await coins.first().evaluate(bottom)).toBeLessThanOrEqual(await pinned.evaluate(bottom))
   await expect(bar).toBeInViewport()
-  expect((await bar.evaluate(top)) - (await page.locator('main').evaluate(top))).toBeLessThan(12)
+  expect((await bar.evaluate(top)) - (await scrollArea(page).evaluate(top))).toBeLessThan(12)
   await page.setViewportSize(popupSize)
   await page.goto(`chrome-extension://${extensionId}/popup.html`)
   await expect(coins).toHaveCount(2)
