@@ -184,7 +184,8 @@ Package signing checks independently again.
 `getMarketDestinations` previews consecutive Bitcoin receive indexes after every issued, paid, or reserved index, at most 20 at a time.
 An unused index zero can be a payment destination once; proving the stable identity does not use it for a payment.
 Repeated reads can return the same addresses.
-A preview reads no chain: it answers from the account as the wallet's last sync saved it, so a site never waits on a sync for a quote.
+A preview answers from the account as the wallet's last sync saved it, so a site never waits on the chain for a quote.
+When the wallet holds no sync under 15 seconds old, the preview starts one without waiting for it, so the read an approval reviews against runs while the site builds its package.
 A `signMarketPackage` approval reviews the package against a chain read at most 15 seconds old.
 When that read shows a payment at a previewed address, Saffron refuses the package and the next preview skips the address.
 A payment newer than that read goes unseen until the next sync.

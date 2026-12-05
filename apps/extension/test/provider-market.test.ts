@@ -199,17 +199,18 @@ describe('market account', () => {
     expect(await call('getMarketDestinations', { purpose: 'change', count: 1 })).toEqual(pastGap)
     expect(await payouts(1)).toEqual(pastGap)
   })
-  it('quotes payouts from the account as the last sync saved it, without a sync of its own', async () => {
+  it('quotes payouts from the account as the last sync saved it, and starts a sync it does not wait for', async () => {
     await connect()
     const first = await paymentAddress('receive', 0)
     chain.fund(first, 5_000n)
     invalidateSync()
 
-    const before = chain.requests.length
+    const tip = chain.hold('/blocks')
 
     expect(await payouts(1)).toEqual([first])
-    expect(chain.requests.slice(before)).toEqual([])
 
+    await tip.held
+    tip.release()
     await syncActiveWallet()
 
     expect(await payouts(1)).toEqual([await paymentAddress('receive', 1)])
@@ -435,6 +436,36 @@ it('signs a reviewed listing and its purchase with a different recovery phrase, 
   expect(refusal).toMatchObject({ kind: 'refused', problem: expect.stringMatching(/funding/i) })
   await rejectApproval(requestId)
   expect(await stale).toMatchObject({ code: providerErrorCodes.invalidParams })
+})
+
+it('reviews a listing against the sync its quote started', async () => {
+  await connect()
+  const seller = await read()
+  const carrier = chain.fund(seller.ordinals.address, 777n)
+  chain.inscribe(carrier, fakeInscriptionId('early sync asset'))
+  const anchor = chain.fund(externalAddress, 500n)
+  invalidateSync()
+
+  const tip = chain.hold('/blocks')
+  const [payout] = await payouts(1)
+  if (!payout) throw new Error('Expected a payout address')
+
+  await tip.held
+
+  const tipRequests = () => chain.requests.filter((url) => url.endsWith('/blocks')).length
+  const syncs = tipRequests()
+  const rejected = failureOf(
+    call('signMarketPackage', listingPackage(seller, carrier, anchor, payout).request),
+  )
+  const pending = await waitingRequest(page.requests.length + 1)
+  const view = approvalView(pending)
+
+  tip.release()
+
+  expect(await view).toMatchObject({ kind: 'market-package', payouts: [{ address: payout }] })
+  expect(tipRequests()).toBe(syncs)
+  await rejectApproval(pending)
+  await rejected
 })
 
 it('reviews a quoted payout against a sync under fifteen seconds old, and refuses one paid since once it syncs again', async () => {
