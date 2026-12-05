@@ -1192,8 +1192,34 @@ describe('signing a whole transaction', () => {
     await lock()
     await unlock(vaultPassword)
 
-    const { view, failure } = await refusal('pushPsbt', { psbt: second })
+    const originalFetch = globalThis.fetch
+    let previousReadStarted = () => {}
+    const waitForPreviousRead = new Promise<void>((resolve) => {
+      previousReadStarted = resolve
+    })
+    let abortedPreviousRead = false
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.endsWith(`/tx/${funding.txid}/hex`)) {
+        previousReadStarted()
+        return new Promise<Response>((_, reject) => {
+          const onAbort = () => {
+            abortedPreviousRead = true
+            reject(init?.signal?.reason ?? new DOMException('Aborted', 'AbortError'))
+          }
+          if (init?.signal?.aborted) onAbort()
+          else init?.signal?.addEventListener('abort', onAbort, { once: true })
+        })
+      }
+      if (url.includes('/outspends')) await waitForPreviousRead
+      return originalFetch(input, init)
+    })
 
+    const { view, failure } = await refusal('pushPsbt', { psbt: second }).finally(() => {
+      vi.stubGlobal('fetch', originalFetch)
+    })
+
+    expect(abortedPreviousRead).toBe(true)
     expect(view.kind).toBe('refused')
     expect(failure).toEqual({
       code: providerErrorCodes.invalidParams,

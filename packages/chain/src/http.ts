@@ -300,22 +300,20 @@ export async function readTextWithRetries(
   trackRead: TrackChainRead = untrackedRead,
 ): Promise<string> {
   for (let attempt = 0; ; attempt += 1) {
-    let trackedSignal: AbortSignal | undefined
+    let callerSignal: AbortSignal | undefined = init.signal ?? undefined
 
     try {
       return await trackRead((signal) => {
-        trackedSignal = signal
-        const combined = mergeSignals(init.signal, signal)
+        callerSignal = mergeSignals(init.signal, signal)
 
         return requestText(
           fetcher,
           url,
-          combined ? { ...init, signal: combined } : init,
+          callerSignal ? { ...init, signal: callerSignal } : init,
           timeoutMilliseconds,
         )
       })
     } catch (error) {
-      const callerSignal = mergeSignals(init.signal, trackedSignal)
       const delay = retryDelaysMilliseconds[attempt]
 
       if (

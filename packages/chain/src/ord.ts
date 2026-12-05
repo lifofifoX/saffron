@@ -189,7 +189,7 @@ export function createOrdClient(
         )
       }
     } catch (error) {
-      controller.abort(error)
+      controller.abort()
       throw error
     }
 

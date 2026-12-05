@@ -24,6 +24,8 @@ let lockedDuringRequest = false
 // The toolbar's popup closes once Saffron locked. The side panel, and the popup's page in a tab,
 // stay open at the unlock screen.
 export async function lockNow(): Promise<void> {
+  if (lockingInThisPage) return
+
   lockFailure.value = null
   lockingInThisPage = true
   lockedDuringRequest = false
@@ -31,6 +33,7 @@ export async function lockNow(): Promise<void> {
   try {
     await perform('vault.lock', null)
     lockingInThisPage = false
+    lockedDuringRequest = false
     cleanupOnLock()
     clearUnlockedState()
 

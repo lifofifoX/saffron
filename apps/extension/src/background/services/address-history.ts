@@ -354,9 +354,10 @@ async function keepReads(cache: TakenCache): Promise<void> {
   for (const [address, history] of cache.histories) {
     let pair = cache.live.encodedReads.get(address)
 
+    const cached = pair !== undefined
+
     if (pair === undefined) {
       pair = `[${JSON.stringify(address)},${JSON.stringify(serializeHistory(history))}]`
-      cache.live.encodedReads.set(address, pair)
     }
 
     totalLength += pair.length + (pairs.length > 0 ? 1 : 0)
@@ -366,6 +367,7 @@ async function keepReads(cache: TakenCache): Promise<void> {
       return
     }
 
+    if (!cached) cache.live.encodedReads.set(address, pair)
     pairs.push(pair)
   }
 

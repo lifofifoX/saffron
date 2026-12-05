@@ -137,14 +137,10 @@ export function decryptParsedBackup(
   return null
 }
 
-export function individualSecretFor(publicKey: Uint8Array): Uint8Array {
+function individualSecretFor(publicKey: Uint8Array): Uint8Array {
   individualSecretTagHash ??= sha256(utf8ToBytes(individualSecretTag))
 
   return taggedHash(individualSecretTagHash, toXOnlyPublicKey(publicKey))
-}
-
-export function xorBytes(left: Uint8Array, right: Uint8Array): Uint8Array {
-  return xor(left, right)
 }
 
 export function encryptedBackupText(file: Uint8Array): string {

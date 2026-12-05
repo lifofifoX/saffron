@@ -4,6 +4,7 @@ import {
   isCollectionFloor,
   isCollectionSlug,
   joinUrl,
+  mergeSignals,
   parsedObject,
   readAnswer,
 } from '@saffron/chain'
@@ -30,9 +31,10 @@ export async function floorsOf(
   marketUrl: string,
   apiKey: string,
   slugs: readonly string[],
+  signal?: AbortSignal,
 ): Promise<Map<string, number | null>> {
   const path = `collection-stats/floors?slugs=${slugs.join(',')}`
-  const { success, data } = await marketAnswer(marketUrl, apiKey, path)
+  const { success, data } = await marketAnswer(marketUrl, apiKey, path, signal)
   const floors = new Map<string, number | null>(slugs.map((slug) => [slug, null]))
 
   if (success !== true || !Array.isArray(data)) throw invalidAnswer('floors')
@@ -106,11 +108,12 @@ async function marketAnswer(
   marketUrl: string,
   apiKey: string,
   path: string,
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   const url = joinUrl(marketUrl, path)
   const response = await fetchWithoutRedirects(url, {
     headers: { Accept: 'application/json', Authorization: `Bearer ${apiKey}` },
-    signal: AbortSignal.timeout(defaultTimeoutMilliseconds),
+    signal: mergeSignals(signal, AbortSignal.timeout(defaultTimeoutMilliseconds)),
   })
 
   if (!response.ok) throw new MarketError(response.status, path)

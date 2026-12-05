@@ -29,7 +29,6 @@ import { countSalesStatement, keptSalesStatement, schema } from './schema'
 // How long a sale counts toward `sales30d`.
 const salesWindowSeconds = 30 * 24 * 3_600
 const galleriesPerRound = 25
-const galleryConcurrency = 3
 const floorConcurrency = 4
 const galleryPaceMilliseconds = 2_000
 // A statement's bound text is limited, and an ID is about 70 bytes, so this many are 1.4 MB.
@@ -62,27 +61,11 @@ export class CollectionIndex extends DurableObject<Env> {
     this.sql.exec(schema)
   }
 
-  async catalog(): Promise<CollectionCatalog | null> {
-    await this.start()
-
-    return this.readCatalog()
-  }
-
   async catalogJson(): Promise<string | null> {
     await this.start()
 
     if (this.cachedCatalogJson !== null) return this.cachedCatalogJson
 
-    const catalog = this.readCatalog()
-
-    if (!catalog) return null
-
-    this.cachedCatalogJson = JSON.stringify(catalog)
-
-    return this.cachedCatalogJson
-  }
-
-  private readCatalog(): CollectionCatalog | null {
     const snapshot = this.snapshot()
 
     if (!snapshot) return null
@@ -90,8 +73,11 @@ export class CollectionIndex extends DurableObject<Env> {
     const collections = this.sql
       .exec<CollectionSummary>('SELECT slug, name, floor, sales30d FROM collections ORDER BY slug')
       .toArray()
+    const catalog: CollectionCatalog = { ...snapshot, collections }
 
-    return { ...snapshot, collections }
+    this.cachedCatalogJson = JSON.stringify(catalog)
+
+    return this.cachedCatalogJson
   }
 
   async members(lookups: MemberLookup[]): Promise<CollectionMembers | null> {
@@ -137,7 +123,7 @@ export class CollectionIndex extends DurableObject<Env> {
   private async start(): Promise<void> {
     if (this.roundRunning || this.alarmScheduled) return
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now())
-    this.alarmScheduled = true
+    if (!this.roundRunning) this.alarmScheduled = true
   }
 
   private snapshot(): { version: string; asOf: number } | null {
@@ -231,23 +217,20 @@ export class CollectionIndex extends DurableObject<Env> {
     this.put('stagedHash', null)
   }
 
-  // Reads some of the staged list's galleries that aren't indexed yet, each once and for good,
-  // since an inscription never changes. True while more are left.
+  // Reads some of the staged list's galleries that aren't indexed yet, sequentially so large
+  // answers stay within the Durable Object's memory limit, each once and for good since an
+  // inscription never changes. True while more are left.
   private async indexGalleries(settings: Settings): Promise<boolean> {
     const missing = this.missingGalleries()
 
-    try {
-      await mapWithConcurrency(
-        missing.slice(0, galleriesPerRound),
-        galleryConcurrency,
-        async (galleryId) => {
-          this.storeGallery(galleryId, await galleryItemsOf(settings.ordUrl, galleryId))
-        },
-      )
-    } catch (error) {
-      console.error(`Indexing a gallery failed: ${(error as Error).message}`)
+    for (const galleryId of missing.slice(0, galleriesPerRound)) {
+      try {
+        this.storeGallery(galleryId, await galleryItemsOf(settings.ordUrl, galleryId))
+      } catch (error) {
+        console.error(`Indexing a gallery failed: ${(error as Error).message}`)
 
-      return false
+        return false
+      }
     }
 
     return missing.length > galleriesPerRound
@@ -303,7 +286,7 @@ export class CollectionIndex extends DurableObject<Env> {
     const floorReads = await mapWithConcurrency(
       chunksOf(slugs, maximumFloorSlugs),
       floorConcurrency,
-      (batch) => floorsOf(settings.marketUrl, settings.marketApiKey, batch),
+      (batch, signal) => floorsOf(settings.marketUrl, settings.marketApiKey, batch, signal),
     )
     const floors = new Map<string, number | null>()
 

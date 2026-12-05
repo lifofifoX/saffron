@@ -5,18 +5,15 @@ import {
   isCount,
   networks,
 } from '@saffron/core'
-import { hex } from '@scure/base'
 import {
   decryptParsedBackup,
   encryptBackup,
   encryptedBackupExtensions,
   encryptedBackupText,
-  individualSecretFor,
   type ParsedBackup,
   readBackup,
   readEncryptedBackupText,
   secretSlots,
-  xorBytes,
 } from './bip138'
 import { type BackupContent, commonPaths } from './bip138-encoding'
 import { checkKeyNames, isKeyName } from './key-names'
@@ -156,11 +153,20 @@ export function keptBackup(
 
       if (rest.length === 0) return true
 
-      const slots = new Set(parsed.secrets.map((secret) => hex.encode(secret)))
+      // ChaCha20-Poly1305 is not key-committing, so every other spendable key must actually hit the
+      // same decryption secret first during ordered slot decryption (preventing an earlier
+      // colliding slot from breaking restore for another cosigner).
+      return rest.every(({ publicKey }) => {
+        const openedByKey = decryptParsedBackup(parsed, publicKey)
 
-      return rest.every(({ publicKey }) =>
-        slots.has(hex.encode(xorBytes(decrypted.decryptionSecret, individualSecretFor(publicKey)))),
-      )
+        return (
+          openedByKey !== null &&
+          openedByKey.decryptionSecret.length === decrypted.decryptionSecret.length &&
+          openedByKey.decryptionSecret.every(
+            (byte, position) => byte === decrypted.decryptionSecret[position],
+          )
+        )
+      })
     } catch {
       return false
     }

@@ -921,7 +921,7 @@ interface OrdClient {      // ord server, Accept: application/json
     `parseCuratedList` checks every entry (a slug and a name as the protocol allows them, 1 to 100 inscription IDs, no slug twice), and one bad entry refuses the whole list, since a list read in part would drop collections without a word; the list in use stays.
     A list with no collection is refused the same way, and so is one with more than 2,400 (`maximumCuratedCollections`), which is as many as one round can read the floors of.
   - **Galleries.** ord lists an inscription's parents but can't say which galleries list it, so the API reads each gallery inscription from ord (`properties.gallery` of `GET /inscription/<id>`, `galleryItemsOf` in `src/galleries.ts`) and keeps its items.
-    It reads each once, since an inscription never changes: up to 25 a round (3 at a time), a round every 2 seconds while some are left, each answer to 16 MiB and within 15 seconds.
+    It reads each once, since an inscription never changes: up to 25 a round, a round every 2 seconds while some are left, each answer to 16 MiB and within 15 seconds.
     A gallery ord lists no items for, or lists something that isn't an inscription for, is an error, never an empty collection, and the rest wait for the next round.
     ord is the network's built-in server unless `ORD_URL` names another.
   - **Membership** (`membersOf` in `src/membership.ts`).
@@ -930,7 +930,7 @@ interface OrdClient {      // ord server, Accept: application/json
     `version` is the first 32 hex characters of SHA-256 over `membershipRuleVersion` and the hash of the list in use (`versionOf`), so it changes with either.
   - **Floors and sales** come from ord.net's API (`marketApiUrl` in `src/market.ts`), which answers only with a key.
     The key is the Worker's secret `MARKET_API_KEY`, sent as a bearer token; no wallet is sent it, and no error or log holds it.
-    The API reads ord.net's feed of all sales newest first, 100 a page (`GET /sales`), until a page holds a sale it already keeps, a sale older than 30 days, or the feed's end, then every collection's floor, 100 slugs a request (`GET /collection-stats/floors`).
+    The API reads ord.net's feed of all sales newest first, 100 a page (`GET /sales`), until a page holds a sale it already keeps, a sale older than 30 days, or the feed's end, then every collection's floor, 100 slugs a request (`GET /collection-stats/floors`, up to 4 batches at a time).
     A collection ord.net doesn't know has no floor, and a floor that isn't a whole number of SATS, or is more than every bitcoin, refuses the read (`isCollectionFloor`).
     The feed holds every sale ord.net knows, so a sale of an inscription in no collection, or in one whose slug the list could never hold, is kept as a sale in none; a sale with no ID or no time, or with a collection described any other way than by a slug, refuses the page.
     ord.net allows 30 reads a minute, so a round makes at most 25 (`maximumMarketReadsPerRound`), and a first read of 30 days of sales that needs more goes on from the cursor it kept, a round every 70 seconds (`MARKET_PACE_SECONDS`).
@@ -2622,7 +2622,7 @@ How the snapshot works:
   That is about 200 wallets of 20 coins and 50 transactions each, at about 15 KB a wallet, or about 30 that each hold 100 inscriptions as well, at about 100 KB.
   The addresses' last reads share session storage with them, kept only while they encode to at most 1,000,000 characters, since Chrome counts the snapshots there at about three times their JSON (`keptReadCharacters`, section 7, **Address history**).
   Stores, restores and removals run one at a time, so two syncs finishing together can't each keep a different set.
-  A sync that changed nothing but its sync time isn't sealed again, nor is a read of the collections API that changed nothing but when it was made, so the sealed copy may carry earlier times than the one in session storage; a store reads the other slots' snapshots, and of its own only what the collections API answered.
+  A sync that changed nothing but its sync time isn't sealed again, nor is a read of the collections API that changed nothing but when it was made, so the sealed copy may carry earlier times than the one in session storage; a store checks the other slots' byte count first (`storageBytesInUse`) and reads their snapshots only when together they exceed the budget, and of its own only what the collections API answered.
   Removing a wallet drops its snapshots, and changing a network's endpoints drops that network's.
 - Each kept snapshot of 3 MB or less is also sealed at rest with the data key (`sealed-snapshot:<wallet>:<network>` in `chrome.storage.local`, sealed like the wallet state, with its wallet and network as the purpose).
   Chrome empties session storage when it quits, so the first `app.state` after unlocking fills it again from the sealed copies, without replacing a newer snapshot a sync stored meanwhile.

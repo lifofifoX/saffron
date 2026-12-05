@@ -1,4 +1,4 @@
-import { decodeAddressScript, type OutputType } from '../addresses/parse'
+import { decodeAddressScript } from '../addresses/parse'
 import type { BitcoinNetwork } from '../networks'
 import { outpointOf, uniqueByOutpoint, type WalletUtxo } from '../utxos/types'
 import { dustLimitFor, sumValues } from './amounts'
@@ -45,7 +45,6 @@ type SelectionTarget = {
   amount: bigint
   outputCount: number
   outputsWeight: number
-  changeType: OutputType
   changeWeight: number
   changeDust: bigint
   feeFor: (virtualSize: number) => bigint
@@ -63,7 +62,6 @@ export function selectCoins(options: CoinSelectionOptions): CoinSelection {
     amount: sumValues(options.outputs),
     outputCount: options.outputs.length,
     outputsWeight,
-    changeType,
     changeWeight: outputWeights[changeType],
     changeDust: dustLimitFor(changeType),
     feeFor: options.feeFor ?? ((virtualSize) => feeForVirtualSize(virtualSize, options.feeRate)),

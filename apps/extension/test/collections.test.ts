@@ -6,6 +6,7 @@ import {
 } from '@saffron/chain'
 import { maximumInscriptionsPerCoin } from '@saffron/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { appState } from '../src/background/services/app-state'
 import {
   maximumLookupsPerRead,
@@ -352,6 +353,23 @@ describe('a read that fails', () => {
     api.leaveOutOfCatalog('wizards')
 
     expect(await syncAndRefresh()).toMatchObject({ failure: invalidListMessage, groups: [] })
+  })
+
+  it('retries when writing the updated snapshot fails', async () => {
+    await inscribe('first wizard', [wizardsParent])
+    await syncActiveWallet()
+
+    const setSpy = vi
+      .spyOn(fakeBrowser.storage.session, 'set')
+      .mockRejectedValueOnce(new Error('quota'))
+
+    await expect(refreshCollections()).rejects.toThrow(
+      'This wallet has more data than Saffron can keep.',
+    )
+    setSpy.mockRestore()
+
+    await refreshCollections()
+    expect(await keptCollections()).toMatchObject({ failure: null, total: '150000' })
   })
 })
 

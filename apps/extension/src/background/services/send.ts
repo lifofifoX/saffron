@@ -461,7 +461,7 @@ function changeOutputOf(
 
 async function storePendingPlan(sync: SyncResult, toReview: PlanToReview): Promise<SendPreview> {
   const { pending, preview } = await pendingPlanOf(sync, toReview)
-  // `plan.psbtHex` already carries the stripped `nonWitnessUtxo` for every non-Taproot input, so
+  // `plan.psbtBase64` already carries the stripped `nonWitnessUtxo` for every non-Taproot input, so
   // keeping raw `previousTransactionHex` on each input would double session storage writes.
   const compact: PendingPlan = pending.plan.inputs.some((input) => input.previousTransactionHex)
     ? {

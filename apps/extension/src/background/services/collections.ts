@@ -35,6 +35,7 @@ const inFlight = new Map<string, Promise<void>>()
 // Timestamp until which a slot's kept snapshot is known not to need another API read, so repeated
 // checks skip reading a multi-megabyte snapshot from session storage.
 const notDueUntil = new Map<string, number>()
+const snapshotVersions = new Map<string, number>()
 let generation = 0
 
 onLock(forgetReads)
@@ -42,7 +43,9 @@ onWalletRemoved(forgetReads)
 onEndpointsChanged(forgetReads)
 onCollectionsSwitchedOff(forgetReads)
 onSnapshotChanged((slot) => {
-  notDueUntil.delete(accountStateKey(slot.walletId, slot.network))
+  const key = accountStateKey(slot.walletId, slot.network)
+  notDueUntil.delete(key)
+  snapshotVersions.set(key, (snapshotVersions.get(key) ?? 0) + 1)
 })
 
 // Asks the collections API about the active wallet's inscriptions, when that is due, and keeps
@@ -79,6 +82,7 @@ function forgetReads(): void {
   generation += 1
   inFlight.clear()
   notDueUntil.clear()
+  snapshotVersions.clear()
 }
 
 async function readWhenDue(
@@ -87,6 +91,7 @@ async function readWhenDue(
   key: string,
   started: number,
 ): Promise<void> {
+  const versionBeforeRead = snapshotVersions.get(key) ?? 0
   const snapshot = await readStorage<WalletSnapshot>(
     'session',
     sessionKeys.snapshot(slot.walletId, slot.network),
@@ -97,25 +102,36 @@ async function readWhenDue(
   const nextDue = nextDueAt(snapshot)
 
   if (nextDue !== null && Date.now() < nextDue) {
-    if (started === generation) notDueUntil.set(key, nextDue)
+    if (started === generation && (snapshotVersions.get(key) ?? 0) === versionBeforeRead) {
+      notDueUntil.set(key, nextDue)
+    }
     return
   }
 
   const answer = await askApi(apiUrl, slot.network, snapshot, started).catch(
     (error: unknown): Answer => ({ failure: (error as Error).message }),
   )
+  let nextAfter: number | null | undefined
+  let versionAtPatch = 0
 
   await updateCollections(slot, (current) => {
     if (!answer || started !== generation) return null
 
     const next = answered(current, answer)
-    const after = nextDueAt({ inscriptions: current.inscriptions, collections: next })
-
-    if (after === null) notDueUntil.delete(key)
-    else notDueUntil.set(key, after)
+    nextAfter = nextDueAt({ inscriptions: current.inscriptions, collections: next })
+    versionAtPatch = snapshotVersions.get(key) ?? 0
 
     return next
   })
+
+  if (
+    nextAfter !== undefined &&
+    started === generation &&
+    (snapshotVersions.get(key) ?? 0) === versionAtPatch
+  ) {
+    if (nextAfter === null) notDueUntil.delete(key)
+    else notDueUntil.set(key, nextAfter)
+  }
 }
 
 // Timestamp when a snapshot is next due for a collections read, or null when it is due now.

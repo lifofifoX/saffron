@@ -92,6 +92,7 @@ export {
   type Fetcher,
   fetchWithoutRedirects,
   joinUrl,
+  mergeSignals,
   parsedObject,
   readAnswer,
   readRequestBody,

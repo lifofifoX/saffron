@@ -151,6 +151,7 @@ let generation = 0
 let endpointGeneration = 0
 
 onLock(() => {
+  endpointGeneration += 1
   invalidateSync()
   inFlight.clear()
   knownInscriptionDetails.clear()
@@ -197,7 +198,10 @@ export async function applyLockToSnapshot(
 
   const patchGeneration = generation
   const context: ProtectionContext = { lockedOutpoints: new Set(lockedOutpoints) }
-  const bumps = await bumpCoins(record, warm.utxos, context, warm)
+  const [bumps, openings] = await Promise.all([
+    bumpCoins(record, warm.utxos, context, warm),
+    readOpenings(record, warm.utxos, context, warm),
+  ])
 
   if (generation !== patchGeneration) return
 
@@ -228,7 +232,7 @@ export async function applyLockToSnapshot(
       return item.protected === next ? item : { ...item, protected: next }
     })
 
-    return { ...current, balances, utxos, inscriptions, activity }
+    return { ...current, balances, utxos, inscriptions, activity, refresh: openings.refresh }
   })
 }
 

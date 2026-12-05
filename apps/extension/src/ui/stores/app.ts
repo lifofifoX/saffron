@@ -52,7 +52,6 @@ effect(() => {
 })
 
 export const snapshot = computed(() => appState.value?.snapshot ?? null)
-export const hasSnapshot = computed(() => snapshot.value !== null)
 export const snapshotSyncedAt = computed(() => snapshot.value?.syncedAt)
 export const activeWalletId = computed(() => appState.value?.activeWalletId ?? null)
 export const activeNetwork = computed(() => appState.value?.settings.network ?? null)

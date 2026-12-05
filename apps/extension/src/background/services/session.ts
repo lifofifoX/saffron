@@ -83,10 +83,11 @@ export function vaultStatusFrom(record: VaultRecord | null, unlocked: boolean): 
 }
 
 function cryptoKeyFor(encoded: string, dataKey: Uint8Array): Promise<CryptoKey> {
+  if (locksUnderWay > 0) return importDataKey(dataKey)
   if (cachedCryptoKey?.encoded === encoded) return cachedCryptoKey.key
 
   const key = importDataKey(dataKey).catch((error: unknown) => {
-    if (cachedCryptoKey?.encoded === encoded) cachedCryptoKey = null
+    if (cachedCryptoKey?.key === key) cachedCryptoKey = null
     throw error
   })
 
@@ -349,12 +350,13 @@ export async function requireSession(): Promise<UnlockedSession> {
 }
 
 async function unlockedRecord(): Promise<{ record: VaultRecord; session: UnlockedSession }> {
+  const locksBefore = lockCount
   const [encoded, record] = await Promise.all([
     readStorage<string>('session', sessionKeys.dataKey),
     loadVaultRecord(),
   ])
 
-  if (!encoded || !record) throw new LockedError()
+  if (!encoded || !record || lockCount !== locksBefore) throw new LockedError()
 
   return { record, session: sessionFromStored(record.vaultId, encoded) }
 }

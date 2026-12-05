@@ -17,10 +17,9 @@ export async function sealOwnedBytes(
   plaintext: Uint8Array<ArrayBuffer>,
   additionalData: string,
 ): Promise<SealedBox> {
-  const nonce = randomBytes(nonceLength)
-  const algorithm = { name: 'AES-GCM', iv: nonce, additionalData: encodeUtf8(additionalData) }
-
   try {
+    const nonce = randomBytes(nonceLength)
+    const algorithm = { name: 'AES-GCM', iv: nonce, additionalData: encodeUtf8(additionalData) }
     const ciphertext = await crypto.subtle.encrypt(algorithm, key, plaintext)
 
     return { nonce: encodeBase64(nonce), ciphertext: encodeBase64(new Uint8Array(ciphertext)) }

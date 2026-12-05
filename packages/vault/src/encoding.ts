@@ -1,6 +1,19 @@
 const base64Pattern = /^[A-Za-z0-9+/]*={0,2}$/
 const base64UrlPattern = /^[A-Za-z0-9_-]+$/
+const doublePadCharacters = 'AQgw'
+const singlePadCharacters = 'AEIMQUYcgkosw048'
 const encodeChunkSize = 0x8000
+
+function hasCanonicalPadding(encoded: string): boolean {
+  if (encoded.endsWith('==')) {
+    return doublePadCharacters.includes(encoded[encoded.length - 3] ?? '')
+  }
+  if (encoded.endsWith('=')) {
+    return singlePadCharacters.includes(encoded[encoded.length - 2] ?? '')
+  }
+
+  return true
+}
 
 type NativeBase64Bytes = Uint8Array & { toBase64?: () => string }
 type NativeBase64Constructor = typeof Uint8Array & {
@@ -36,9 +49,11 @@ export function encodeBase64(bytes: Uint8Array): string {
   return btoa(chunks.join(''))
 }
 
-// How many bytes padded base64 holds, without decoding it; null when it isn't padded base64.
+// How many bytes canonical padded base64 holds, without decoding it; null otherwise.
 export function base64ByteLength(encoded: string): number | null {
-  if (encoded.length % 4 !== 0 || !base64Pattern.test(encoded)) return null
+  if (encoded.length % 4 !== 0 || !base64Pattern.test(encoded) || !hasCanonicalPadding(encoded)) {
+    return null
+  }
 
   return paddedByteLength(encoded)
 }
@@ -56,13 +71,18 @@ export function decodeBase64(encoded: string): Uint8Array<ArrayBuffer> | null {
 
       // Native fromBase64 ignores ASCII whitespace; strict decoding drops at least 4 characters
       // (3 bytes) whenever whitespace is present, so exact byte length rejects it in O(1).
-      return bytes.length === expectedLength ? bytes : null
+      if (bytes.length !== expectedLength) {
+        bytes.fill(0)
+        return null
+      }
+
+      return bytes
     } catch {
       return null
     }
   }
 
-  if (!base64Pattern.test(encoded)) return null
+  if (!base64Pattern.test(encoded) || !hasCanonicalPadding(encoded)) return null
 
   const binary = atob(encoded)
   const bytes = new Uint8Array(binary.length)

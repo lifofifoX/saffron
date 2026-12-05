@@ -37,7 +37,9 @@ export async function appState(knownRecord?: VaultRecord): Promise<RemoteAppStat
   const settings = settingsFromStored(local[localKeys.settings] as Partial<Settings> | undefined)
   const vault = vaultStatusFrom(vaultRecord, encodedDataKey !== null)
 
-  if (!vault.unlocked || !vaultRecord || !encodedDataKey) return lockedAppState(vault, settings)
+  if (!vault.unlocked || !vaultRecord || !encodedDataKey || lockedDuringRead()) {
+    return lockedAppState(vault, settings)
+  }
 
   const session = sessionFromStored(vaultRecord.vaultId, encodedDataKey)
   const preloadedSealed = cachedStateReady
@@ -47,6 +49,7 @@ export async function appState(knownRecord?: VaultRecord): Promise<RemoteAppStat
 
   try {
     state = await ensureSeedFingerprints(await loadWalletState(session, preloadedSealed))
+    if (lockedDuringRead()) return lockedAppState(vault, settings)
     await restoreSnapshots(
       state.wallets.map((wallet) => wallet.id),
       session,

@@ -2,6 +2,7 @@ import { HDKey } from '@scure/bip32'
 import type { BitcoinNetwork, ExtendedKeyVersions } from '../networks'
 
 const hardenedOffset = 0x80000000
+const digitsPattern = /^\d+$/
 
 export function extendedPublicKeyAt(seed: Uint8Array, path: string): string {
   return extendedPublicKeysAt(seed, [path])[0] as string
@@ -83,9 +84,12 @@ function deriveNode(master: HDKey, prefixes: Map<string, HDKey>, path: string): 
 function deriveStep(parent: HDKey, segment: string): HDKey {
   const hardened = segment.endsWith("'")
   const digits = hardened ? segment.slice(0, -1) : segment
-  const index = digits.length > 0 ? Number(digits) : -1
 
-  if (!Number.isInteger(index) || index < 0 || index >= hardenedOffset) {
+  if (!digitsPattern.test(digits)) return parent.derive(`m/${segment}`)
+
+  const index = Number(digits)
+
+  if (!Number.isSafeInteger(index) || index >= hardenedOffset) {
     return parent.derive(`m/${segment}`)
   }
 
@@ -168,9 +172,11 @@ export function privateKeysAt(seed: Uint8Array, paths: readonly string[]): Map<s
 
   try {
     withDerivedNodes(seed, uniquePaths, (node, path) => {
-      if (!node.privateKey) throw new Error(`No private key at ${path}`)
+      const key = node.privateKey
 
-      privateKeys.set(path, node.privateKey.slice())
+      if (!key) throw new Error(`No private key at ${path}`)
+
+      privateKeys.set(path, key)
     })
   } catch (error) {
     for (const privateKey of privateKeys.values()) privateKey.fill(0)

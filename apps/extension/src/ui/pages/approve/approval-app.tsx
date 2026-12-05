@@ -59,6 +59,10 @@ const approvalLoaders: {
 }
 
 const loadedApprovals = new Map<ApprovalView['kind'], ComponentType<ApprovalScreenProps>>()
+const loadingApprovals = new Map<
+  ApprovalView['kind'],
+  Promise<ComponentType<ApprovalScreenProps>>
+>()
 
 function loadApprovalScreen(
   kind: ApprovalView['kind'],
@@ -66,12 +70,20 @@ function loadApprovalScreen(
   const existing = loadedApprovals.get(kind)
   if (existing) return Promise.resolve(existing)
 
-  return (approvalLoaders[kind] as () => Promise<ComponentType<ApprovalScreenProps>>)().then(
-    (resolved) => {
+  const pending = loadingApprovals.get(kind)
+  if (pending) return pending
+
+  const loading = (approvalLoaders[kind] as () => Promise<ComponentType<ApprovalScreenProps>>)()
+    .then((resolved) => {
       loadedApprovals.set(kind, resolved)
       return resolved
-    },
-  )
+    })
+    .finally(() => {
+      loadingApprovals.delete(kind)
+    })
+
+  loadingApprovals.set(kind, loading)
+  return loading
 }
 
 function LazyApprovalView({
@@ -274,5 +286,7 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
     reject,
   }
 
-  return <LazyApprovalView view={view.value} origin={origin} actions={actions} />
+  return (
+    <LazyApprovalView key={view.value.kind} view={view.value} origin={origin} actions={actions} />
+  )
 }

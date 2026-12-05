@@ -21,30 +21,7 @@ import { readRawTransaction } from './transaction-id'
 export type { MarketPackage, MarketPackageContext, MarketPackageReview } from './market-check'
 
 type Reviewed = { transaction: Transaction; signers: MarketSigner[] }
-type ParsedPackage = ReturnType<typeof readPackage>
-type CachedPackage = {
-  kind: MarketPackage['kind']
-  expectedSpendSats: number | undefined
-  psbts: string[]
-  parents: string[]
-  graph: ParsedPackage
-  rootOutpoints: string[]
-}
 const authorizations = new WeakMap<MarketPackageReview, Reviewed[]>()
-const preparedPackages = new WeakMap<MarketPackage, CachedPackage>()
-
-function sameStrings(first: readonly string[], second: readonly string[]): boolean {
-  return first.length === second.length && first.every((value, index) => value === second[index])
-}
-
-function cloneGraph(graph: ParsedPackage): ParsedPackage {
-  return {
-    ...graph,
-    transfers: graph.transfers.map((transfer) => transfer.clone()),
-    settlement: graph.settlement.clone(),
-    recovery: graph.recovery ? graph.recovery.clone() : null,
-  }
-}
 
 const maximumMarketEntries = 20
 const maximumMarketInputs = 2500
@@ -158,18 +135,8 @@ function rootsOf({ transfers, settlement, purchase }: ReturnType<typeof readPack
 
 export function prepareMarketPackage(value: Record<string, unknown>) {
   const graph = readPackage(value)
-  const roots = rootsOf(graph)
 
-  preparedPackages.set(graph.request, {
-    kind: graph.request.kind,
-    expectedSpendSats: graph.request.expectedSpendSats,
-    psbts: [...graph.request.psbts],
-    parents: [...graph.request.parents],
-    graph,
-    rootOutpoints: roots.rootOutpoints,
-  })
-
-  return { request: graph.request, ...roots }
+  return { request: graph.request, ...rootsOf(graph) }
 }
 
 export type PreparedMarketPackage = ReturnType<typeof prepareMarketPackage>
@@ -178,18 +145,8 @@ export function reviewMarketPackage(
   request: MarketPackage,
   context: MarketPackageContext,
 ): MarketPackageReview {
-  const cached = preparedPackages.get(request)
-  const matches =
-    cached !== undefined &&
-    request.version === 1 &&
-    request.kind === cached.kind &&
-    request.expectedSpendSats === cached.expectedSpendSats &&
-    Array.isArray(request.psbts) &&
-    Array.isArray(request.parents) &&
-    sameStrings(request.psbts, cached.psbts) &&
-    sameStrings(request.parents, cached.parents)
-  const graph = matches ? cloneGraph(cached.graph) : readPackage(request)
-  const rootOutpoints = matches ? cached.rootOutpoints : rootsOf(graph).rootOutpoints
+  const graph = readPackage(request)
+  const { rootOutpoints } = rootsOf(graph)
 
   const { review, signing } = graph.recovery
     ? checkMarketListing(graph.transfers, graph.settlement, graph.recovery, context)

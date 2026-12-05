@@ -53,7 +53,7 @@ export type OpenProposal = {
   pathIndex: number
   path: SpendPath
   checked: CheckedTransaction
-  request: PsbtRequest // the member's own rebuild, filled for the path
+  request: PsbtRequest // base rebuild request; psbt is filled when no signatures are posted, updated by collectSignatures otherwise
   funding: ReadonlyMap<string, string> // each wsh coin's funding transaction, by txid
   collected: CollectedSignatures
   skipped: number // signatures events that didn't verify

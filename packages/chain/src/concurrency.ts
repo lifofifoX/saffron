@@ -37,7 +37,7 @@ export async function mapWithConcurrency<Item, Result>(
         results[position] = await map(items[position] as Item, controller.signal)
       } catch (error) {
         nextPosition = items.length
-        controller.abort(error)
+        controller.abort()
         throw error
       }
     }

@@ -18,7 +18,7 @@ type InputUpdate = Parameters<Transaction['addInput']>[0]
 
 export type InputUpdateCache = {
   scriptsByKey: Map<string, { publicKey: Uint8Array; script: Uint8Array; scriptHex: string }>
-  strippedByTxid: Map<string, Uint8Array>
+  strippedByTxid: Map<string, { rawHex: string; stripped: Uint8Array }>
 }
 
 export function createInputUpdateCache(): InputUpdateCache {
@@ -166,11 +166,11 @@ function strippedPrevious(
 ): Uint8Array {
   const cached = cache?.strippedByTxid.get(txid)
 
-  if (cached) return cached
+  if (cached && cached.rawHex === previousTransactionHex) return cached.stripped
 
   const stripped = withoutWitnesses(hex.decode(previousTransactionHex))
 
-  cache?.strippedByTxid.set(txid, stripped)
+  cache?.strippedByTxid.set(txid, { rawHex: previousTransactionHex, stripped })
 
   return stripped
 }

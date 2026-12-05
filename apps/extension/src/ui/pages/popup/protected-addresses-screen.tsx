@@ -96,7 +96,7 @@ export function ProtectedAddressesScreen({
       <p class="text-sm text-content-muted">{primaryNote}</p>
       <ul class={`flex flex-col p-1.5 ${groupClass}`}>
         {addresses.map((entry, position) => (
-          <li key={entry.index} class={deferredRowClass}>
+          <li key={entry.index} class={entry.index === shown ? undefined : deferredRowClass}>
             <AddressRow
               entry={entry}
               place={position + 1}

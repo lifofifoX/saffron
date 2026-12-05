@@ -53,7 +53,8 @@ export async function lockStartTimes(
     if (previousBlockHash === null) throw new Error('A coin in the genesis block has no lock start')
 
     const parentMedian =
-      blockMedianTimes.get(previousBlockHash) ?? (await blockOf(previousBlockHash)).medianTime
+      (startedIn === generation ? blockMedianTimes.get(previousBlockHash) : undefined) ??
+      (await blockOf(previousBlockHash)).medianTime
 
     times.set(hash, parentMedian)
     if (startedIn === generation) lockStarts.set(hash, parentMedian)

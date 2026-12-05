@@ -780,12 +780,13 @@ function parseOutpoint(outpoint: string): { txid: string; vout: number } {
   const separator = outpoint.indexOf(':')
   const txid = separator === -1 ? outpoint : outpoint.slice(0, separator)
 
-  if (!txidPattern.test(txid)) throw new Error(`${outpoint} is not an outpoint`)
+  if (separator === -1 || !txidPattern.test(txid)) throw new Error(`${outpoint} is not an outpoint`)
 
-  const rest = separator === -1 ? '' : outpoint.slice(separator + 1)
+  const rest = outpoint.slice(separator + 1)
   const nextSeparator = rest.indexOf(':')
+  const indexText = nextSeparator === -1 ? rest : rest.slice(0, nextSeparator)
 
-  return { txid, vout: Number(nextSeparator === -1 ? rest : rest.slice(0, nextSeparator)) }
+  return { txid, vout: /^\d+$/.test(indexText) ? Number(indexText) : Number.NaN }
 }
 
 function toSpender(raw: RawOutspend, baseUrl: string): OutputSpender | null {

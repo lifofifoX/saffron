@@ -51,7 +51,7 @@ export function isValidFeeRate(feeRate: number): boolean {
   return feeRate >= minimumFeeRate && feeRate <= maximumFeeRate
 }
 
-const maximumFeeRateText = '5,000'
+const maximumFeeRateText = String(maximumFeeRate).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 
 export const feeRateRange = `Enter a rate from ${minimumFeeRate} to ${maximumFeeRateText} sat/vB`
 

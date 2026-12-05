@@ -10,7 +10,14 @@ import {
   type WalletNetwork,
   type WalletSnapshot,
 } from '../../shared/wallet-types'
-import { onLock, requireSession, sessionSealKey, type UnlockedSession } from '../services/session'
+import {
+  onLock,
+  requireSameSession,
+  requireSession,
+  sessionSealKey,
+  type UnlockedSession,
+  watchForLock,
+} from '../services/session'
 import { fillWalletTotals } from '../services/wallet-totals'
 import {
   readStorage,
@@ -145,10 +152,17 @@ export function restoreSnapshots(
   walletIds: string[],
   knownSession?: UnlockedSession,
 ): Promise<void> {
-  restoring ??= inTurn(() => restore(walletIds, knownSession)).catch((error: unknown) => {
-    restoring = null
-    throw error
-  })
+  if (!restoring) {
+    const lockedSince = watchForLock()
+    const run = inTurn(() => restore(walletIds, knownSession, lockedSince)).catch(
+      (error: unknown) => {
+        if (restoring === run) restoring = null
+        throw error
+      },
+    )
+
+    restoring = run
+  }
 
   return restoring
 }
@@ -212,7 +226,13 @@ function inTurn<Result>(step: () => Promise<Result>): Promise<Result> {
   return next
 }
 
-async function restore(walletIds: string[], knownSession?: UnlockedSession): Promise<void> {
+async function restore(
+  walletIds: string[],
+  knownSession: UnlockedSession | undefined,
+  lockedSince: () => boolean,
+): Promise<void> {
+  if (knownSession) requireSameSession(lockedSince)
+
   const session = knownSession ?? (await requireSession())
   const slots = slotsOf(walletIds)
   const inSession = await storedKeys('session', slots.map(sessionKey))
@@ -224,6 +244,9 @@ async function restore(walletIds: string[], knownSession?: UnlockedSession): Pro
     readStorageEntries<SealedBox>('local', missing.map(sealedKey)),
     sessionSealKey(session),
   ])
+
+  requireSameSession(lockedSince)
+
   const totalsByNetwork = new Map<WalletNetwork, [string, string][]>()
   let restoreError: unknown
   let hasRestoreError = false
@@ -242,6 +265,8 @@ async function restore(walletIds: string[], knownSession?: UnlockedSession): Pro
           purposeOf(slot),
           sealed,
         )
+
+        requireSameSession(lockedSince)
 
         if (opened.format !== snapshotFormat) {
           await removeStorage('local', key)
@@ -266,7 +291,7 @@ async function restore(walletIds: string[], knownSession?: UnlockedSession): Pro
     hasRestoreError = true
   }
 
-  if (totalsByNetwork.size > 0) {
+  if (totalsByNetwork.size > 0 && !lockedSince()) {
     const totalSteps = [...totalsByNetwork].map(([network, entries]) =>
       fillWalletTotals(network, entries),
     )
@@ -276,6 +301,7 @@ async function restore(walletIds: string[], knownSession?: UnlockedSession): Pro
   }
 
   if (hasRestoreError) throw restoreError
+  requireSameSession(lockedSince)
 }
 
 // Waits for every step, then fails with the first failure, so none of them still writes once a
@@ -321,15 +347,14 @@ function keptAlongside(others: StoredSnapshot[], characters: number): StoredSnap
 async function forgetSlots(slots: Slot[]): Promise<void> {
   if (slots.length === 0) return
 
-  for (const slot of slots) {
-    sealedDigests.delete(sealedKey(slot))
-    notifyChanged(slot)
-  }
+  for (const slot of slots) sealedDigests.delete(sealedKey(slot))
 
   await Promise.all([
     removeStorage('session', slots.map(sessionKey)),
     removeStorage('local', slots.map(sealedKey)),
   ])
+
+  for (const slot of slots) notifyChanged(slot)
 }
 
 function slotsOf(walletIds: string[]): Slot[] {

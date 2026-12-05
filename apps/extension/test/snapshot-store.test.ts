@@ -5,6 +5,7 @@ import { handlers } from '../src/background/handlers'
 import { appState } from '../src/background/services/app-state'
 import { lock, requireSession, unlock } from '../src/background/services/session'
 import { syncActiveWallet } from '../src/background/services/sync'
+import { resetVault } from '../src/background/services/vault-reset'
 import {
   addPrivateKeyWallet,
   removeWallet,
@@ -12,6 +13,7 @@ import {
   selectWallet,
 } from '../src/background/services/wallets'
 import { keptSnapshotCharacters, storeSnapshot } from '../src/background/state/snapshot-store'
+import { hasCachedWalletState } from '../src/background/state/state-store'
 import { readStorage } from '../src/background/storage/extension-storage'
 import { localKeys, sessionKeys } from '../src/shared/storage-keys'
 import { snapshotFormat, type WalletSnapshot } from '../src/shared/wallet-types'
@@ -134,6 +136,47 @@ describe('kept snapshots', () => {
     expect(answered.vault.unlocked).toBe(false)
     expect(answered.activeWalletId).toBeNull()
     expect(answered.wallets).toEqual([])
+  })
+
+  it('answers app.state locked without caching erased state when resetVault lands mid-read', async () => {
+    await lock()
+    await unlock(vaultPassword)
+
+    const originalGet = fakeBrowser.storage.local.get.bind(fakeBrowser.storage.local)
+    let enteredRead = () => {}
+    const readEntered = new Promise<void>((resolve) => {
+      enteredRead = resolve
+    })
+    let releaseRead = () => {}
+    const readBlocked = new Promise<void>((resolve) => {
+      releaseRead = resolve
+    })
+    let held = false
+
+    vi.spyOn(fakeBrowser.storage.local, 'get').mockImplementation(async (keys) => {
+      const result = await originalGet(keys)
+      if (
+        !held &&
+        Array.isArray(keys) &&
+        (keys as readonly string[]).includes(localKeys.walletState)
+      ) {
+        held = true
+        enteredRead()
+        await readBlocked
+      }
+      return result
+    })
+
+    const reading = appState()
+
+    await readEntered
+    await resetVault()
+    releaseRead()
+
+    const answered = await reading
+
+    expect(answered.vault.unlocked).toBe(false)
+    expect(hasCachedWalletState()).toBe(false)
   })
 
   it('keep every wallet synced, however many, for a switch back', async () => {
