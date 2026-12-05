@@ -158,14 +158,18 @@ describe('a wallet the list keeps a copy of', () => {
   })
 
   describe('on its page', () => {
-    let shown: { build: WalletBuild; kept: KeptCheck }
+    let shown: { build: WalletBuild; kept: KeptCheck; buildAgain: () => void }
 
     // The two as the wallet's page wires them.
     function Wallet({ slotKeys }: { slotKeys: string[] }) {
       const { build, retry, compiled } = useBuiltWallet(setup, slotKeys, [])
       const built = build.kind === 'built' ? build.wallet.record : null
 
-      shown = { build, kept: useKeptCheck('secret', setup, slotKeys, built, compiled, retry) }
+      shown = {
+        build,
+        kept: useKeptCheck('secret', setup, slotKeys, built, compiled, retry),
+        buildAgain: retry,
+      }
 
       return null
     }
@@ -212,6 +216,21 @@ describe('a wallet the list keeps a copy of', () => {
 
       await act(() => {
         if (shown.kept.kind === 'failed') shown.kept.retry()
+      })
+      await vi.waitFor(() => expect(shown.build.kind).toBe('built'))
+
+      expect(shown.kept.kind).toBe('kept')
+      expect(compilePolicy).toHaveBeenCalledTimes(2)
+    })
+
+    // The check holds the compile the build was made from, so a build made again is checked again.
+    it("is checked again when the build's own Try again compiles it again", async () => {
+      vi.mocked(compilePolicy).mockRejectedValueOnce(stopped)
+      await showWallet()
+      await vi.waitFor(() => expect(shown.kept.kind).toBe('failed'))
+
+      await act(() => {
+        shown.buildAgain()
       })
       await vi.waitFor(() => expect(shown.build.kind).toBe('built'))
 

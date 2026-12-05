@@ -1,3 +1,4 @@
+import { defaultEndpoints, networkForMode } from '@saffron/chain/default-endpoints'
 import { describe, expect, it } from 'vitest'
 import { portalHeaders } from '../content-security-policy'
 
@@ -50,8 +51,10 @@ describe("the portal's _headers", () => {
 
   it('lets the engine compile, and the page reach only its own origin and the chain servers', () => {
     const [policy] = rulesOf(portalHeaders('production', [])).get('/*') ?? []
+    const { esploraUrl, ordUrl } = defaultEndpoints[networkForMode('production')]
+    const chainServers = [...new Set([esploraUrl, ordUrl].map((url) => new URL(url).origin))]
 
-    expect(policy).toContain("script-src 'self' 'wasm-unsafe-eval'")
-    expect(policy).toContain("connect-src 'self' https://")
+    expect(policy).toContain("script-src 'self' 'wasm-unsafe-eval';")
+    expect(policy).toContain(`; connect-src 'self' ${chainServers.join(' ')};`)
   })
 })
