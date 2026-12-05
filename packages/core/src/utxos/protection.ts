@@ -213,24 +213,24 @@ export function absoluteLockRemaining(after: number, tip: ChainTip): RelativeLoc
   return { kind: 'time', seconds: Math.max(0, lock.time + 1 - tip.tipMedianTime) }
 }
 
+// The rule's two halves, which isProtected asks and protectionReasons names.
 function isRuleProtected(utxo: WalletUtxo): boolean {
-  if (utxo.role === 'single') return carriesInscriptions(utxo)
-  if (utxo.role === 'ordinals') return true
-
-  return utxo.spend.kind === 'script' && carriesInscriptions(utxo)
+  return laneProtects(utxo) || assetsProtect(utxo)
 }
 
 function ruleReasons(utxo: WalletUtxo): ProtectionReason[] {
-  if (utxo.role === 'single') return assetReasons(utxo)
-  if (utxo.spend.kind === 'script') return [...laneReasons(utxo), ...assetReasons(utxo)]
+  const reasons: ProtectionReason[] = []
 
-  return laneReasons(utxo)
+  if (laneProtects(utxo)) reasons.push('ordinals-address')
+  if (assetsProtect(utxo)) reasons.push('inscription')
+
+  return reasons
 }
 
-function laneReasons(utxo: WalletUtxo): ProtectionReason[] {
-  return utxo.role === 'ordinals' ? ['ordinals-address'] : []
+function laneProtects(utxo: WalletUtxo): boolean {
+  return utxo.role === 'ordinals'
 }
 
-function assetReasons(utxo: WalletUtxo): ProtectionReason[] {
-  return carriesInscriptions(utxo) ? ['inscription'] : []
+function assetsProtect(utxo: WalletUtxo): boolean {
+  return (utxo.role === 'single' || utxo.spend.kind === 'script') && carriesInscriptions(utxo)
 }

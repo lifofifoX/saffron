@@ -69,12 +69,20 @@ export function validateImport(source: { mnemonic: string } | { privateKey: stri
 }
 
 export async function requireActiveWallet(): Promise<WalletRecord> {
+  return (await requireActiveWalletState()).record
+}
+
+// The active wallet and the state it was read from, in one read.
+export async function requireActiveWalletState(): Promise<{
+  state: WalletState
+  record: WalletRecord
+}> {
   const state = await loadWalletState()
   const record = state.wallets.find((wallet) => wallet.id === state.activeWalletId)
 
   if (!record) throw new Error('Add a wallet first')
 
-  return record
+  return { state, record }
 }
 
 // Records saved before master fingerprints were kept on recovery phrases get theirs once unlocked.

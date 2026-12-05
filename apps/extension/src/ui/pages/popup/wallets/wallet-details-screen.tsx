@@ -64,24 +64,16 @@ export function WalletDetailsScreen({ walletId }: { walletId: string }) {
   // The wallet is shared in a portal from another tab, which changes what this screen offers: a
   // wallet at a portal takes its key names from there. A screen left open meanwhile reads the
   // wallet again when it is back in sight, or back in use: the side panel stays in sight beside
-  // the portal's tab all along. Coalesce back-to-back visibilitychange + focus events in one turn.
+  // the portal's tab all along.
   useEffect(() => {
-    let queued = false
-    let active = true
     const readAgain = () => {
-      if (document.hidden || queued) return
-      queued = true
-      queueMicrotask(() => {
-        queued = false
-        if (active && !document.hidden) setLoads((count) => count + 1)
-      })
+      if (!document.hidden) setLoads((count) => count + 1)
     }
 
     document.addEventListener('visibilitychange', readAgain)
     window.addEventListener('focus', readAgain)
 
     return () => {
-      active = false
       document.removeEventListener('visibilitychange', readAgain)
       window.removeEventListener('focus', readAgain)
     }

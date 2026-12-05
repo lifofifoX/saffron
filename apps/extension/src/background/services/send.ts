@@ -62,7 +62,7 @@ import { LockedError, requireSameSession, requireSession, watchForLock } from '.
 import { coinKeys, wipeKeys } from './signing-keys'
 import { type ReviewPlace, StaleReviewError, staleError } from './stale-review'
 import { invalidateSync, readTransaction, recentSyncResult, type SyncResult } from './sync'
-import { requireActiveWallet } from './wallets'
+import { requireActiveWallet, requireActiveWalletState } from './wallets'
 
 export type RequireSiteGrant = () => Promise<unknown>
 
@@ -284,10 +284,8 @@ export async function confirmableWallet(
   if (pending.needsRecipientCheck && !recipientChecked) throw new Error(uncheckedRecipientMessage)
   await requireFreshPlan(pending.createdAt, place)
 
-  const state = await loadWalletState()
-  const record = state.wallets.find((wallet) => wallet.id === state.activeWalletId)
+  const { state, record } = await requireActiveWalletState()
 
-  if (!record) throw new Error('Add a wallet first')
   if (record.id !== pending.walletId) throw staleError('The active wallet changed.', place)
 
   const accountState = accountStateFor(state, pending.walletId, pending.network)

@@ -57,8 +57,12 @@ export function parseAnswer<Value>(text: string): Value {
   }
 }
 
+export function withoutTrailingSlashes(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, '')
+}
+
 export function joinUrl(baseUrl: string, path: string): string {
-  return `${baseUrl.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`
+  return `${withoutTrailingSlashes(baseUrl)}/${path.replace(/^\/+/, '')}`
 }
 
 export function redirectMessageFrom(server: string): string {

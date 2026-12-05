@@ -31,6 +31,8 @@ export default defineConfig({
     return {
       name: 'Saffron',
       description: 'Bitcoin wallet with first-class ordinals support',
+      // The build's target below: an older Chrome is refused at install, not left unable to parse it.
+      minimum_chrome_version: '129',
       permissions: ['storage', 'alarms', 'idle', 'offscreen', 'clipboardWrite'],
       host_permissions: hostPermissions(mode),
       // Custom endpoints ask for their own hosts when they are saved.

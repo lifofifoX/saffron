@@ -11,6 +11,7 @@ import {
   requestText,
   type TrackChainRead,
   untrackedRead,
+  withoutTrailingSlashes,
 } from './http'
 
 export type OrdStatus = {
@@ -85,7 +86,8 @@ export function createOrdClient(
   timeoutMilliseconds = defaultTimeoutMilliseconds,
   trackRead: TrackChainRead = untrackedRead,
 ): OrdClient {
-  const trimmedBaseUrl = baseUrl.replace(/\/+$/, '')
+  const trimmedBaseUrl = withoutTrailingSlashes(baseUrl)
+  const previewPrefix = ordPreviewPrefix(baseUrl)
 
   async function requestJson<Value>(path: string, init: RequestInit): Promise<Value> {
     const url = `${trimmedBaseUrl}/${path}`
@@ -251,7 +253,7 @@ export function createOrdClient(
     },
 
     previewUrl(id) {
-      return `${trimmedBaseUrl}/preview/${id}`
+      return `${previewPrefix}${id}`
     },
   }
 }

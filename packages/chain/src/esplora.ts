@@ -13,6 +13,7 @@ import {
   requestText,
   type TrackChainRead,
   untrackedRead,
+  withoutTrailingSlashes,
 } from './http'
 import { checkTipAge } from './stale-tip'
 
@@ -166,7 +167,7 @@ export function createEsploraClient(
   retryDelaysMilliseconds = defaultRetryDelaysMilliseconds,
   trackRead: TrackChainRead = untrackedRead,
 ): EsploraClient {
-  const trimmedBaseUrl = baseUrl.replace(/\/+$/, '')
+  const trimmedBaseUrl = withoutTrailingSlashes(baseUrl)
   const trackHex: TrackChainRead = (read) => trackRead(read, 'transaction-hex')
   const inFlightTransactions = new Map<string, Promise<VerifiedTransaction>>()
 
