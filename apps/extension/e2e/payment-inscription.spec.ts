@@ -108,5 +108,7 @@ test('moves an inscription off a payment address to the ordinals address', async
   await page.getByRole('button', { name: 'Done' }).click()
   await page.reload()
   await expect(page.getByTestId('protected-balance')).toHaveText('0.0001', { timeout: 20_000 })
-  await expect(inscription).not.toContainText('Payment')
+  // The sent screen's sync lists no inscription while the move waits for a block, so Home may have
+  // left Inscriptions, and offers it again once a sync finds the inscription where it went.
+  await expect(await showInscription(page, inscriptionId)).not.toContainText('Payment')
 })
