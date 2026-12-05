@@ -1,15 +1,22 @@
 import { useSignal } from '@preact/signals'
 import { Notice } from '@saffron/ui'
-import { useEffect, useLayoutEffect } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks'
 import { lazyScreen, loadingScreens, loadWhenIdle } from '../../components/lazy-screen'
+import { ScreenPlaceContext } from '../../hooks/screen-place'
 import { markOnce } from '../../performance-marks'
 import { watchFocus } from '../../session/focus'
 import { lockFailure, watchLock, watchLockShortcut } from '../../session/lock'
 import { watchUserActivity } from '../../session/user-activity'
-import { appState, errorMessage, refreshAppState, watchSnapshots } from '../../stores/app'
+import {
+  activeSyncTarget,
+  appState,
+  errorMessage,
+  refreshAppState,
+  watchSnapshots,
+} from '../../stores/app'
 import { watchDrafts } from '../../stores/draft-lifetime'
 import { cancelAskedPopupMemory } from '../../stores/early-state'
-import { currentScreen, onboardingScreens, type Screen } from '../../stores/navigation'
+import { currentScreen, homePlace, onboardingScreens, type Screen } from '../../stores/navigation'
 import { restorePopupMemory, watchPopupMemory } from '../../stores/popup-memory'
 import { watchShownAddress } from '../../stores/receive-addresses'
 import { cancelSend } from '../../stores/send-cancel'
@@ -179,6 +186,7 @@ export function PopupApp({ remembers = true }: { remembers?: boolean }) {
       {markFailure.value && <FailureNotice message={markFailure.value} />}
       <div class="min-h-0 flex-1">
         <ScreenView screen={screen} />
+        <KeptHome />
       </div>
     </div>
   )
@@ -192,10 +200,34 @@ function FailureNotice({ message }: { message: string }) {
   )
 }
 
+// Home stays on the page, hidden, behind the screens opened from it, so Back shows it as it was
+// left: scrolled to the same place, with the same lists shown whole and the inscriptions it had
+// drawn. It is put there the first time it is in front, so a popup that opens again on a send
+// draws no Home behind it, and stays while it is on the stack and the wallet is the same. A lock
+// takes the whole page, and Home with it.
+function KeptHome() {
+  const place = homePlace.value
+  const target = activeSyncTarget.value ?? ''
+  const opened = useRef<string | null>(null)
+
+  if (place === 'front') opened.current = target
+  else if (place === null || opened.current !== target) opened.current = null
+
+  if (place === null || opened.current === null) return null
+
+  return (
+    <div key={target} hidden={place !== 'front'} class="h-full">
+      <ScreenPlaceContext.Provider value={place}>
+        <HomeScreen />
+      </ScreenPlaceContext.Provider>
+    </div>
+  )
+}
+
 function ScreenView({ screen }: { screen: Screen }) {
   switch (screen.name) {
     case 'home':
-      return <HomeScreen />
+      return null
     case 'receive':
       return <ReceiveScreen />
     case 'send':

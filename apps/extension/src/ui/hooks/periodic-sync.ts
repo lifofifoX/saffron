@@ -13,13 +13,16 @@ export const syncIntervals = {
   receiving: sendingSyncMilliseconds,
 }
 
-export function usePeriodicSync(purpose: keyof typeof syncIntervals): void {
+// A screen kept on the page behind another takes no turns, and syncs as it comes back in front.
+export function usePeriodicSync(purpose: keyof typeof syncIntervals, inFront = true): void {
   const walletId = activeWallet.value?.id
   const network = appState.value?.settings.network
   const intervalMilliseconds = syncIntervals[purpose]
 
   // The first sync starts as the screen mounts, not a paint later, which an effect waits for.
   useLayoutEffect(() => {
+    if (!inFront) return
+
     let skippedTurn = false
 
     const turn = () => {
@@ -51,5 +54,5 @@ export function usePeriodicSync(purpose: keyof typeof syncIntervals): void {
       clearInterval(interval)
       document.removeEventListener('visibilitychange', backInSight)
     }
-  }, [walletId, network, intervalMilliseconds])
+  }, [walletId, network, intervalMilliseconds, inFront])
 }

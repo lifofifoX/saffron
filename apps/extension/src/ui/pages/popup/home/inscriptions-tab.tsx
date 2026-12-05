@@ -12,6 +12,7 @@ import { type CollectionSort, sortCollections } from '../../../format/collection
 import { moreInscriptionsMessage } from '../../../format/inscriptions'
 import { useCollections } from '../../../hooks/collections'
 import { useFirstRows } from '../../../hooks/first-rows'
+import { useScreenPlace } from '../../../hooks/screen-place'
 import {
   storeCollectionSort,
   storedCollectionSort,
@@ -45,8 +46,9 @@ export function InscriptionsTab() {
     () => (grouped ? heldOf(grouped, inscriptions) : null),
     [grouped, inscriptions],
   )
+  const inFront = useScreenPlace() === 'front'
 
-  useCollections()
+  useCollections(inFront)
 
   return (
     <div class="flex flex-col gap-4 pt-1.5">

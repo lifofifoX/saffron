@@ -12,9 +12,11 @@ import {
 import { esploraUnreachableMessage, syncActiveWallet } from '../src/background/services/sync'
 import type { OperationRequest, OperationResponse } from '../src/messaging/operations'
 import { hoverCloseMilliseconds } from '../src/ui/components/menu'
+import { ScreenPlaceContext } from '../src/ui/hooks/screen-place'
 import { AddressCopyMenu, closeMilliseconds } from '../src/ui/pages/popup/home/address-copy-menu'
 import { HomeScreen } from '../src/ui/pages/popup/home/home-screen'
 import { appState, refreshAppState, resetSyncTracking, syncWallet } from '../src/ui/stores/app'
+import type { ScreenPlace } from '../src/ui/stores/navigation'
 import { watchShownAddress } from '../src/ui/stores/receive-addresses'
 import type { FakeChain } from './fake-chain'
 import {
@@ -430,6 +432,30 @@ describe("the header's copy menu", () => {
     await open()
 
     expect(requestsFor(requests, 'wallet.receiveAddresses')).toBe(3)
+  })
+
+  it('asks for nothing while Home is kept behind another screen, and asks again once it is back', async () => {
+    const { requests, held } = holdSyncs(() => ({ ok: true, result: receiveAddresses() }))
+    const menuAt = (place: ScreenPlace) =>
+      h(ScreenPlaceContext.Provider, { value: place }, h(AddressCopyMenu, {}))
+
+    await show(menuAt('front'))
+    await open()
+
+    expect(requestsFor(requests, 'wallet.receiveAddresses')).toBe(1)
+
+    await show(menuAt('behind'))
+    syncWallet()
+    await settle()
+    held.shift()?.respond({ ok: true, result: walletSnapshot({ syncedAt: 2 }) })
+    await settle()
+
+    expect(requestsFor(requests, 'wallet.receiveAddresses')).toBe(1)
+
+    await show(menuAt('front'))
+    await settle()
+
+    expect(requestsFor(requests, 'wallet.receiveAddresses')).toBe(2)
   })
 
   it('waits for a fresh read every time it opens', async () => {

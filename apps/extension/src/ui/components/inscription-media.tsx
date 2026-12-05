@@ -1,7 +1,7 @@
 import { fetchWithoutRedirects } from '@saffron/chain'
 import { Button, shortInscriptionId } from '@saffron/ui'
 import type { ComponentChild } from 'preact'
-import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import {
   contentRendering,
   type InscriptionVariant,
@@ -14,6 +14,7 @@ import {
 import type { SnapshotInscription } from '../../shared/wallet-types'
 import { contentKind, inscriptionLabel } from '../format/inscriptions'
 import { useNearView } from '../hooks/near-view'
+import { useScreenPlace } from '../hooks/screen-place'
 import { frameGeneration, requestSvgDraw, svgShowing } from '../stores/sandbox-frames'
 import { clearStall } from '../stores/stalled-inscriptions'
 import { palette, theme } from '../stores/theme'
@@ -36,10 +37,27 @@ type InscriptionFrameProps = {
   onFailure: () => void
 }
 
+type SandboxFrameProps = InscriptionFrameProps & {
+  onDrawn: (drawn: boolean) => void // true once the page has finished, false as the frame goes
+}
+
 const frameClass = 'aspect-square w-full overflow-hidden rounded-group bg-surface-raised'
 
-export function InscriptionMedia({ inscription, variant }: InscriptionMediaProps) {
+// Whether the content didn't load. A tile and a coin row's square offer no Try again, so one that
+// failed asks for the content again as a screen kept behind another comes back in front.
+function useLoadFailure(): [boolean, (failed: boolean) => void] {
   const [failed, setFailed] = useState(false)
+  const inFront = useScreenPlace() === 'front'
+
+  useEffect(() => {
+    if (inFront) setFailed(false)
+  }, [inFront])
+
+  return [failed, setFailed]
+}
+
+export function InscriptionMedia({ inscription, variant }: InscriptionMediaProps) {
+  const [failed, setFailed] = useLoadFailure()
   const rendering = contentRendering(inscription.contentType)
   const contentType = inscription.contentType ?? ''
   const showing = rendering === 'svg' ? svgShowing(inscription.id) : 'drawable'
@@ -123,7 +141,7 @@ export function InscriptionMedia({ inscription, variant }: InscriptionMediaProps
 
 // A coin row's square: the image itself, else what kind of content it is.
 export function InscriptionIcon({ inscription }: { inscription: ThumbnailInscription }) {
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useLoadFailure()
   const rendering = contentRendering(inscription.contentType)
   const mark = (
     <span class="font-mono text-[9px] font-semibold">{contentKind(inscription.contentType)}</span>
@@ -171,23 +189,48 @@ function actioned(media: ComponentChild, label: string, onClick: () => void) {
 // again under a new key. So does a change of theme or palette, which would otherwise load the page
 // again in the same frame, where an SVG being drawn could no longer answer.
 function InscriptionFrame(props: InscriptionFrameProps) {
-  const { target, near } = useNearView<HTMLSpanElement>()
+  const { target, near, lookAgain } = useNearView<HTMLSpanElement>()
 
   return (
     <span ref={target} class="block size-full">
-      {near && <NearSandboxFrame {...props} />}
+      {near && <NearSandboxFrame {...props} lookAgain={lookAgain} />}
     </span>
   )
 }
 
 // Reads frameGeneration, theme and palette only once the tile has come near the view, so tiles
 // that have never come near hold none of those subscriptions.
-function NearSandboxFrame(props: InscriptionFrameProps) {
+//
+// A screen kept on the page behind another is hidden, and its frames with it. One that has drawn
+// stays, so the screen comes back with its inscriptions shown. One still loading goes, and none is
+// made while the screen is hidden, where a change of theme would make one: a hidden frame has no
+// size, and an SVG drawn in it would be drawn at none. Behind a send every frame goes (section 12
+// of architecture.md). A tile whose frame went is watched again when the screen is back in front,
+// and framed once it is near what the page shows, so a list scrolled through frames what it shows
+// then, not every tile it ever did.
+function NearSandboxFrame({
+  lookAgain,
+  ...props
+}: InscriptionFrameProps & { lookAgain: () => void }) {
   const generation = frameGeneration.value
+  const place = useScreenPlace()
+  const [drawnFrame, setDrawnFrame] = useState<string | null>(null)
+  const frameWent = useRef(false)
+  const frame = generation === null ? null : `${generation} ${theme.value} ${palette.value}`
 
-  if (generation === null) return null
+  if (place === 'behind-send' || (place === 'behind' && drawnFrame !== frame)) {
+    frameWent.current = true
+  }
 
-  return <SandboxFrame key={`${generation} ${theme.value} ${palette.value}`} {...props} />
+  useLayoutEffect(() => {
+    if (place === 'front' && frameWent.current) lookAgain()
+  }, [place])
+
+  if (frame === null || frameWent.current) return null
+
+  return (
+    <SandboxFrame key={frame} {...props} onDrawn={(drawn) => setDrawnFrame(drawn ? frame : null)} />
+  )
 }
 
 // One shared window listener routes sandbox completion replies by frame window, removing each
@@ -240,7 +283,14 @@ function watchSandboxFinish(target: Window, onFinish: () => void): () => void {
 // Only the detail view's frame takes focus or clicks; a dialog would otherwise focus a tile's
 // frame as it opens. A frame takes content only as it loads, so a caller showing another
 // inscription in its place keys it.
-function SandboxFrame({ inscription, url, rendering, variant, onFailure }: InscriptionFrameProps) {
+function SandboxFrame({
+  inscription,
+  url,
+  rendering,
+  variant,
+  onFailure,
+  onDrawn,
+}: SandboxFrameProps) {
   const frame = useRef<HTMLIFrameElement>(null)
   const [ready, setReady] = useState(false)
   const [delivery] = useState(() => ({
@@ -308,6 +358,16 @@ function SandboxFrame({ inscription, url, rendering, variant, onFailure }: Inscr
       delivery.content = null
     }
   }, [delivery])
+
+  // Before paint, so a screen that opens in the frame this one drew in, or left in, finds what
+  // has drawn as it is.
+  useLayoutEffect(() => {
+    if (!ready) return
+
+    onDrawn(true)
+
+    return () => onDrawn(false)
+  }, [ready])
 
   return (
     <span class="relative block size-full">
