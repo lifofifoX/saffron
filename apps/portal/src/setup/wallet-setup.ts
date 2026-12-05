@@ -28,15 +28,47 @@ export type BuiltWallet = CompiledWallet & {
   keyNames: string[] // what each key shows, by its position in the descriptor
 }
 
+// The setup compiled with a key in every slot. The first to ask starts the compile and the rest
+// are given that one, so the check against the list's copy and the build that follows it compile
+// the wallet once between them.
+export type SetupCompile = () => Promise<WalletAnalysis>
+
+// null while a slot has no key.
+export function compileOnce(
+  setup: SetupEvent,
+  slotKeys: readonly (string | null)[],
+): SetupCompile | null {
+  const keys = slotKeys.flatMap((key) => (key === null ? [] : [key]))
+
+  if (keys.length < slotKeys.length) return null
+
+  let compiling: Promise<WalletAnalysis> | null = null
+
+  return () => {
+    compiling ??= compilePolicy({
+      text: compileTextOf(setup.text),
+      keys,
+      context: setup.context,
+      network: setup.network,
+    })
+
+    return compiling
+  }
+}
+
 // Every member runs this on their own copy of the events, so a wrong portal or relay shows up as
 // different addresses on someone's screen.
-export async function buildWallet(setup: SetupEvent, keys: string[]): Promise<CompiledWallet> {
-  const analysis = await compilePolicy({
-    text: compileTextOf(setup.text),
-    keys,
-    context: setup.context,
-    network: setup.network,
-  })
+export async function buildWallet(
+  setup: SetupEvent,
+  compiled: SetupCompile,
+): Promise<CompiledWallet> {
+  // The tip is read while the engine works and awaited after it, so what the engine throws still
+  // comes first, and a failed read stays handled until then.
+  const tipRead = createEsploraClient(esploraUrl(setup.network)).tip(setup.network)
+
+  tipRead.catch(() => undefined)
+
+  const analysis = await compiled()
   const [ordinals, payment] = await deriveAddresses({
     descriptor: analysis.descriptor,
     network: setup.network,
@@ -46,7 +78,7 @@ export async function buildWallet(setup: SetupEvent, keys: string[]): Promise<Co
 
   if (!ordinals || !payment) throw new Error('The engine derived no addresses')
 
-  const tip = chainTipOf(await createEsploraClient(esploraUrl(setup.network)).tip(setup.network))
+  const tip = chainTipOf(await tipRead)
   const problem = chainProblem(setup, tip)
 
   if (problem) throw new Error(problem)

@@ -1551,6 +1551,9 @@ A handoff, in `?open=<handoff>` and the methods that take one, is a one-time val
   It runs the engine in a Web Worker and stops the worker when compiling runs over 20 seconds (counted from when the worker starts the call, so loading the module and waiting behind other calls don't count), starting a fresh one for the next call, since compiling some policies takes very long.
   Calls stopped along with that compile say the engine stopped.
   Its other calls have no limit, since the wallet's limits and the size nodes relay bound their work, and a limit would only stop a large view on a slow machine.
+  The worker starts when a signed-in page first shows, while the account's list is read (`startEngine` in `apps/portal/src/engine/engine-client.ts`, from `SignedIn` in `ui/app.tsx`), so the first page that calls the engine waits only for what is left of its load.
+  It compiles the module as it arrives (`WebAssembly.compileStreaming` in `engine-worker.ts`), which whatever serves the portal's files must send as `application/wasm`, as the Worker and Vite's servers do.
+  A load that fails with no call waiting for it is dropped with its worker, and the first call loads the engine as it would have with no early start.
   It reads the tip height from Esplora in the browser.
   It talks to the relay at its own origin, since one Worker serves both (**Relay** below); its dev and preview servers pass the relay's paths (`relayPaths`) on to the local relay on 8787.
   A build runs one network, mainnet (section 14), so **New miniscript wallet** asks for none and no page names one.
@@ -1601,6 +1604,7 @@ A handoff, in `?open=<handoff>` and the methods that take one, is a one-time val
   So once its page has been opened, the link stays held to the wallet when Saffron keeps another link for it, or names it no more.
   So under a link whose wallet the list keeps, or Saffron names, nothing of a wallet is read or shown until the copy says it is the one (`isKeptWallet` in `apps/portal/src/setup/kept-wallet.ts`, asked by the page through `useKeptCheck` and by the start page's `summarizeWallet`).
   With every key in, it is when the engine compiles it to the copy's descriptor, with no chain read that could fail; still missing keys, only the copy being set up again looks like it, that setup with the copy's own key in each slot filled so far, so **Set it up again** stopped halfway can still be finished with **Add key**.
+  That compile is the one the wallet is then built from: the check and the build share it, so the engine compiles the wallet once for both (`compileOnce` in `apps/portal/src/setup/wallet-setup.ts`).
   Anything else is another wallet: other keys or terms, one the engine refuses to compile, or events with no setup among them, whether the portal reads them or not (`isTakenWithoutSetup`), since the relay replays those ahead of anything the member posts and the copy couldn't be set up again under the link.
   Only a link that holds nothing at all reads **Gone from the portal**.
   The engine failing itself, not loaded or stopped under another call, is no answer: the page shows that error with **Try again**, and the row reads that it couldn't be read (`EngineUnavailableError` in `apps/portal/src/engine/engine-client.ts`).
@@ -1815,6 +1819,7 @@ A handoff, in `?open=<handoff>` and the methods that take one, is a one-time val
   It shows the total with its coin and inscription counts and, as Saffron's Home does, what is available, pending (unconfirmed or not yet indexed by ord) and protected (`balancesOf` in core).
   Coins follow the extension's rules: confirmed only, receive 0 and inscribed coins protected, coinbase maturity.
   **Check again** reads everything again, and so does a new proposal; signatures and cancels only view the proposals again against the last read (`spendingLoader`).
+  Esplora's fee estimates are asked for while the wallet is read, and what the read throws is the error shown when both fail (`readChain` in `apps/portal/src/spend/spending.ts`); the build reads Esplora's tip the same way, while the engine compiles and derives (`buildWallet`).
   A read that fails says which server failed it, since Esplora and ord fail apart.
 
 ### Proposals and signing
@@ -2032,6 +2037,10 @@ A handoff, in `?open=<handoff>` and the methods that take one, is a one-time val
   So the index vouches for nothing it lists: it can leave a backup out, but it can't file one under a tag the reveal lacks, nor change what the reveal holds.
 - **Content Security Policy.** The portal's build writes `_headers`, which the Worker applies to the portal's files: scripts and workers only from the portal itself (plus WASM), connections only to its own origin, where the relay answers (`'self'` covers its WebSockets too), and the build's Esplora and ord servers, no frames, forms or base URL, no referrer and `nosniff`.
   `Cross-Origin-Opener-Policy: same-origin` goes with it, so a page that opened the portal's tab keeps no handle to send it on to an invite link.
+  The same file has a browser keep each file under `assets/` for a year without asking for it again (`Cache-Control: public, max-age=31536000, immutable`), since Vite names every file there by its contents: the scripts, the worker, the engine's module, the stylesheet and the fonts.
+  Each of those files has a rule of its own (`portalHeaders` in `apps/portal/content-security-policy.ts`): the Worker's rules go by path, and it answers a path with no file with the portal's page, which one rule for the folder would have a browser keep too, at the address of a file another build wrote.
+  The page itself, at every other path, is asked for again on each visit, as the Worker serves a file with no such rule.
+  Known low: `_headers` holds 100 rules and Wrangler drops the rest with a warning, so past that many files the others are asked for again on each visit.
 - **Hosting.** One Cloudflare Worker with Durable Objects serves the portal and the relay, so anyone can run their own (`docs/self-hosting.md`).
   `pnpm --filter @saffron/relay deploy:worker` builds the mainnet portal and deploys it with `PORTAL_ORIGIN`, the origin the Worker answers at, which every sign-in text names (`apps/relay/scripts/deploy.sh`).
   Locally `pnpm --filter @saffron/relay dev` runs it on 8787, behind the portal's dev server, and `dev:worker` runs it on 8788 as a portal of one's own would run, with the portal's last build, its own storage and `PORTAL_ORIGIN` set to that address.
@@ -2050,6 +2059,8 @@ A handoff, in `?open=<handoff>` and the methods that take one, is a one-time val
   The docs are VitePress over `docs/` itself, under `/docs`: `publishedPages` in `apps/site/.vitepress/config.ts` names the pages it publishes and their order in the sidebar (`index.md`, `developers.md`, `provider-api.md`, `self-hosting.md` and `recover.md`), and no other file under `docs/` reaches the build.
   A link from a published page to a doc that isn't published goes to that file in the repository (`linkToRepository`).
   `pnpm --filter @saffron/site build` copies the homepage into `apps/site/dist`, bundles its script there as `index.js` (esbuild) and builds the docs into `dist/docs`, and stops at a page VitePress can't compile or a dead link; the package's `test` is that build, so `pnpm test` runs it.
+  The docs' build ends by adding a rule to `dist/_headers` for each file under `docs/assets`, which VitePress names by its contents, so a browser keeps it for a year without asking for it again (`buildEnd` in `.vitepress/config.ts`), each by a rule of its own as the portal's files are (**Content Security Policy** above), since this Worker answers a path with no file with its 404 page.
+  The pages, and the homepage's files, which have plain names, are asked for again on each visit.
   `preview` serves the build as the Worker does on `127.0.0.1:5230`, `dev` serves the docs alone with reloads on `127.0.0.1:5209/docs/`, and `deploy:worker` builds and deploys.
   The homepage's **Add to Chrome** is marked **Soon** and does nothing until Saffron is in the Chrome Web Store (planned), and its **Source** link and the docs' links into the repository answer only once the repository is public (planned).
 - **Untrusted by design.** Neither the portal nor the relay is trusted with funds: each member's wallet reviews and signs on its own.

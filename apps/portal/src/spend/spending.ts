@@ -85,8 +85,14 @@ async function readChain(
   network: MiniscriptNetwork,
   readers: ChainReaders,
 ): Promise<ChainRead> {
+  // The fee estimates are asked for while the wallet is read and awaited after it, so what the
+  // read throws still comes first, and a failed ask stays handled until then.
+  const estimates = readers.esplora.feeEstimates()
+
+  estimates.catch(() => undefined)
+
   const read = await readWallet(analysis, network, readers)
-  const fees = feeOptionsOf(await readers.esplora.feeEstimates(), network)
+  const fees = feeOptionsOf(await estimates, network)
 
   checkFeeOptions(fees)
 
