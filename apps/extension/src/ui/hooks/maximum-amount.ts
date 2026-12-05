@@ -1,7 +1,8 @@
 import { type MaximumAmount, unknownMaximum } from '@saffron/ui'
 import { useEffect, useState } from 'preact/hooks'
 import type { OperationMap } from '../../messaging/operations'
-import { errorMessage, perform, snapshot } from '../stores/app'
+import { errorMessage, perform, snapshotSyncedAt } from '../stores/app'
+import { picksKey } from './read-ahead'
 
 type MaximumRequest = OperationMap['send.maximumBitcoin']['request']
 
@@ -10,8 +11,10 @@ type MaximumRequest = OperationMap['send.maximumBitcoin']['request']
 // not far enough to ask.
 export function useMaximumAmount(request: MaximumRequest | null): MaximumAmount {
   const [maximum, setMaximum] = useState(unknownMaximum)
-  const key = request && JSON.stringify(request)
-  const syncedAt = snapshot.value?.syncedAt
+  const key = request
+    ? `${request.recipient}:${request.feeRate}:${request.pathIndex ?? ''}:${picksKey(request.coins)}`
+    : null
+  const syncedAt = snapshotSyncedAt.value
 
   useEffect(() => {
     if (!request) {

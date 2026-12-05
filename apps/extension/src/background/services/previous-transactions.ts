@@ -13,6 +13,7 @@ import {
   needsPreviousTransaction,
   needsPreviousTransactionToBuild,
   outpointOf,
+  stripTransactionWitnesses,
   type TransactionPlan,
   type VerifiedPreviousOutput,
   type WalletUtxo,
@@ -114,13 +115,29 @@ export async function withPreviousTransactions(
   plan: TransactionPlan,
   network: WalletNetwork,
 ): Promise<TransactionPlan> {
-  const missing = plan.inputs.filter(
-    (utxo) => planReadsPreviousTransaction(utxo) && !utxo.previousTransactionHex,
-  )
+  const missing = missingPlanPreviousTransactions(plan)
 
   if (missing.length === 0) return plan
 
   return attachPreviousTransactions(plan, await fetchPreviousTransactions(missing, network))
+}
+
+// Populates `keptTransactions` for the inputs coin selection picked without rebuilding the PSBT.
+export async function warmPreviousTransactions(
+  plan: TransactionPlan,
+  network: WalletNetwork,
+): Promise<void> {
+  const missing = missingPlanPreviousTransactions(plan)
+
+  if (missing.length === 0) return
+
+  await fetchPreviousTransactions(missing, network)
+}
+
+function missingPlanPreviousTransactions(plan: TransactionPlan): WalletUtxo[] {
+  return plan.inputs.filter(
+    (utxo) => planReadsPreviousTransaction(utxo) && !utxo.previousTransactionHex,
+  )
 }
 
 // The amount check alone, for a plan whose PSBT stays with Saffron's own signing: each funding
@@ -180,20 +197,22 @@ async function verifyAndFetchCoinPreviousTransactions(
   await mapWithConcurrency([...groups], requestConcurrency, async ([txid, inputs]) => {
     const coins = inputs.map(({ utxo }) => utxo)
     const attached = coins.find((coin) => coin.previousTransactionHex)?.previousTransactionHex
-    const needsAttachment = coins.some((coin) => needsHex(coin) && !coin.previousTransactionHex)
     const unconfirmed = coins.some((coin) => coin.confirmations === 0)
+    const kept = !attached && !unconfirmed ? keptTransactions.get(txid) : undefined
+    const knownHex = attached ?? kept
+    const needsAttachment = coins.some((coin) => needsHex(coin) && !coin.previousTransactionHex)
     const missing = coins.some((coin) => !verifiedOutputs.has(outpointOf(coin)))
     const fetched =
-      !attached && (needsAttachment || unconfirmed || missing)
+      !knownHex && (needsAttachment || unconfirmed || missing)
         ? await fetchParent(txid, needsAttachment)
         : undefined
-    const parent = attached ?? fetched?.transaction
+    const parent = knownHex ?? fetched?.transaction
 
     // Always check a supplied or fetched parent against its txid, even when its outputs were cached.
     const checked = checkPreviousTransaction(inputs, parent, parent ? undefined : verifiedOutputs)
     for (const [point, output] of checked)
       rememberTransactionOutput(point, output, startedGeneration)
-    const raw = attached ?? fetched?.raw
+    const raw = knownHex ?? fetched?.raw
     if (needsAttachment && raw !== undefined) attachments.set(txid, raw)
   })
 
@@ -238,11 +257,12 @@ function keptTransactionHex(
 
   const read = esplora
     .transactionHex(txid)
-    .then((hex) => {
+    .then((raw) => {
+      const stripped = stripTransactionWitnesses(raw)
       // A read that began before a lock or a change of servers is not kept after it.
-      if (startedGeneration === cacheGeneration) keptTransactions.keep(txid, hex)
+      if (startedGeneration === cacheGeneration) keptTransactions.keep(txid, stripped)
 
-      return hex
+      return stripped
     })
     .finally(() => {
       if (transactionReads.get(txid) === read) transactionReads.delete(txid)

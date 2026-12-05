@@ -9,6 +9,9 @@ import {
   openAppMessage,
   outdatedAppMessage,
 } from './ledger-errors'
+import { canUseLedger } from './support'
+
+export { canUseLedger }
 
 export type LedgerLibrary = typeof import('@ledgerhq/ledger-bitcoin')
 
@@ -117,10 +120,6 @@ export async function sessionOver(
   await checkLedgerApp(session)
 
   return session
-}
-
-export function canUseLedger(): boolean {
-  return 'hid' in navigator
 }
 
 export async function checkLedgerApp({ client, network }: LedgerSession): Promise<void> {

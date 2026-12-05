@@ -6,8 +6,8 @@ export function transactionIdOf(transactionHex: string): string {
 }
 
 // Each input's outpoint, txid:vout, in input order.
-export function inputOutpoints(transactionHex: string): string[] {
-  const transaction = readRawTransaction(transactionHex)
+export function inputOutpoints(source: string | Transaction): string[] {
+  const transaction = typeof source === 'string' ? readRawTransaction(source) : source
 
   return Array.from({ length: transaction.inputsLength }, (_, position) => {
     const { txid, index } = transaction.getInput(position)
@@ -35,9 +35,11 @@ export function hasFinalizedInputs(psbtBase64: string): boolean {
     allowUnknownOutputs: true,
   })
 
-  return Array.from({ length: transaction.inputsLength }, (_, position) =>
-    transaction.getInput(position),
-  ).some(hasFinalScript)
+  for (let position = 0; position < transaction.inputsLength; position += 1) {
+    if (hasFinalScript(transaction.getInput(position))) return true
+  }
+
+  return false
 }
 
 export function readRawTransaction(transactionHex: string): Transaction {

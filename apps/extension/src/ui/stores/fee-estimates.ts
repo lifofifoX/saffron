@@ -1,5 +1,7 @@
 import type { FeeOptions } from '@saffron/chain'
+import { browser } from 'wxt/browser'
 import { endpointsFor } from '../../config/network'
+import { sessionKeys } from '../../shared/storage-keys'
 import { browsingSyncMilliseconds } from '../../shared/sync-age'
 import { appState, perform } from './app'
 
@@ -16,6 +18,7 @@ const readAheadMilliseconds = browsingSyncMilliseconds / 2
 
 let last: Estimate | null = null
 let reading: Reading | null = null
+let cacheGeneration = 0
 
 export function recentFeeOptions(): FeeOptions | null {
   return ratesNoOlderThan(freshMilliseconds)
@@ -27,8 +30,14 @@ export function estimateFees(): Promise<FeeOptions> {
 
   if (reading?.source === source) return reading.answer
 
+  const startedGeneration = cacheGeneration
   const answer = perform('fees.estimate', null).then((options) => {
-    if (source) last = { source, options, at: Date.now() }
+    if (source && startedGeneration === cacheGeneration && appState.peek()?.vault.unlocked) {
+      const estimate: Estimate = { source, options, at: Date.now() }
+
+      last = estimate
+      browser.storage.session.set({ [sessionKeys.feeEstimates]: estimate }).catch(() => undefined)
+    }
 
     return options
   })
@@ -44,16 +53,51 @@ export function estimateFees(): Promise<FeeOptions> {
 }
 
 // Home reads the rates ahead, as it opens and after its syncs, so Send opens with them. Send shows
-// its own failure.
+// its own failure. Reopening the popup within the TTL hydrates from session storage first so a
+// fresh popup doesn't refetch unchanged rates immediately.
 export function prefetchFees(): void {
   if (ratesNoOlderThan(readAheadMilliseconds)) return
+
+  if (last === null) {
+    const source = currentSource()
+
+    if (source) {
+      const startedGeneration = cacheGeneration
+
+      browser.storage.session
+        .get(sessionKeys.feeEstimates)
+        .then((entry) => {
+          if (startedGeneration !== cacheGeneration || !appState.peek()?.vault.unlocked) return
+
+          const stored = entry[sessionKeys.feeEstimates] as Estimate | undefined
+
+          if (
+            stored &&
+            stored.source === source &&
+            Date.now() - stored.at <= freshMilliseconds &&
+            (last === null || stored.at > last.at)
+          ) {
+            last = stored
+          }
+          if (!ratesNoOlderThan(readAheadMilliseconds)) estimateFees().catch(() => undefined)
+        })
+        .catch(() => {
+          if (startedGeneration !== cacheGeneration || !appState.peek()?.vault.unlocked) return
+
+          estimateFees().catch(() => undefined)
+        })
+      return
+    }
+  }
 
   estimateFees().catch(() => undefined)
 }
 
 export function forgetFeeEstimates(): void {
+  cacheGeneration += 1
   last = null
   reading = null
+  browser.storage.session.remove(sessionKeys.feeEstimates).catch(() => undefined)
 }
 
 function ratesNoOlderThan(milliseconds: number): FeeOptions | null {

@@ -1,39 +1,95 @@
 import { HDKey } from '@scure/bip32'
 import type { BitcoinNetwork, ExtendedKeyVersions } from '../networks'
 
+const hardenedOffset = 0x80000000
+
 export function extendedPublicKeyAt(seed: Uint8Array, path: string): string {
+  return extendedPublicKeysAt(seed, [path])[0] as string
+}
+
+export function extendedPublicKeysAt(seed: Uint8Array, paths: readonly string[]): string[] {
+  return withDerivedNodes(seed, paths, (node) => node.publicExtendedKey)
+}
+
+// The compressed public key at each path, from one master key, reusing shared BIP32 prefixes.
+export function publicKeysAt(seed: Uint8Array, paths: readonly string[]): Uint8Array[] {
+  return withDerivedNodes(seed, paths, (node, path) => {
+    const publicKey = node.publicKey
+
+    if (!publicKey) throw new Error(`No public key at ${path}`)
+
+    return publicKey
+  })
+}
+
+function withDerivedNodes<Value>(
+  seed: Uint8Array,
+  paths: readonly string[],
+  read: (node: HDKey, path: string) => Value,
+): Value[] {
   const master = HDKey.fromMasterSeed(seed)
+  const prefixes = new Map<string, HDKey>()
 
   try {
-    const node = master.derive(path)
-    const extendedPublicKey = node.publicExtendedKey
+    return paths.map((path) => {
+      const node = deriveNode(master, prefixes, path)
 
-    node.wipePrivateData()
-
-    return extendedPublicKey
+      try {
+        return read(node, path)
+      } finally {
+        if (node !== master && !prefixes.has(path)) node.wipePrivateData()
+      }
+    })
   } finally {
+    for (const node of prefixes.values()) node.wipePrivateData()
     master.wipePrivateData()
   }
 }
 
-// The compressed public key at each path, from one master key.
-export function publicKeysAt(seed: Uint8Array, paths: readonly string[]): Uint8Array[] {
-  const master = HDKey.fromMasterSeed(seed)
+function deriveNode(master: HDKey, prefixes: Map<string, HDKey>, path: string): HDKey {
+  if (path === 'm') return master
 
-  try {
-    return paths.map((path) => {
-      const node = master.derive(path)
-      const publicKey = node.publicKey
+  const cached = prefixes.get(path)
 
-      if (node !== master) node.wipePrivateData()
+  if (cached) return cached
+  if (!path.startsWith('m/')) return master.derive(path)
 
-      if (!publicKey) throw new Error(`No public key at ${path}`)
+  const segments = path.slice(2).split('/')
+  let current = master
+  let prefix = 'm'
 
-      return publicKey
-    })
-  } finally {
-    master.wipePrivateData()
+  for (let position = 0; position < segments.length; position += 1) {
+    const segment = segments[position] as string
+    const nextPrefix = `${prefix}/${segment}`
+    const known = prefixes.get(nextPrefix)
+
+    if (known) {
+      current = known
+      prefix = nextPrefix
+      continue
+    }
+
+    const child = deriveStep(current, segment)
+
+    if (position < segments.length - 1) prefixes.set(nextPrefix, child)
+
+    current = child
+    prefix = nextPrefix
   }
+
+  return current
+}
+
+function deriveStep(parent: HDKey, segment: string): HDKey {
+  const hardened = segment.endsWith("'")
+  const digits = hardened ? segment.slice(0, -1) : segment
+  const index = digits.length > 0 ? Number(digits) : -1
+
+  if (!Number.isInteger(index) || index < 0 || index >= hardenedOffset) {
+    return parent.derive(`m/${segment}`)
+  }
+
+  return parent.deriveChild(hardened ? index + hardenedOffset : index)
 }
 
 // Standard accounts keep their keys as xpub on every network, while a Ledger's test app reads and
@@ -104,34 +160,21 @@ function chainNode(extendedPublicKey: string, chain: number): HDKey {
   return node
 }
 
-// One copy per path, so wiping the map wipes every key it handed out. Paths sharing a parent, such
-// as one chain's addresses, derive that parent from the seed once.
+// One copy per path, so wiping the map wipes every key it handed out. Paths sharing prefixes, such
+// as one account's chains, derive each shared prefix from the seed once.
 export function privateKeysAt(seed: Uint8Array, paths: readonly string[]): Map<string, Uint8Array> {
-  const master = HDKey.fromMasterSeed(seed)
-  const parents = new Map<string, HDKey>()
+  const uniquePaths = [...new Set(paths)]
   const privateKeys = new Map<string, Uint8Array>()
 
   try {
-    for (const path of new Set(paths)) {
-      const step = path.lastIndexOf('/')
-      const parentPath = path.slice(0, step)
-      const parent = parents.get(parentPath) ?? master.derive(parentPath)
-
-      parents.set(parentPath, parent)
-
-      const node = parent.derive(`m${path.slice(step)}`)
-
+    withDerivedNodes(seed, uniquePaths, (node, path) => {
       if (!node.privateKey) throw new Error(`No private key at ${path}`)
 
       privateKeys.set(path, node.privateKey.slice())
-      node.wipePrivateData()
-    }
+    })
   } catch (error) {
     for (const privateKey of privateKeys.values()) privateKey.fill(0)
     throw error
-  } finally {
-    for (const parent of parents.values()) parent.wipePrivateData()
-    master.wipePrivateData()
   }
 
   return privateKeys

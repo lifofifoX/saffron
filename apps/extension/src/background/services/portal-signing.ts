@@ -63,18 +63,16 @@ export async function signInToPortal(
   text: string,
 ): Promise<PortalSignIn> {
   const state = await loadWalletState()
-  const wallets: PortalWallet[] = []
-
-  for (const wallet of miniscriptWalletsOf(state.wallets, walletId, origin)) {
-    wallets.push({
+  const wallets: PortalWallet[] = await Promise.all(
+    miniscriptWalletsOf(state.wallets, walletId, origin).map(async (wallet) => ({
       walletId: wallet.id,
       name: wallet.name,
       network: wallet.network,
       inviteLink: wallet.inviteLink ?? null,
       // The portal holds each link to the wallet Saffron keeps it for.
       backup: wallet.inviteLink ? await recordBackup(wallet) : null,
-    })
-  }
+    })),
+  )
 
   return withSeed(walletId, (seed) => {
     const keys = portalKeys(seed, origin)
@@ -111,6 +109,8 @@ export async function seedHolding(
   network: BitcoinNetwork,
 ): Promise<MnemonicWalletRecord | null> {
   for (const seed of await mnemonicWallets()) {
+    if (seed.fingerprint && seed.fingerprint !== key.fingerprint) continue
+
     const holds = await withSeed(seed.id, (secret) => holdsKey(secret, key, network))
 
     if (holds) return seed

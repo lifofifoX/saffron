@@ -1,6 +1,6 @@
-import { base64, hex } from '@scure/base'
+import { hex } from '@scure/base'
 import { Transaction } from '@scure/btc-signer'
-import { parseAddress } from '../addresses/parse'
+import { decodeAddressScript } from '../addresses/parse'
 import { addressOfScript } from '../addresses/script-address'
 import type { BitcoinNetwork } from '../networks'
 import {
@@ -13,14 +13,13 @@ import {
 } from '../utxos/protection'
 import { outpointOf, type ScriptPath, type WalletUtxo } from '../utxos/types'
 import { sumValues } from './amounts'
-import { createPlan, type PlannedOutput, type TransactionPlan } from './plan'
+import { buildPlan, type PlannedOutput, type TransactionPlan } from './plan'
 import {
   estimateVirtualSize,
   isValidFeeRate,
   maximumStandardVirtualSize,
   oversizedMessage,
 } from './size'
-import { transactionIdOf } from './transaction-id'
 
 // Where an address sits in the wallet, as far as the reader has derived it. The index counts
 // along its lane: ordinals i, payment receive i, change i.
@@ -62,7 +61,7 @@ export function planFromTransaction(check: TransactionCheck): CheckedTransaction
   const virtualSize = estimateVirtualSize({
     inputs: inputs.map((input) => input.spend),
     outputTypes: outputs.planned.map(
-      (output) => parseAddress(output.address, check.network).outputType,
+      (output) => decodeAddressScript(output.address, check.network).outputType,
     ),
   })
 
@@ -96,16 +95,16 @@ export function planFromTransaction(check: TransactionCheck): CheckedTransaction
     }
   }
 
-  const plan = createPlan({
+  const { plan, transaction: built } = buildPlan({
     inputs,
     outputs: outputs.planned,
     feeRate,
     virtualSize,
     network: check.network,
   })
-  const txid = transactionIdOf(check.transactionHex)
+  const txid = transaction.id
 
-  if (Transaction.fromPSBT(base64.decode(plan.psbtBase64)).id !== txid) {
+  if (built.id !== txid) {
     throw new Error("This isn't the transaction this wallet's coins and spend path build")
   }
 

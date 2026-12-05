@@ -76,8 +76,9 @@ async function register(request: Request, env: Env, network: BuildNetwork): Prom
   if (!backup || backup.tags.length > maximumWalletKeys) return failure(400, notBackupMessage)
 
   try {
+    const uniqueTags = [...new Set(backup.tags)]
     const added = await Promise.all(
-      backup.tags.map((tag) =>
+      uniqueTags.map((tag) =>
         tagStub(env, network, tag).add(inscriptionId, reveal.confirmed, esploraUrl),
       ),
     )
@@ -96,9 +97,10 @@ async function lookUp(request: Request, env: Env, network: BuildNetwork): Promis
     return failure(400, unreadableLookupMessage)
   }
 
-  const lists = await Promise.all(tags.map((tag) => tagStub(env, network, tag).list()))
+  const uniqueTags = [...new Set(tags)]
+  const lists = await Promise.all(uniqueTags.map((tag) => tagStub(env, network, tag).list()))
   const lookup: BackupLookup = {
-    filed: Object.fromEntries(tags.map((tag, position) => [tag, lists[position] ?? []])),
+    filed: Object.fromEntries(uniqueTags.map((tag, position) => [tag, lists[position] ?? []])),
   }
 
   return Response.json(lookup)

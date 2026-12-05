@@ -32,6 +32,9 @@ type Row =
 // collection are.
 export function InscriptionsTab() {
   const [sort, setSort] = useState<CollectionSort>(storedCollectionSort)
+
+  useCollections(useScreenPlace() === 'front')
+
   const { inscriptions, elsewhere, beyond } = listedInscriptions.value
   const kept = listedCollections.value
   const grouped = kept?.groups.length ? kept : null
@@ -46,9 +49,6 @@ export function InscriptionsTab() {
     () => (grouped ? heldOf(grouped, inscriptions) : null),
     [grouped, inscriptions],
   )
-  const inFront = useScreenPlace() === 'front'
-
-  useCollections(inFront)
 
   return (
     <div class="flex flex-col gap-4 pt-1.5">

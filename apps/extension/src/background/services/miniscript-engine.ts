@@ -18,5 +18,5 @@ async function fetchEngine(): Promise<void> {
 
   if (!response.ok) throw new Error(`The miniscript engine did not load (${response.status})`)
 
-  loadMiniscript(await WebAssembly.compile(await response.arrayBuffer()))
+  loadMiniscript(await WebAssembly.compileStreaming(response))
 }

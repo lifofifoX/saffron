@@ -2,7 +2,7 @@ import { hex } from '@scure/base'
 import { OutScript, p2tr, p2tr_ms, SigHash, type Transaction } from '@scure/btc-signer'
 import { equalBytes } from '@scure/btc-signer/utils.js'
 import { toXOnlyPublicKey } from '../addresses/taproot'
-import type { WalletUtxo } from '../utxos/types'
+import { outpointOf, type WalletUtxo } from '../utxos/types'
 import {
   checkInputFields,
   isFreshPayment,
@@ -18,12 +18,14 @@ import {
 } from './market-check'
 import { readMarketTransfer, requireParentInput, sameBytes } from './market-transfer'
 import { marketTransactionWarnings, marketTransferWarnings } from './market-warnings'
+import { createInputUpdateCache } from './psbt'
 
 function passthroughPolicy(
   settlement: Transaction,
   index: number,
   coin: WalletUtxo,
   transfer: MarketTransfer,
+  tweakedByKey: Map<string, Uint8Array>,
 ) {
   const input = settlement.getInput(index)
 
@@ -45,7 +47,12 @@ function passthroughPolicy(
 
   requireMarket(coin.spend.kind === 'key', 'Missing listing key')
 
-  const seller = p2tr(toXOnlyPublicKey(hex.decode(coin.spend.publicKey))).tweakedPubkey
+  let seller = tweakedByKey.get(coin.spend.publicKey)
+
+  if (!seller) {
+    seller = p2tr(toXOnlyPublicKey(hex.decode(coin.spend.publicKey))).tweakedPubkey
+    tweakedByKey.set(coin.spend.publicKey, seller)
+  }
 
   requireMarket(
     parsed.type === 'tr_ms' &&
@@ -80,7 +87,11 @@ export function checkMarketListing(
   recovery: Transaction,
   context: MarketPackageContext,
 ) {
-  const transfers = parents.map((parent) => readMarketTransfer(parent, context, true))
+  const walletCoins = new Map(context.coins.map((coin) => [outpointOf(coin), coin]))
+  const paymentSet = new Set(context.paymentAddresses)
+  const keyCache = createInputUpdateCache()
+  const tweakedByKey = new Map<string, Uint8Array>()
+  const transfers = parents.map((parent) => readMarketTransfer(parent, context, true, walletCoins))
   const count = transfers.length
   const warnings = marketTransferWarnings(transfers)
 
@@ -103,7 +114,7 @@ export function checkMarketListing(
   const signing = transfers.map((transfer) => ({
     transaction: transfer.transaction,
     signers: transfer.coins.map((coin, index) =>
-      ordinarySigner(transfer.transaction, index, coin, context),
+      ordinarySigner(transfer.transaction, index, coin, context, keyCache),
     ),
   }))
   const outputs = transfers.map((transfer, index) => {
@@ -112,11 +123,11 @@ export function checkMarketListing(
     requireParentInput(sale, index, transfer, 0)
     requireParentInput(recovery, index, transfer, 0)
 
-    const policy = passthroughPolicy(sale, index, coin, transfer)
+    const policy = passthroughPolicy(sale, index, coin, transfer, tweakedByKey)
     const output = marketEntry(saleOutputs, index)
 
     requireMarket(
-      output.address && isFreshPayment(context, output.address),
+      output.address && isFreshPayment(context, output.address, paymentSet),
       'A listing must pay a fresh wallet address',
     )
     const carrier = marketEntry(transfer.outputs, 0).value

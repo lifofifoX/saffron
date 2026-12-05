@@ -18,6 +18,8 @@ effect(() => {
   if (failure.peek()?.target !== shown) failure.value = null
 })
 
+const emptyActivity: ActivityList = { activity: [], more: false }
+
 // What Activity lists: the last sync's transactions, then the older ones read that the sync doesn't
 // list. The sync's are the newer word on its own, so a pending one only the older read lists has
 // been replaced or dropped, and is left out.
@@ -25,7 +27,7 @@ export const listedActivity = computed<ActivityList>(() => {
   const current = snapshot.value
   const loaded = older.value
 
-  if (!current) return { activity: [], more: false }
+  if (!current) return emptyActivity
   if (loaded?.target !== activeSyncTarget.value) {
     return { activity: current.activity, more: current.moreActivity }
   }

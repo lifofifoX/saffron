@@ -1,6 +1,14 @@
 import { effect, signal } from '@preact/signals'
 import { pageKeys } from '../../shared/storage-keys'
-import { type Palette, showTheme, storedPalette, storedTheme, type Theme } from './stored-theme'
+import {
+  type Palette,
+  palettes,
+  showTheme,
+  storedPalette,
+  storedTheme,
+  type Theme,
+  themes,
+} from './stored-theme'
 
 export const themeLabels: Record<Theme, string> = {
   dark: 'Dark',
@@ -16,12 +24,25 @@ export const paletteLabels: Record<Palette, string> = {
 export const theme = signal<Theme>('dark')
 export const palette = signal<Palette>('mulberry')
 
-// Every open page follows a choice made on any of them.
+// Every open page follows a choice made on any of them. Reads from the root dataset when
+// `startPage` already applied the stored choice so mount avoids duplicate localStorage reads.
 export function watchTheme(): void {
-  theme.value = storedTheme()
-  palette.value = storedPalette()
+  const { theme: currentTheme, palette: currentPalette } = document.documentElement.dataset
 
-  effect(() => showTheme(theme.value, palette.value))
+  theme.value = themes.find((candidate) => candidate === currentTheme) ?? storedTheme()
+  palette.value = palettes.find((candidate) => candidate === currentPalette) ?? storedPalette()
+
+  effect(() => {
+    const nextTheme = theme.value
+    const nextPalette = palette.value
+
+    if (
+      document.documentElement.dataset.theme !== nextTheme ||
+      document.documentElement.dataset.palette !== nextPalette
+    ) {
+      showTheme(nextTheme, nextPalette)
+    }
+  })
 
   window.addEventListener('storage', (event) => {
     if (event.key === pageKeys.theme) theme.value = storedTheme()

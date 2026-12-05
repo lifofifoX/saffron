@@ -12,7 +12,6 @@ export async function resetVault(): Promise<void> {
   await stateUpdatesSettled()
   await snapshotUpdatesSettled()
   await sessionUpdatesSettled()
-  await clearStorage('local')
-  await clearStorage('session')
+  await Promise.all([clearStorage('local'), clearStorage('session')])
   await lock()
 }

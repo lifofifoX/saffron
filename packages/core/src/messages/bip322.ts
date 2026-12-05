@@ -194,13 +194,14 @@ function verifiesSegwit(
   if (witness.length !== 2 || !signature || !publicKey) return false
   if (publicKey.length !== compressedKeyLength || signature.at(-1) !== SigHash.ALL) return false
 
+  if (!equalBytes(scriptOutput(publicKey, 'p2wpkh', network).script, scriptPubKey)) return false
+
   const sighash = toSign.preimageWitnessV0(0, segwitScriptCode(scriptPubKey), SigHash.ALL, 0n)
-  const verifies = secp256k1.verify(signature.subarray(0, -1), sighash, publicKey, {
+
+  return secp256k1.verify(signature.subarray(0, -1), sighash, publicKey, {
     prehash: false,
     format: 'der',
   })
-
-  return verifies && equalBytes(scriptOutput(publicKey, 'p2wpkh', network).script, scriptPubKey)
 }
 
 // The key path's signature alone, by the output key: 64 bytes with SIGHASH_DEFAULT, or 65 ending

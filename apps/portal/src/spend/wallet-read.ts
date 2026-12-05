@@ -55,11 +55,8 @@ export async function readWallet(
   { esplora, ord }: ChainReaders,
 ): Promise<WalletRead> {
   const lanes = derivedLanes(analysis.descriptor, network)
-
-  await lanes.derive('receive', [ordinalsIndex])
-
   const [receive, change] = await Promise.all([
-    usedOnLane(esplora, lanes, 'receive'),
+    usedOnLane(esplora, lanes, 'receive', [ordinalsIndex]),
     usedOnLane(esplora, lanes, 'change'),
   ])
   const used: UsedIndexes = { receive, change, ordinals: [] }
@@ -83,26 +80,32 @@ export async function readWallet(
 
     return { address, utxos, transactions }
   })
-  // Read after the histories, so no block they list is above the tip.
-  const tip = await esplora.tip(network)
-  const coinbases = new Set(
-    histories.flatMap(({ transactions }) =>
-      transactions.filter((transaction) => transaction.isCoinbase).map(({ txid }) => txid),
+  const coinbases = new Set<string>()
+  const unspent: { address: CoinAddress; utxo: (typeof histories)[number]['utxos'][number] }[] = []
+
+  for (const { address, utxos, transactions } of histories) {
+    for (const transaction of transactions) {
+      if (transaction.isCoinbase) coinbases.add(transaction.txid)
+    }
+
+    for (const utxo of utxos) unspent.push({ address, utxo })
+  }
+
+  // Read tip after the histories, so no block they list is above it; asset and lock-start lookups
+  // depend only on those histories and run beside it.
+  const [tip, answers, lockStarts] = await Promise.all([
+    esplora.tip(network),
+    readCoinAssets(
+      ord,
+      unspent.map(({ utxo }) => utxo),
     ),
-  )
-  const unspent = histories.flatMap(({ address, utxos }) =>
-    utxos.map((utxo) => ({ address, utxo })),
-  )
-  const answers = await readCoinAssets(
-    ord,
-    unspent.map(({ utxo }) => utxo),
-  )
-  const lockStarts = needsLockStartTimes(analysis)
-    ? await lockStartTimes(
-        esplora,
-        unspent.flatMap(({ utxo }) => (utxo.blockHash === null ? [] : [utxo.blockHash])),
-      )
-    : new Map<string, number>()
+    needsLockStartTimes(analysis)
+      ? lockStartTimes(
+          esplora,
+          unspent.flatMap(({ utxo }) => (utxo.blockHash === null ? [] : [utxo.blockHash])),
+        )
+      : Promise.resolve(new Map<string, number>()),
+  ])
   const coins = unspent.map(({ address, utxo }, position) =>
     walletCoin(
       utxo,
@@ -176,8 +179,11 @@ function coinAddress(
   chain: AddressChain,
   index: number,
 ): CoinAddress {
+  const script = lanes.at(chain, index)
+
   return {
-    address: lanes.at(chain, index).address,
+    address: script.address,
+    scriptPubKey: script.scriptPubKey,
     role: roleAt(chain, index),
     spend: {
       kind: 'script',
@@ -195,15 +201,20 @@ async function usedOnLane(
   esplora: EsploraClient,
   lanes: Lanes,
   chain: AddressChain,
+  extraFirst: readonly number[] = [],
 ): Promise<number[]> {
+  let pendingExtra = extraFirst
+
   return scanAddressChain({
     gapLimit,
     maximumAddressIndex,
     usedIndexes: [],
     addressesAt: async (indexes) => {
       const onChain = indexes.map((index) => paymentIndexOnChain(chain, index))
+      const toDerive = pendingExtra.length > 0 ? [...pendingExtra, ...onChain] : onChain
 
-      await lanes.derive(chain, onChain)
+      pendingExtra = []
+      await lanes.derive(chain, toDerive)
 
       return onChain.map((index) => lanes.at(chain, index).address)
     },

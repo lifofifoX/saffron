@@ -1,7 +1,7 @@
 import { argon2id } from 'hash-wasm'
 import { importAesKey } from './aes-gcm'
 import { randomBytes } from './bytes'
-import { decodeBase64, encodeBase64, encodeUtf8 } from './encoding'
+import { base64ByteLength, decodeBase64, encodeBase64, encodeUtf8 } from './encoding'
 import { TamperedVaultError } from './errors'
 import { isObject } from './guards'
 import type { KdfParameters, KdfSettings } from './types'
@@ -30,9 +30,9 @@ export function isKdfSettings(value: unknown): value is KdfSettings {
 export function isKdfParameters(value: unknown): value is KdfParameters {
   if (!isObject(value) || typeof value.salt !== 'string') return false
 
-  const salt = decodeBase64(value.salt)
+  const decodedLength = base64ByteLength(value.salt)
 
-  return salt !== null && salt.length >= saltLength && isKdfSettings(value)
+  return decodedLength !== null && decodedLength >= saltLength && isKdfSettings(value)
 }
 
 export function createKdfParameters(settings: KdfSettings): KdfParameters {

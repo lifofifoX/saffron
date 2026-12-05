@@ -5,17 +5,10 @@ import { assertDataKey } from './data-key'
 import { InvalidPasswordError, LastUnlockMethodError } from './errors'
 import { createKdfParameters, deriveKeyEncryptionKey } from './kdf'
 import { assertVaultRecord } from './record'
+import { minimumPasswordLength, validatePassword } from './rules'
 import type { KdfSettings, PasswordEnvelope, VaultRecord } from './types'
 
-export const minimumPasswordLength = 10
-
-export function validatePassword(password: string): string | null {
-  if ([...password.normalize('NFC')].length < minimumPasswordLength) {
-    return `Password must be at least ${minimumPasswordLength} characters`
-  }
-
-  return null
-}
+export { minimumPasswordLength, validatePassword }
 
 export async function createPasswordEnvelope(
   vaultId: string,

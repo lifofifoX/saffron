@@ -1,16 +1,71 @@
 import { Button, Notice } from '@saffron/ui'
-import { useEffect } from 'preact/hooks'
+import type { ComponentType } from 'preact'
+import { useLayoutEffect, useState } from 'preact/hooks'
 import { currentSession, type PortalSession } from '../account/session'
 import { loadWalletList, walletListState } from '../account/wallet-list'
 import { startEngine } from '../engine/engine-client'
+import { errorMessage } from './error-message'
 import { currentRoute } from './navigation'
-import { CreatePage } from './pages/create-page'
 import { HomePage } from './pages/home-page'
-import { OpenPage } from './pages/open-page'
 import { SignInPage } from './pages/sign-in-page'
-import { WalletPage } from './pages/wallet-page'
 import type { Route } from './routes'
 import { AppShell } from './shell/app-shell'
+
+function lazyPage<Props extends object>(
+  load: () => Promise<ComponentType<Props>>,
+): ComponentType<Props> {
+  let loaded: ComponentType<Props> | null = null
+  let loading: Promise<ComponentType<Props>> | null = null
+
+  function loadOnce(): Promise<ComponentType<Props>> {
+    loading ??= load()
+      .then((resolved) => {
+        loaded = resolved
+        return resolved
+      })
+      .catch((error: unknown) => {
+        loading = null
+        throw error
+      })
+
+    return loading
+  }
+
+  return function LazyPage(props: Props) {
+    const [Component, setComponent] = useState<ComponentType<Props> | null>(() => loaded)
+    const [loadError, setLoadError] = useState<string | null>(null)
+
+    useLayoutEffect(() => {
+      if (loaded) {
+        if (Component !== loaded) setComponent(() => loaded)
+        return
+      }
+
+      let current = true
+
+      loadOnce().then(
+        (resolved) => {
+          if (current) setComponent(() => resolved)
+        },
+        (caught: unknown) => {
+          if (current) setLoadError(errorMessage(caught))
+        },
+      )
+
+      return () => {
+        current = false
+      }
+    }, [])
+
+    if (loadError) return <Notice>{loadError}</Notice>
+
+    return Component ? <Component {...props} /> : null
+  }
+}
+
+const CreatePage = lazyPage(() => import('./pages/create-page').then((module) => module.CreatePage))
+const OpenPage = lazyPage(() => import('./pages/open-page').then((module) => module.OpenPage))
+const WalletPage = lazyPage(() => import('./pages/wallet-page').then((module) => module.WalletPage))
 
 // Every page needs a signed-in account, and its list of miniscript wallets read.
 export function App() {
@@ -26,12 +81,12 @@ function SignedIn({ session, route }: { session: PortalSession; route: Route }) 
   const list = walletListState.value
   const current = list.account === session.account
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     loadWalletList(session)
   }, [session])
 
   // The engine loads while the list is read, ahead of the first page that calls it.
-  useEffect(startEngine, [])
+  useLayoutEffect(startEngine, [])
 
   return (
     <AppShell session={session} route={route}>

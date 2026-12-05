@@ -44,11 +44,11 @@ export async function withFundingReads<T>(
 ): Promise<T> {
   const stopped = new AbortController()
   const active = new Set<Promise<unknown>>()
-  const waiting: (() => void)[] = []
+  const waiting: { resolve: () => void; reject: (reason: unknown) => void }[] = []
   let freeDownloads = requestConcurrency
   const track: TrackChainRead = async (read) => {
     stopped.signal.throwIfAborted()
-    const pending = read()
+    const pending = read(stopped.signal)
     active.add(pending)
     try {
       return await pending
@@ -63,18 +63,23 @@ export async function withFundingReads<T>(
 
       stopped.signal.throwIfAborted()
       if (freeDownloads > 0) freeDownloads -= 1
-      else await new Promise<void>((resolve) => waiting.push(resolve))
+      else {
+        await new Promise<void>((resolve, reject) => {
+          waiting.push({ resolve, reject })
+        })
+      }
       try {
         return await track(read)
       } finally {
         const next = waiting.shift()
-        if (next) next()
+        if (next) next.resolve()
         else freeDownloads += 1
       }
     })
   } catch (error) {
     // Abort without reusing `error` so stopped reads never mistake it for a 404 or retryable status.
     stopped.abort()
+    for (const waiter of waiting.splice(0)) waiter.reject(stopped.signal.reason)
     await Promise.allSettled(active)
     throw error
   }

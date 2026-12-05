@@ -4,6 +4,18 @@ import { base64urlnopad } from '@scure/base'
 // it to the wallet or account it belongs to.
 
 const ivLength = 12
+let encoder: TextEncoder | null = null
+let decoder: TextDecoder | null = null
+
+function textEncoder(): TextEncoder {
+  encoder ??= new TextEncoder()
+  return encoder
+}
+
+function textDecoder(): TextDecoder {
+  decoder ??= new TextDecoder()
+  return decoder
+}
 
 export async function sealJson(
   key: CryptoKey,
@@ -11,10 +23,11 @@ export async function sealJson(
   value: unknown,
 ): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(ivLength))
+  const encode = textEncoder()
   const sealed = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(additionalData) },
+    { name: 'AES-GCM', iv, additionalData: encode.encode(additionalData) },
     key,
-    new TextEncoder().encode(JSON.stringify(value)),
+    encode.encode(JSON.stringify(value)),
   )
 
   return base64urlnopad.encode(concat(iv, new Uint8Array(sealed)))
@@ -29,14 +42,14 @@ export async function openJson(
   const opened = await crypto.subtle.decrypt(
     {
       name: 'AES-GCM',
-      iv: bytes.slice(0, ivLength),
-      additionalData: new TextEncoder().encode(additionalData),
+      iv: bytes.subarray(0, ivLength),
+      additionalData: textEncoder().encode(additionalData),
     },
     key,
-    bytes.slice(ivLength),
+    bytes.subarray(ivLength),
   )
 
-  return JSON.parse(new TextDecoder().decode(opened))
+  return JSON.parse(textDecoder().decode(opened))
 }
 
 function concat(first: Uint8Array, second: Uint8Array): Uint8Array {

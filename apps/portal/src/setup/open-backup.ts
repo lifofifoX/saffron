@@ -1,5 +1,4 @@
 import { extendedKeyPublicKey, networks } from '@saffron/core'
-import { withLedger } from '@saffron/ledger'
 import { backupKeyPaths, openBackup, type WalletBackup } from '@saffron/miniscript'
 import { portalNetwork } from '../config'
 import { extendedKeyOf, keyFormatHint, normalizedKey } from './key-expression'
@@ -27,6 +26,7 @@ export function openWithKey(contents: string, key: string): OpenedBackup {
 // The Ledger's key at each path a cosigner's key may be, until one opens the backup.
 export async function openWithLedger(contents: string): Promise<OpenedBackup> {
   const paths = backupKeyPaths(contents, portalNetwork)
+  const { withLedger } = await import('@saffron/ledger')
   const opened = await withLedger(portalNetwork, 'pick', async ({ client, network }) => {
     for (const path of paths) {
       const extendedKey = await client.getExtendedPubkey(path, false)

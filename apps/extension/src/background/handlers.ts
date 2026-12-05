@@ -79,20 +79,13 @@ import {
 } from './services/wallets'
 
 export const handlers: OperationHandlers = {
-  'app.state': appState,
+  'app.state': () => appState(),
   'chain.health': handleChainHealth,
   'vault.create': withoutResult(({ password }) => createVault(password)),
   'vault.createWithPasskey': withoutResult(createVaultWithPasskey),
-  'vault.unlock': async ({ password }) => {
-    await unlock(password)
-
-    return appState()
-  },
-  'vault.unlockWithPasskey': async ({ credentialId, prfOutput }) => {
-    await unlockWithPasskey(credentialId, prfOutput)
-
-    return appState()
-  },
+  'vault.unlock': async ({ password }) => appState(await unlock(password)),
+  'vault.unlockWithPasskey': async ({ credentialId, prfOutput }) =>
+    appState(await unlockWithPasskey(credentialId, prfOutput)),
   'vault.confirmIdentity': withoutResult(({ proof }) => confirmIdentity(proof)),
   'vault.addPasskey': withoutResult(({ passkey, proof }) => addPasskey(passkey, proof)),
   'vault.removePasskey': withoutResult(({ credentialId, proof }) =>
@@ -177,7 +170,7 @@ export const handlers: OperationHandlers = {
   'settings.setAutoLock': withoutResult(({ minutes }) => setAutoLockMinutes(minutes)),
   'settings.setToolbarOpens': withoutResult(async ({ surface }) => {
     await setToolbarOpens(surface)
-    await applyToolbarSurface()
+    await applyToolbarSurface(surface)
   }),
   'settings.setDefaultPortal': withoutResult(({ origin }) => setDefaultPortal(origin)),
   'settings.forgetPortal': withoutResult(({ origin }) => forgetPortal(origin)),

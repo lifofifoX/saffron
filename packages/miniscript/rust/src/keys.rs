@@ -3,7 +3,7 @@ use std::str::FromStr;
 use miniscript::bitcoin::bip32::{ChainCode, ChildNumber, DerivationPath, Fingerprint, Xpub};
 use miniscript::bitcoin::hashes::{sha256, Hash, HashEngine};
 use miniscript::bitcoin::secp256k1::PublicKey;
-use miniscript::descriptor::{DescriptorMultiXKey, DescriptorPublicKey};
+use miniscript::descriptor::{DescriptorMultiXKey, DescriptorPublicKey, Wildcard};
 use serde::Serialize;
 
 use crate::error::{Error, Result};
@@ -68,10 +68,13 @@ pub fn unspendable_key(
 pub fn check_key(key: &DescriptorPublicKey, network: Network, internal: bool) -> Result<()> {
     let multi = multi_key(key)?;
 
-    if !key
-        .to_string()
-        .ends_with(&format!("{}{RECEIVE_AND_CHANGE}", multi.xkey))
-    {
+    let paths = multi.derivation_paths.paths();
+    let is_receive_and_change = multi.wildcard == Wildcard::Unhardened
+        && paths.len() == 2
+        && paths[0].as_ref() == [ChildNumber::Normal { index: 0 }]
+        && paths[1].as_ref() == [ChildNumber::Normal { index: 1 }];
+
+    if !is_receive_and_change {
         return Err(Error::new(format!(
             "Key {} must end in {RECEIVE_AND_CHANGE}",
             multi.xkey

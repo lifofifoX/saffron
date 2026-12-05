@@ -1,6 +1,7 @@
 import { useSignal } from '@preact/signals'
 import { Button, Notice } from '@saffron/ui'
-import { useLayoutEffect } from 'preact/hooks'
+import type { ComponentType } from 'preact'
+import { useLayoutEffect, useState } from 'preact/hooks'
 import { browser } from 'wxt/browser'
 import { OperationError } from '../../../messaging/client'
 import { approvalPortName } from '../../../provider/provider-messages'
@@ -15,21 +16,12 @@ import {
   setLoadsSnapshots,
 } from '../../stores/app'
 import { UnlockScreen } from '../popup/unlock-screen'
-import { BroadcastApproval } from './broadcast-approval'
-import { ConnectApproval } from './connect-approval'
-import { cancelAskedApprovalView, takeAskedApprovalView } from './early-view'
-import { KeyApproval } from './key-approval'
-import { KeyProofApproval } from './key-proof-approval'
+import {
+  cancelAskedApprovalView,
+  takeAskedApprovalView,
+  takeSettledApprovalView,
+} from './early-view'
 import { LoadingApproval } from './loading-approval'
-import { MarketApproval } from './market-approval'
-import { MessageApproval } from './message-approval'
-import { PsbtApproval } from './psbt-approval'
-import { RefusedApproval } from './refused-approval'
-import { SendApproval } from './send-approval'
-import { SetUpApproval } from './set-up-approval'
-import { SignInApproval } from './sign-in-approval'
-import { TransactionApproval } from './transaction-approval'
-import { WalletApproval } from './wallet-approval'
 
 const keepAliveMilliseconds = 20_000
 const stoppedMessage = 'Saffron stopped while this request waited. Close this window and try again.'
@@ -37,6 +29,104 @@ const stoppedMessage = 'Saffron stopped while this request waited. Close this wi
 export type ApprovalActions = {
   approve: (walletId: string, options?: Partial<ApprovalOptions>) => Promise<void>
   reject: (pauseSite?: boolean) => Promise<void>
+}
+
+type ApprovalScreenProps<View extends ApprovalView = ApprovalView> = {
+  view: View
+  actions: ApprovalActions
+}
+
+const approvalLoaders: {
+  [Kind in ApprovalView['kind']]: () => Promise<
+    ComponentType<ApprovalScreenProps<Extract<ApprovalView, { kind: Kind }>>>
+  >
+} = {
+  'portal-sign-in': () => import('./sign-in-approval').then((module) => module.SignInApproval),
+  'portal-set-up': () => import('./set-up-approval').then((module) => module.SetUpApproval),
+  'miniscript-proof': () =>
+    import('./key-proof-approval').then((module) => module.KeyProofApproval),
+  'miniscript-key': () => import('./key-approval').then((module) => module.KeyApproval),
+  'miniscript-wallet': () => import('./wallet-approval').then((module) => module.WalletApproval),
+  'miniscript-transaction': () =>
+    import('./transaction-approval').then((module) => module.TransactionApproval),
+  connect: () => import('./connect-approval').then((module) => module.ConnectApproval),
+  'sign-message': () => import('./message-approval').then((module) => module.MessageApproval),
+  'market-package': () => import('./market-approval').then((module) => module.MarketApproval),
+  'sign-psbt': () => import('./psbt-approval').then((module) => module.PsbtApproval),
+  broadcast: () => import('./broadcast-approval').then((module) => module.BroadcastApproval),
+  send: () => import('./send-approval').then((module) => module.SendApproval),
+  refused: () => import('./refused-approval').then((module) => module.RefusedApproval),
+}
+
+const loadedApprovals = new Map<ApprovalView['kind'], ComponentType<ApprovalScreenProps>>()
+
+function loadApprovalScreen(
+  kind: ApprovalView['kind'],
+): Promise<ComponentType<ApprovalScreenProps>> {
+  const existing = loadedApprovals.get(kind)
+  if (existing) return Promise.resolve(existing)
+
+  return (approvalLoaders[kind] as () => Promise<ComponentType<ApprovalScreenProps>>)().then(
+    (resolved) => {
+      loadedApprovals.set(kind, resolved)
+      return resolved
+    },
+  )
+}
+
+function LazyApprovalView({
+  view,
+  origin,
+  actions,
+}: {
+  view: ApprovalView
+  origin: string
+  actions: ApprovalActions
+}) {
+  const [Component, setComponent] = useState<ComponentType<ApprovalScreenProps> | null>(
+    () => loadedApprovals.get(view.kind) ?? null,
+  )
+  const [loadError, setLoadError] = useState<string | null>(null)
+
+  useLayoutEffect(() => {
+    const cached = loadedApprovals.get(view.kind)
+    if (cached) {
+      setComponent(() => cached)
+      setLoadError(null)
+      return
+    }
+
+    let current = true
+    setComponent(null)
+    setLoadError(null)
+
+    loadApprovalScreen(view.kind)
+      .then((resolved) => {
+        if (current) setComponent(() => resolved)
+      })
+      .catch((caught) => {
+        if (current) setLoadError(errorMessage(caught))
+      })
+
+    return () => {
+      current = false
+    }
+  }, [view.kind])
+
+  if (loadError) {
+    return (
+      <div class="flex flex-col gap-3 p-5">
+        <Notice>{loadError}</Notice>
+        <Button variant="secondary" onClick={() => actions.reject().catch(() => window.close())}>
+          Reject
+        </Button>
+      </div>
+    )
+  }
+
+  if (!Component) return <LoadingApproval origin={origin} reject={actions.reject} />
+
+  return <Component view={view} actions={actions} />
 }
 
 // origin: the site that asked, from the service worker, shown while the view loads.
@@ -82,6 +172,17 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
       return
     }
 
+    const settled = takeSettledApprovalView(requestId)
+    if (settled?.kind === 'view') {
+      loadApprovalScreen(settled.view.kind).catch(() => undefined)
+      view.value = settled.view
+      return
+    }
+    if (settled?.kind === 'locked') {
+      refreshAppState().catch(() => undefined)
+      return
+    }
+
     let current = true
 
     const load = async () => {
@@ -110,8 +211,11 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
     }
 
     load()
-      .then((loaded) => {
-        if (current && loaded) view.value = loaded
+      .then(async (loaded) => {
+        if (!current || !loaded) return
+        // Preload the screen's chunk before swapping out LoadingApproval if it resolves cleanly.
+        await loadApprovalScreen(loaded.kind).catch(() => undefined)
+        if (current) view.value = loaded
       })
       .catch((error) => {
         // A lock brings the unlock screen back by itself.
@@ -170,32 +274,5 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
     reject,
   }
 
-  switch (view.value.kind) {
-    case 'portal-sign-in':
-      return <SignInApproval view={view.value} actions={actions} />
-    case 'portal-set-up':
-      return <SetUpApproval view={view.value} actions={actions} />
-    case 'miniscript-proof':
-      return <KeyProofApproval view={view.value} actions={actions} />
-    case 'miniscript-key':
-      return <KeyApproval view={view.value} actions={actions} />
-    case 'miniscript-wallet':
-      return <WalletApproval view={view.value} actions={actions} />
-    case 'miniscript-transaction':
-      return <TransactionApproval view={view.value} actions={actions} />
-    case 'connect':
-      return <ConnectApproval view={view.value} actions={actions} />
-    case 'sign-message':
-      return <MessageApproval view={view.value} actions={actions} />
-    case 'market-package':
-      return <MarketApproval view={view.value} actions={actions} />
-    case 'sign-psbt':
-      return <PsbtApproval view={view.value} actions={actions} />
-    case 'broadcast':
-      return <BroadcastApproval view={view.value} actions={actions} />
-    case 'send':
-      return <SendApproval view={view.value} actions={actions} />
-    case 'refused':
-      return <RefusedApproval view={view.value} actions={actions} />
-  }
+  return <LazyApprovalView view={view.value} origin={origin} actions={actions} />
 }

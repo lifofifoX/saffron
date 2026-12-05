@@ -1,6 +1,6 @@
 import { sessionKeys } from '../../shared/storage-keys'
 import type { WalletNetwork } from '../../shared/wallet-types'
-import { watchForLock } from '../services/session'
+import { LockedError, watchForLock } from '../services/session'
 import type { WalletRecord } from '../state/wallet-state'
 import { readStorage, updateSession } from '../storage/extension-storage'
 import {
@@ -8,7 +8,6 @@ import {
   activeSite,
   checkedPrimary,
   connectProblem,
-  isUnlocked,
   readSiteAccount,
 } from './connections'
 import { emitToSites } from './site-documents'
@@ -119,9 +118,16 @@ async function announceAccount(after: Audience, changed: boolean): Promise<void>
 
 async function audience(): Promise<Audience | null> {
   const lockedSince = watchForLock()
-  if (!(await isUnlocked())) return null
+  let active: Awaited<ReturnType<typeof activeSite>>
 
-  const { record, network, sites } = await activeSite()
+  try {
+    active = await activeSite()
+  } catch (error) {
+    if (error instanceof LockedError) return null
+    throw error
+  }
+
+  const { record, network, sites } = active
 
   if (!record || sites.length === 0 || connectProblem(record, network)) {
     return { lockedSince, record, network, account: null, sites: [] }

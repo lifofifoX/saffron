@@ -12,6 +12,7 @@ type PreviewRequest = {
   context: CompileRequest['context']
   network: MiniscriptNetwork
   labels?: string[] // the slots' names, when the setup gives them
+  immediate?: boolean
 }
 
 // A preview fails when the engine refuses the policy, which is its answer about that policy, or
@@ -42,7 +43,7 @@ export function usePolicyPreview(request: PreviewRequest | null): PolicyPreviewS
     if (!request || asked === null) return
 
     let current = true
-    const timer = setTimeout(() => {
+    const run = () => {
       previewPolicy(request.text, request.context, request.network, request.labels).then(
         (preview) => {
           if (current) setAnswered({ asked, shown: { kind: 'ready', preview } })
@@ -51,7 +52,16 @@ export function usePolicyPreview(request: PreviewRequest | null): PolicyPreviewS
           if (current) setAnswered({ asked, shown: failedPreviewOf(caught) })
         },
       )
-    }, typingPause)
+    }
+
+    if (answered === null || request.immediate) {
+      run()
+      return () => {
+        current = false
+      }
+    }
+
+    const timer = setTimeout(run, typingPause)
 
     return () => {
       current = false

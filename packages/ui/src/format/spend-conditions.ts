@@ -36,6 +36,28 @@ const timeUnits: [string, number][] = [
   ['minute', 60],
 ]
 
+const utcMonths = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const
+
+let englishNumber: Intl.NumberFormat | null = null
+
+function formatEnglishNumber(value: number): string {
+  englishNumber ??= new Intl.NumberFormat('en-US')
+  return englishNumber.format(value)
+}
+
 export function describeConditions(
   conditions: SpendConditions,
   labelOf: (key: number) => string,
@@ -149,7 +171,7 @@ export function describeRelativeLock(lock: RelativeLock): string {
 
 // "after block 56,077", or "after 1 March 2027, 12:00 UTC"
 export function describeAbsoluteLock(lock: AbsoluteLock): string {
-  if (lock.kind === 'height') return `after block ${lock.height.toLocaleString('en-US')}`
+  if (lock.kind === 'height') return `after block ${formatEnglishNumber(lock.height)}`
 
   return `after ${describeUtcTime(lock.time)}`
 }
@@ -157,16 +179,14 @@ export function describeAbsoluteLock(lock: AbsoluteLock): string {
 // A Unix time as 1 March 2027, 12:00 UTC
 export function describeUtcTime(time: number): string {
   const date = new Date(time * 1000)
-  const month = date.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
-  const clock = [date.getUTCHours(), date.getUTCMinutes()]
-    .map((part) => String(part).padStart(2, '0'))
-    .join(':')
+  const month = utcMonths[date.getUTCMonth()] ?? ''
+  const clock = `${String(date.getUTCHours()).padStart(2, '0')}:${String(date.getUTCMinutes()).padStart(2, '0')}`
 
   return `${date.getUTCDate()} ${month} ${date.getUTCFullYear()}, ${clock} UTC`
 }
 
 function counted(count: number, unit: string): string {
-  return `${count.toLocaleString('en-US')} ${count === 1 ? unit : `${unit}s`}`
+  return `${formatEnglishNumber(count)} ${count === 1 ? unit : `${unit}s`}`
 }
 
 function describeGroup(threshold: number, labels: string[]): string {

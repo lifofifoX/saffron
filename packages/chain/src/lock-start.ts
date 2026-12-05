@@ -1,13 +1,15 @@
 import { mapWithConcurrency, requestConcurrency } from './concurrency'
 import type { EsploraBlock, EsploraClient } from './esplora'
 
-// A block's parent never changes, so each answer is kept until the servers change. A read that
-// started before then keeps its answers to itself.
+// A block's parent and median time never change, so each answer is kept until the servers change.
+// A read that started before then keeps its answers to itself.
 const lockStarts = new Map<string, number>()
+const blockMedianTimes = new Map<string, number>()
 let generation = 0
 
 export function forgetLockStartTimes(): void {
   lockStarts.clear()
+  blockMedianTimes.clear()
   generation += 1
 }
 
@@ -30,7 +32,15 @@ export async function lockStartTimes(
   // A coin's block can be another's parent, so each block is read once.
   const blocks = new Map<string, Promise<EsploraBlock>>()
   const blockOf = (hash: string) => {
-    const read = blocks.get(hash) ?? esplora.block(hash)
+    const existing = blocks.get(hash)
+
+    if (existing) return existing
+
+    const read = esplora.block(hash).then((block) => {
+      if (startedIn === generation) blockMedianTimes.set(hash, block.medianTime)
+
+      return block
+    })
 
     blocks.set(hash, read)
 
@@ -42,12 +52,12 @@ export async function lockStartTimes(
 
     if (previousBlockHash === null) throw new Error('A coin in the genesis block has no lock start')
 
-    times.set(hash, (await blockOf(previousBlockHash)).medianTime)
+    const parentMedian =
+      blockMedianTimes.get(previousBlockHash) ?? (await blockOf(previousBlockHash)).medianTime
+
+    times.set(hash, parentMedian)
+    if (startedIn === generation) lockStarts.set(hash, parentMedian)
   })
-
-  if (startedIn !== generation) return times
-
-  for (const hash of unread) lockStarts.set(hash, times.get(hash) as number)
 
   return times
 }

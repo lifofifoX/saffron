@@ -39,8 +39,9 @@ export async function releaseReplacedSpends(
   scope: SpendScope,
   listed: ReadonlySet<string>,
   isKnown: (txid: string) => Promise<boolean>,
-): Promise<void> {
-  const spenders = [...(await pendingSpenders(scope)).values()]
+): Promise<ReadonlySet<string>> {
+  const byOutpoint = await pendingSpenders(scope)
+  const spenders = [...byOutpoint.values()]
   const asked = [
     ...new Set(
       spenders
@@ -49,12 +50,12 @@ export async function releaseReplacedSpends(
     ),
   ]
 
-  if (asked.length === 0) return
+  if (asked.length === 0) return new Set(byOutpoint.keys())
 
   const known = await mapWithConcurrency(asked, requestConcurrency, isKnown)
   const replaced = new Set(asked.filter((_, position) => !known[position]))
 
-  if (replaced.size === 0) return
+  if (replaced.size === 0) return pendingOutpoints(scope)
 
   const released = new Set(
     spenders.filter((spend) => replaced.has(spend.txid)).map((spend) => spend.outpoint),
@@ -64,10 +65,21 @@ export async function releaseReplacedSpends(
     inScope(spend, scope) &&
     isSettled(spend) &&
     (replaced.has(spend.txid) || released.has(spend.outpoint))
+  let remaining = new Set<string>()
 
-  await updateSession<PendingSpend[]>(sessionKeys.pendingSpends, (current) =>
-    (current ?? []).filter((spend) => !isReleased(spend)),
-  )
+  await updateSession<PendingSpend[]>(sessionKeys.pendingSpends, (current) => {
+    const kept = (current ?? []).filter((spend) => !isReleased(spend))
+
+    remaining = new Set(
+      kept
+        .filter((spend) => inScope(spend, scope) && isRecent(spend))
+        .map((spend) => spend.outpoint),
+    )
+
+    return kept
+  })
+
+  return remaining
 }
 
 // Whether a broadcast other than this transaction (any, for one not yet broadcast), and other than

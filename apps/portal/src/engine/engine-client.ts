@@ -34,15 +34,51 @@ const stoppedMessage = 'The miniscript engine stopped. Try again.'
 export class EngineUnavailableError extends Error {}
 
 const waiting = new Map<number, Waiting>()
+const cacheCapacity = 64
+const compiledPolicies = new Map<string, Promise<WalletAnalysis>>()
+const derivedScripts = new Map<string, Promise<DerivedScript[]>>()
 let current: EngineWorker | null = null
 let nextId = 1
 
+function cachedCall<Result>(
+  cache: Map<string, Promise<Result>>,
+  key: string,
+  load: () => Promise<Result>,
+): Promise<Result> {
+  const existing = cache.get(key)
+
+  if (existing) {
+    cache.delete(key)
+    cache.set(key, existing)
+    return existing
+  }
+
+  const pending = load().catch((error: unknown) => {
+    if (cache.get(key) === pending) cache.delete(key)
+    throw error
+  })
+
+  if (cache.size >= cacheCapacity) {
+    const oldest = cache.keys().next().value
+
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+
+  cache.set(key, pending)
+
+  return pending
+}
+
 export function compilePolicy(request: CompileRequest): Promise<WalletAnalysis> {
-  return callEngine({ kind: 'compile', request })
+  const key = JSON.stringify([request.network, request.context, request.text, request.keys])
+
+  return cachedCall(compiledPolicies, key, () => callEngine({ kind: 'compile', request }))
 }
 
 export function deriveAddresses(request: DeriveRequest): Promise<DerivedScript[]> {
-  return callEngine({ kind: 'derive', request })
+  const key = JSON.stringify([request.network, request.descriptor, request.chain, request.indexes])
+
+  return cachedCall(derivedScripts, key, () => callEngine({ kind: 'derive', request }))
 }
 
 export function updatePsbt(request: PsbtRequest): Promise<string> {
@@ -128,7 +164,11 @@ function engineWorker(): EngineWorker {
   loaded.catch(() => {
     worker.terminate()
 
-    if (current?.worker === worker) current = null
+    if (current?.worker === worker) {
+      current = null
+      compiledPolicies.clear()
+      derivedScripts.clear()
+    }
   })
 
   return current
@@ -138,6 +178,8 @@ function engineWorker(): EngineWorker {
 function stopWorker(error: Error, stopping?: Waiting): void {
   current?.worker.terminate()
   current = null
+  compiledPolicies.clear()
+  derivedScripts.clear()
 
   for (const call of waiting.values()) {
     clearTimeout(call.timer)

@@ -1,7 +1,14 @@
 import { openJson, type SealedBox, sealJson } from '@saffron/vault'
 import { localKeys } from '../../shared/storage-keys'
 import type { WalletNetwork } from '../../shared/wallet-types'
-import { LockedError, onLock, requireSession, watchForLock } from '../services/session'
+import {
+  LockedError,
+  onLock,
+  requireSession,
+  sessionSealKey,
+  type UnlockedSession,
+  watchForLock,
+} from '../services/session'
 import { readStorage, removeStorage, writeStorage } from '../storage/extension-storage'
 import { parseWalletSecret, parseWalletState } from './stored-state'
 import {
@@ -25,16 +32,31 @@ onLock(() => {
   cachedState = null
 })
 
-export async function loadWalletState(): Promise<WalletState> {
+export function hasCachedWalletState(): boolean {
+  return cachedState !== null
+}
+
+export async function loadWalletState(
+  knownSession?: UnlockedSession,
+  preloadedSealed?: SealedBox | null,
+): Promise<WalletState> {
   const lockedSince = watchForLock()
-  const session = await requireSession()
+  const session = knownSession ?? (await requireSession())
 
   if (cachedState) return cachedState
 
-  const sealed = await readStorage<SealedBox>('local', localKeys.walletState)
+  const sealed =
+    preloadedSealed !== undefined
+      ? preloadedSealed
+      : await readStorage<SealedBox>('local', localKeys.walletState)
   const stored = sealed
     ? parseWalletState(
-        await openJson<unknown>(session.dataKey, session.vaultId, statePurpose, sealed),
+        await openJson<unknown>(
+          await sessionSealKey(session),
+          session.vaultId,
+          statePurpose,
+          sealed,
+        ),
       )
     : emptyWalletState()
 
@@ -58,11 +80,16 @@ export function updateWalletState<Result>(
 ): Promise<Result> {
   const next = pendingUpdate.then(async () => {
     const session = await requireSession()
-    const { state, result, unchanged } = update(structuredClone(await loadWalletState()))
+    const { state, result, unchanged } = update(structuredClone(await loadWalletState(session)))
 
     if (unchanged) return result
 
-    const sealed = await sealJson(session.dataKey, session.vaultId, statePurpose, state)
+    const sealed = await sealJson(
+      await sessionSealKey(session),
+      session.vaultId,
+      statePurpose,
+      state,
+    )
 
     await writeStorage('local', localKeys.walletState, sealed)
     cachedState = state
@@ -100,7 +127,12 @@ export function updateAccountState(
 
 export async function saveWalletSecret(walletId: string, secret: WalletSecret): Promise<void> {
   const session = await requireSession()
-  const sealed = await sealJson(session.dataKey, session.vaultId, secretPurpose(walletId), secret)
+  const sealed = await sealJson(
+    await sessionSealKey(session),
+    session.vaultId,
+    secretPurpose(walletId),
+    secret,
+  )
 
   await writeStorage('local', localKeys.walletSecret(walletId), sealed)
 }
@@ -112,7 +144,12 @@ export async function loadWalletSecret(walletId: string): Promise<WalletSecret> 
   if (!sealed) throw new Error('This wallet has no stored key')
 
   return parseWalletSecret(
-    await openJson<unknown>(session.dataKey, session.vaultId, secretPurpose(walletId), sealed),
+    await openJson<unknown>(
+      await sessionSealKey(session),
+      session.vaultId,
+      secretPurpose(walletId),
+      sealed,
+    ),
   )
 }
 

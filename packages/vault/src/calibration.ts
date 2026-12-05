@@ -7,6 +7,8 @@ const measuredIterations = 2
 const minimumIterations = 2
 const maximumIterations = 10
 
+let warmedUp = false
+
 export async function calibrateKdf(targetMilliseconds = 400): Promise<KdfSettings> {
   if (!Number.isFinite(targetMilliseconds) || targetMilliseconds <= 0) {
     throw new RangeError('Target time must be a positive number of milliseconds')
@@ -20,11 +22,14 @@ export async function calibrateKdf(targetMilliseconds = 400): Promise<KdfSetting
   }
 
   // The first run compiles the WebAssembly module, so it stays out of the measurement
-  await runSample({
-    ...settings,
-    memoryKibibytes: kdfBounds.memoryKibibytes.minimum,
-    iterations: 1,
-  })
+  if (!warmedUp) {
+    await runSample({
+      ...settings,
+      memoryKibibytes: kdfBounds.memoryKibibytes.minimum,
+      iterations: 1,
+    })
+    warmedUp = true
+  }
 
   const start = performance.now()
 

@@ -10,6 +10,7 @@ import {
   refreshAppState,
   resetSyncTracking,
 } from '../stores/app'
+import { forgetFeeEstimates } from '../stores/fee-estimates'
 import { clearSendDrafts } from '../stores/send-draft'
 import { resetToStart } from '../stores/start-screen'
 import { closesOnBlur } from '../stores/surface'
@@ -17,17 +18,21 @@ import { clearDraft } from '../stores/wallet-draft'
 
 // Why the last Lock, from a button or the shortcut, failed. The popup shows it above any screen.
 export const lockFailure = signal<string | null>(null)
+let lockingInThisPage = false
+let lockedDuringRequest = false
 
 // The toolbar's popup closes once Saffron locked. The side panel, and the popup's page in a tab,
 // stay open at the unlock screen.
 export async function lockNow(): Promise<void> {
   lockFailure.value = null
+  lockingInThisPage = true
+  lockedDuringRequest = false
 
   try {
     await perform('vault.lock', null)
-    clearDraft()
-    clearSendDrafts()
-    resetToStart()
+    lockingInThisPage = false
+    cleanupOnLock()
+    clearUnlockedState()
 
     if (await closesOnBlur()) {
       window.close()
@@ -36,13 +41,29 @@ export async function lockNow(): Promise<void> {
 
     await refreshAppState()
   } catch (error) {
+    const observedLock = lockedDuringRequest
+
+    lockingInThisPage = false
+    lockedDuringRequest = false
+
+    if (observedLock) {
+      cleanupOnLock()
+      clearUnlockedState()
+      refreshAppState().catch(() => undefined)
+      return
+    }
+
     lockFailure.value = errorMessage(error)
+  } finally {
+    lockingInThisPage = false
+    lockedDuringRequest = false
   }
 }
 
 function cleanupOnLock(): void {
   clearDraft()
   clearSendDrafts()
+  forgetFeeEstimates()
   resetSyncTracking()
   resetToStart()
 }
@@ -63,6 +84,11 @@ export function watchLock(): () => void {
           if (applied && wasLocked && appState.value?.vault.unlocked) resetToStart()
         })
         .catch(() => undefined)
+      return
+    }
+
+    if (lockingInThisPage) {
+      lockedDuringRequest = true
       return
     }
 

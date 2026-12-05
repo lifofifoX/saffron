@@ -1,7 +1,7 @@
 import { computed } from '@preact/signals'
 import { carriedCollections } from '../../shared/collection-value'
 import { type ListedInscriptions, listInscriptions } from '../format/listed-inscriptions'
-import { appState } from './app'
+import { inscriptionAddressesSetting, primaryOrdinalsAddress, snapshot } from './app'
 import { collections } from './collections'
 
 const nothingListed: ListedInscriptions = { inscriptions: [], elsewhere: 0, beyond: 0 }
@@ -9,15 +9,11 @@ const nothingListed: ListedInscriptions = { inscriptions: [], elsewhere: 0, beyo
 // The inscriptions Home lists of the wallet shown: those on its primary ordinals address, or
 // every one once Settings says so.
 export const listedInscriptions = computed(() => {
-  const state = appState.value
+  const current = snapshot.value
 
-  if (!state?.snapshot) return nothingListed
+  if (!current) return nothingListed
 
-  return listInscriptions(
-    state.snapshot,
-    state.primaryOrdinalsAddress,
-    state.settings.inscriptionAddresses,
-  )
+  return listInscriptions(current, primaryOrdinalsAddress.value, inscriptionAddressesSetting.value)
 })
 
 // The collections of the inscriptions listed, counted and valued for those alone.

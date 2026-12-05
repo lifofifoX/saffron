@@ -15,27 +15,40 @@ export function unvaluedReason({ floor }: CollectionGroup): string {
   return floor === null ? 'No floor price' : 'No sales in 30 days'
 }
 
+let nameCollator: Intl.Collator | null = null
+
+function compareNames(first: string, second: string): number {
+  nameCollator ??= new Intl.Collator()
+  return nameCollator.compare(first, second)
+}
+
 // By value, the groups with none come last, the ones holding most first. Equal groups go by name.
 export function sortCollections(
   groups: readonly CollectionGroup[],
   sort: CollectionSort,
 ): CollectionGroup[] {
-  return [...groups].sort((first, second) => {
-    const byName = first.name.localeCompare(second.name)
-
-    if (sort === 'name') return byName
-    if (sort === 'count') return second.count - first.count || byName
-
-    return byValue(first, second) || second.count - first.count || byName
-  })
-}
-
-function byValue(first: CollectionGroup, second: CollectionGroup): number {
-  if (first.value === null || second.value === null) {
-    return Number(first.value === null) - Number(second.value === null)
+  if (sort === 'name') {
+    return [...groups].sort((first, second) => compareNames(first.name, second.name))
+  }
+  if (sort === 'count') {
+    return [...groups].sort(
+      (first, second) => second.count - first.count || compareNames(first.name, second.name),
+    )
   }
 
-  const difference = BigInt(second.value) - BigInt(first.value)
+  return groups
+    .map((group) => ({ group, value: group.value === null ? null : BigInt(group.value) }))
+    .sort(
+      (first, second) =>
+        compareValues(first.value, second.value) ||
+        second.group.count - first.group.count ||
+        compareNames(first.group.name, second.group.name),
+    )
+    .map(({ group }) => group)
+}
 
-  return difference > 0n ? 1 : difference < 0n ? -1 : 0
+function compareValues(first: bigint | null, second: bigint | null): number {
+  if (first === null || second === null) return Number(first === null) - Number(second === null)
+
+  return second > first ? 1 : second < first ? -1 : 0
 }

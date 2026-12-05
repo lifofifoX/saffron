@@ -127,7 +127,7 @@ export async function requireExternalContacts(
   network: WalletNetwork,
 ): Promise<void> {
   if (!addresses.size) return
-  const lookups = await walletLookupsFor(state, network)
+  const lookups = await walletLookupsFor(state, network, addresses)
   for (const address of addresses) {
     if (contactOwner(address, lookups)) throw new Error(localContactMessage)
   }

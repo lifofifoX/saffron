@@ -48,12 +48,22 @@ function draftKey(screen: Screen): string | null {
 
 export function updateDraft(key: string, change: Partial<SendDraft>, start = emptySendDraft): void {
   const current = sendDrafts.value[key]
-  // A sync can report the same spend path while the user is confirming a portal handoff.
+  // A sync or FeePicker mount can report the same values under a fresh object reference.
   if (
     current &&
-    Object.entries(change).every(([field, value]) => current[field as keyof SendDraft] === value)
-  )
+    Object.entries(change).every(([field, value]) => {
+      const existing = current[field as keyof SendDraft]
+      if (existing === value) return true
+      if (field === 'fee' && existing && value) {
+        const left = existing as FeeChoice
+        const right = value as FeeChoice
+        return left.speed === right.speed && left.customRate === right.customRate
+      }
+      return false
+    })
+  ) {
     return
+  }
 
   sendDrafts.value = {
     ...sendDrafts.value,
@@ -62,10 +72,13 @@ export function updateDraft(key: string, change: Partial<SendDraft>, start = emp
 }
 
 // A draft lasts as long as its screen is on the stack.
-export function draftsFor(stack: readonly Screen[]): Record<string, SendDraft> {
+export function draftsFor(
+  stack: readonly Screen[],
+  source: Record<string, SendDraft> = sendDrafts.value,
+): Record<string, SendDraft> {
   const keys = new Set(stack.map(draftKey))
 
-  return Object.fromEntries(Object.entries(sendDrafts.value).filter(([key]) => keys.has(key)))
+  return Object.fromEntries(Object.entries(source).filter(([key]) => keys.has(key)))
 }
 
 export function clearSendDrafts(): void {

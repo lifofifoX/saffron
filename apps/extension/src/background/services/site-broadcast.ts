@@ -60,7 +60,7 @@ export async function reviewBroadcast(
   const coins = new Map(sync.utxos.map((coin) => [outpointOf(coin), coin]))
   const account = accountStateFor(await loadWalletState(), record.id, network)
   const ownAddress = ownAddressesForAccount(sync.addresses, account)
-  const inputs = inputOutpoints(transactionHex)
+  const inputs = inputOutpoints(transaction)
   const outputs = Array.from({ length: transaction.outputsLength }, (_, position) => {
     const output = transaction.getOutput(position)
     const script = output.script ?? new Uint8Array()
@@ -85,9 +85,15 @@ export async function reviewBroadcast(
     inscriptionTransfers: [],
   }
 
-  if (await spentByAnother(scope, review)) throw new Error(spentAlreadyMessage)
-  if (showWarnings) {
-    const values = await readPreviousValues(inputs, network)
+  if (await spentElsewhere(scope, inputs, review.txid)) throw new Error(spentAlreadyMessage)
+
+  const spentOnChain = spentOnNetwork(scope.network, review)
+  const valuesPromise = showWarnings ? readPreviousValues(inputs, network) : null
+
+  valuesPromise?.catch(() => undefined)
+  if (await spentOnChain) throw new Error(spentAlreadyMessage)
+  if (valuesPromise) {
+    const values = await valuesPromise
     for (const [outpoint, value] of values) {
       const coin = coins.get(outpoint)
       if (coin && coin.value !== value) {
@@ -201,11 +207,18 @@ export async function broadcastForSite(
 // wallet's, and going out it would replace that transaction, perhaps the user's own send.
 async function spentByAnother(
   scope: SpendScope,
+  review: Pick<BroadcastReview, 'txid' | 'inputs'>,
+): Promise<boolean> {
+  if (await spentElsewhere(scope, review.inputs, review.txid)) return true
+
+  return spentOnNetwork(scope.network, review)
+}
+
+async function spentOnNetwork(
+  network: WalletNetwork,
   { txid, inputs }: Pick<BroadcastReview, 'txid' | 'inputs'>,
 ): Promise<boolean> {
-  if (await spentElsewhere(scope, inputs, txid)) return true
-
-  const { esplora } = await chainClients(scope.network)
+  const { esplora } = await chainClients(network)
   const spenders = await esplora.outputSpenders(inputs).catch(rethrowAsChainRead)
 
   return inputs.some((outpoint) => {

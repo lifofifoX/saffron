@@ -61,7 +61,10 @@ export function traceSatFlow(
   return rangesByInput(inputs, outputs).flat()
 }
 
-function rangesByInput(inputs: { value: bigint }[], outputs: { value: bigint }[]): SatRange[][] {
+export function rangesByInput(
+  inputs: readonly { value: bigint }[],
+  outputs: readonly { value: bigint }[],
+): SatRange[][] {
   let outputIndex = 0
   let outputLeft = outputs[0]?.value ?? 0n
 

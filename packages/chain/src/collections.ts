@@ -105,10 +105,17 @@ export function parseCollectionCatalog(text: string): CollectionCatalog | null {
   if (!isVersion(version) || !isCount(asOf)) return null
   if (!Array.isArray(collections) || collections.length > maximumCollections) return null
 
-  const summaries = collections.flatMap((collection) => summaryOf(collection) ?? [])
-  const slugs = new Set(summaries.map((summary) => summary.slug))
+  const summaries: CollectionSummary[] = []
+  const slugs = new Set<string>()
 
-  if (summaries.length !== collections.length || slugs.size !== summaries.length) return null
+  for (const collection of collections) {
+    const summary = summaryOf(collection)
+
+    if (!summary || slugs.has(summary.slug)) return null
+
+    slugs.add(summary.slug)
+    summaries.push(summary)
+  }
 
   return { version, asOf, collections: summaries }
 }
@@ -132,9 +139,17 @@ export function parseMembersRequest(text: string): MemberLookup[] | null {
   if (!Array.isArray(inscriptions)) return null
   if (inscriptions.length === 0 || inscriptions.length > maximumMemberLookups) return null
 
-  const lookups = inscriptions.flatMap((inscription) => lookupOf(inscription) ?? [])
+  const lookups: MemberLookup[] = []
 
-  return lookups.length === inscriptions.length ? lookups : null
+  for (const inscription of inscriptions) {
+    const lookup = lookupOf(inscription)
+
+    if (!lookup) return null
+
+    lookups.push(lookup)
+  }
+
+  return lookups
 }
 
 // The catalog, as long as its floors are current. The API's own words never reach the screen.
@@ -168,7 +183,7 @@ export async function readCollectionMembers(
   const answers = await mapWithConcurrency(
     chunksOf(lookups, maximumMemberLookups),
     requestConcurrency,
-    (asked) => membersOf(fetcher, url, asked),
+    (asked, signal) => membersOf(fetcher, url, asked, signal),
   )
   const [first] = answers
 
@@ -185,6 +200,7 @@ async function membersOf(
   fetcher: Fetcher,
   url: string,
   asked: readonly MemberLookup[],
+  signal?: AbortSignal,
 ): Promise<CollectionMembers> {
   const answer = await serverAnswer(
     fetcher,
@@ -193,6 +209,7 @@ async function membersOf(
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
       body: JSON.stringify({ inscriptions: asked }),
+      ...(signal ? { signal } : {}),
     },
     maximumMembersAnswerBytes,
     server,

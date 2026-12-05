@@ -1,5 +1,5 @@
 import { Button, TextInput } from '@saffron/ui'
-import { minimumPasswordLength, validatePassword } from '@saffron/vault'
+import { minimumPasswordLength, validatePassword } from '@saffron/vault/rules'
 import { useState } from 'preact/hooks'
 import { Screen } from '../../../components/screen'
 import { usePasskeyInsteadLabel } from '../../../passkeys/labels'

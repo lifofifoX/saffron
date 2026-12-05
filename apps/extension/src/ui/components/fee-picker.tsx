@@ -10,9 +10,9 @@ import {
   segmentTrackClass,
   trackClass,
 } from '@saffron/ui'
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { useId, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { parseFeeRate, stepFeeRate } from '../format/fee-rate'
-import { errorMessage, snapshot } from '../stores/app'
+import { errorMessage, snapshotSyncedAt } from '../stores/app'
 import { estimateFees, recentFeeOptions } from '../stores/fee-estimates'
 import { defaultFeeChoice, type FeeChoice } from '../stores/send-draft'
 
@@ -52,7 +52,7 @@ export function FeePicker({
   const customButton = useRef<HTMLButtonElement>(null)
   const focusButton = useRef(false)
   const customRateErrorId = useId()
-  const syncedAt = snapshot.value?.syncedAt
+  const syncedAt = snapshotSyncedAt.value
   const speed = edit !== null ? 'custom' : choice.speed
   const customRate = edit ?? choice.customRate
   const parsedCustomRate = parseFeeRate(customRate)
@@ -61,16 +61,26 @@ export function FeePicker({
   const invalid =
     speed === 'custom' && parsedCustomRate === null && (inlineCustom || customRate.trim() !== '')
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    let active = true
+
     estimateFees()
       .then((estimates) => {
+        if (!active) return
+
         setOptions(estimates)
         setError(null)
       })
       .catch((caught) => {
+        if (!active) return
+
         setOptions(null)
         setError(errorMessage(caught))
       })
+
+    return () => {
+      active = false
+    }
   }, [syncedAt])
 
   useLayoutEffect(() => {

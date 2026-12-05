@@ -113,19 +113,15 @@ export function addCheckedSignature(
 
   if (spend.scriptType === 'p2wpkh') {
     const sighashByte = sighashType ?? SigHash.ALL
-    const sighash = transaction.preimageWitnessV0(
-      inputIndex,
-      p2pkh(ownKey).script,
-      sighashByte,
-      utxo.value,
-    )
     const verifies =
       publicKey === spend.publicKey &&
       signatureBytes.at(-1) === sighashByte &&
-      secp256k1.verify(signatureBytes.subarray(0, -1), sighash, ownKey, {
-        prehash: false,
-        format: 'der',
-      })
+      secp256k1.verify(
+        signatureBytes.subarray(0, -1),
+        transaction.preimageWitnessV0(inputIndex, p2pkh(ownKey).script, sighashByte, utxo.value),
+        ownKey,
+        { prehash: false, format: 'der' },
+      )
 
     if (!verifies) throw new Error(`The signature for ${description} doesn't verify`)
 
@@ -135,7 +131,6 @@ export function addCheckedSignature(
 
   if (spend.scriptType === 'p2tr') {
     const sighashByte = sighashType ?? SigHash.DEFAULT
-    const sighash = transaction.preimageWitnessV1(inputIndex, scripts, sighashByte, amounts)
     const outputKey = scripts[inputIndex]?.subarray(2) ?? new Uint8Array()
     // A signature with the default sighash adds no byte; any other ends with its sighash.
     const length =
@@ -144,7 +139,11 @@ export function addCheckedSignature(
       publicKey === hex.encode(outputKey) &&
       signatureBytes.length === length &&
       (length === schnorrSignatureLength || signatureBytes.at(-1) === sighashByte) &&
-      schnorr.verify(signatureBytes.subarray(0, schnorrSignatureLength), sighash, outputKey)
+      schnorr.verify(
+        signatureBytes.subarray(0, schnorrSignatureLength),
+        transaction.preimageWitnessV1(inputIndex, scripts, sighashByte, amounts),
+        outputKey,
+      )
 
     if (!verifies) throw new Error(`The signature for ${description} doesn't verify`)
 
@@ -174,17 +173,21 @@ export function signScriptHashes(
 
     if (!keys || keys.size === 0) throw new Error(`No keys for input ${signing.input}`)
 
+    const hash = hex.decode(signing.hash)
+
     return [...keys].map(([key, privateKey]) => ({
       input: signing.input,
       key,
-      signature: hex.encode(signHash(signing, privateKey)),
+      signature: hex.encode(signHash(signing, hash, privateKey)),
     }))
   })
 }
 
-function signHash(signing: ScriptSigningHash, privateKey: Uint8Array): Uint8Array {
-  const hash = hex.decode(signing.hash)
-
+function signHash(
+  signing: ScriptSigningHash,
+  hash: Uint8Array,
+  privateKey: Uint8Array,
+): Uint8Array {
   switch (signing.kind) {
     case 'ecdsa':
       return concatBytes(

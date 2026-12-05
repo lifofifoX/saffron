@@ -37,7 +37,10 @@ export type PlanDraft = {
 
 const noLocks: ReadonlySet<string> = new Set()
 
-export function createPlan(draft: PlanDraft): TransactionPlan {
+export function buildPlan(draft: PlanDraft): {
+  plan: TransactionPlan
+  transaction: ReturnType<typeof createUnsignedTransaction>
+} {
   const fee = sumValues(draft.inputs) - sumValues(draft.outputs)
 
   if (fee < 0n) throw new Error('Outputs exceed inputs')
@@ -48,20 +51,26 @@ export function createPlan(draft: PlanDraft): TransactionPlan {
   assertPlanPlacements(draft.inputs, draft.outputs, placements)
 
   const warnings = assertSatFlow(draft.inputs, draft.outputs)
-
   const transaction = createUnsignedTransaction(draft.inputs, draft.outputs, draft.network)
 
   return {
-    network: draft.network.name,
-    inputs: draft.inputs,
-    outputs: draft.outputs,
-    fee,
-    feeRate: draft.feeRate,
-    virtualSize: draft.virtualSize,
-    warnings,
-    placements,
-    psbtBase64: base64.encode(transaction.toPSBT(0)),
+    transaction,
+    plan: {
+      network: draft.network.name,
+      inputs: draft.inputs,
+      outputs: draft.outputs,
+      fee,
+      feeRate: draft.feeRate,
+      virtualSize: draft.virtualSize,
+      warnings,
+      placements,
+      psbtBase64: base64.encode(transaction.toPSBT(0)),
+    },
   }
+}
+
+export function createPlan(draft: PlanDraft): TransactionPlan {
+  return buildPlan(draft).plan
 }
 
 export function assertPlanPlacements(
@@ -80,8 +89,12 @@ export function attachPreviousTransactions(
   plan: TransactionPlan,
   previousTransactions: ReadonlyMap<string, string>,
 ): TransactionPlan {
+  const inputs = addPreviousTransactions(plan.inputs, previousTransactions)
+
+  if (inputs.every((input, index) => input === plan.inputs[index])) return plan
+
   return createPlan({
-    inputs: addPreviousTransactions(plan.inputs, previousTransactions),
+    inputs,
     outputs: plan.outputs,
     feeRate: plan.feeRate,
     virtualSize: plan.virtualSize,

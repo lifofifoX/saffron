@@ -84,11 +84,13 @@ export function connectWallet(
 
     if (text === keepAlive.response) return
 
+    const message = parseServerMessage(text)
+    // Start decrypting events as frames arrive while still checking sequence and delivering in order.
+    const opened =
+      !finished && message?.type === 'message' ? open(keys, message.body).catch(() => null) : null
+
     after(async () => {
       if (finished) return
-
-      const message = parseServerMessage(text)
-
       if (!message) return fail(unreadableRelayMessage)
       if (message.type === 'error') return fail(message.message)
       if (message.type === 'ready') return listener.ready(message.author)
@@ -96,7 +98,9 @@ export function connectWallet(
 
       lastSequence = message.sequence
 
-      const walletEvent = parseWalletEvent(await open(keys, message.body).catch(() => null))
+      const walletEvent = parseWalletEvent(
+        await (opened ?? open(keys, message.body).catch(() => null)),
+      )
 
       if (walletEvent) listener.event(walletEvent, message.author)
       else listener.skipped()

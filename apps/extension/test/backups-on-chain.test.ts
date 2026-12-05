@@ -69,10 +69,11 @@ beforeEach(async () => {
   inBlocks = new Set()
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const url = new URL(input)
-    const [, txid = '', raw] = /\/tx\/([0-9a-f]{64})(\/hex)?$/.exec(url.pathname) ?? []
+    const [, txid = '', suffix] = /\/tx\/([0-9a-f]{64})(\/hex|\/status)?$/.exec(url.pathname) ?? []
     const reveal = reveals.get(txid)
 
-    if (reveal && raw) return new Response(reveal)
+    if (reveal && suffix === '/hex') return new Response(reveal)
+    if (reveal && suffix === '/status') return Response.json(revealTransaction(txid).status)
     if (reveal) return Response.json(revealTransaction(txid))
     if (!url.pathname.startsWith('/backups/')) return chain.fetch(input, init)
 

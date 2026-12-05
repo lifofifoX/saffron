@@ -1,5 +1,5 @@
 import { Button, Notice, TextInput } from '@saffron/ui'
-import { minimumPasswordLength, validatePassword } from '@saffron/vault'
+import { minimumPasswordLength, validatePassword } from '@saffron/vault/rules'
 import { useState } from 'preact/hooks'
 import type { IdentityProof, VaultStatus } from '../../../shared/wallet-types'
 import { Sheet } from '../../components/sheet'

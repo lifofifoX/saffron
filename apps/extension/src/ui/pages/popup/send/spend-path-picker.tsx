@@ -1,5 +1,5 @@
 import { choiceClasses, Notice } from '@saffron/ui'
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useState } from 'preact/hooks'
 import {
   noSignablePathMessage,
   noSoloBumpMessage,
@@ -17,7 +17,7 @@ import {
   describePathSecrets,
   describePathWait,
 } from '../../../format/spend-path'
-import { errorMessage, perform, snapshot } from '../../../stores/app'
+import { errorMessage, perform, snapshotSyncedAt } from '../../../stores/app'
 
 // Lists the paths this seed completes alone, or only the given ones, and reports the chosen one.
 // When onSelectCosigned is passed (Send and Send inscription), the paths it signs with cosigners
@@ -44,7 +44,7 @@ export function SpendPathPicker({
   const [signsNothing, setSignsNothing] = useState(false)
   const [pathIndex, setPathIndex] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const syncedAt = snapshot.value?.syncedAt
+  const syncedAt = snapshotSyncedAt.value
   const listsCosigned = Boolean(onSelectCosigned)
   const selected = options?.find((option) => option.pathIndex === pathIndex) ?? null
   const selectedCosigned =
@@ -52,7 +52,7 @@ export function SpendPathPicker({
 
   // A newer read replaces one still on its way, whose answer, late, would bring back paths and
   // amounts the newer read took away.
-  useEffect(() => {
+  useLayoutEffect(() => {
     let current = true
 
     perform('send.spendOptions', { listsCosigned })

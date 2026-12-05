@@ -13,6 +13,7 @@ use miniscript::descriptor::DefiniteDescriptorKey;
 use miniscript::Descriptor;
 use serde::{Deserialize, Serialize};
 
+use crate::cache::secp;
 use crate::error::{Error, Result};
 use crate::paths::{leaf_hash, Branch};
 use crate::psbt::{
@@ -117,7 +118,7 @@ pub fn collect_signatures(request: &CollectRequest) -> Result<Collected> {
     let spend = updated(&request.base)?;
     let signings = signings_of(&request.base, &spend)?;
     let mut collected = spend.psbt;
-    let secp = Secp256k1::verification_only();
+    let secp = secp();
 
     for text in &request.psbts {
         let signed = Psbt::from_str(text)?;
@@ -133,7 +134,7 @@ pub fn collect_signatures(request: &CollectRequest) -> Result<Collected> {
                     continue;
                 };
 
-                verify(&secp, signing, (*position, key), &signature)?;
+                verify(secp, signing, (*position, key), &signature)?;
                 insert(
                     &mut collected,
                     &signings,
@@ -148,7 +149,7 @@ pub fn collect_signatures(request: &CollectRequest) -> Result<Collected> {
     }
 
     for raw in &request.signatures {
-        insert(&mut collected, &signings, check_raw(&secp, &signings, raw)?);
+        insert(&mut collected, &signings, check_raw(secp, &signings, raw)?);
     }
 
     let mut results: HashMap<&RawSignature, Option<Checked>> = HashMap::new();
@@ -160,7 +161,7 @@ pub fn collect_signatures(request: &CollectRequest) -> Result<Collected> {
         for raw in event {
             let result = *results
                 .entry(raw)
-                .or_insert_with(|| check_raw(&secp, &signings, raw).ok());
+                .or_insert_with(|| check_raw(secp, &signings, raw).ok());
             let Some(checked) = result else { break };
 
             fitting.push(checked);
@@ -202,7 +203,10 @@ pub fn collect_signatures(request: &CollectRequest) -> Result<Collected> {
             .map(|(_, key)| *key)
             .collect();
 
-        complete &= satisfiable(&signing.definite, &request.base.path, &signed)?;
+        if !satisfiable(&signing.definite, &request.base.path, &signed)? {
+            complete = false;
+            break;
+        }
     }
 
     Ok(Collected {
@@ -267,7 +271,7 @@ fn insert(psbt: &mut Psbt, signings: &[Signing], checked: Checked) {
 }
 
 pub fn signing_hashes(request: &PsbtRequest) -> Result<SigningHashes> {
-    let spend = prepare(request)?;
+    let spend = prepare(request, false)?;
     let hashes = signings_of(request, &spend)?
         .into_iter()
         .map(|signing| SigningHash {

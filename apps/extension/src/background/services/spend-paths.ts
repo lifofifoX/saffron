@@ -215,14 +215,16 @@ export async function currentCoins(
   return { utxos: unspent.map((utxo) => coinOnPath(utxo, choice)), context }
 }
 
+export function filterSpendable({ utxos, context }: CurrentCoins, feeRate: number): WalletUtxo[] {
+  return utxos.filter((utxo) => isSpendable(utxo, context, feeRate))
+}
+
 export async function spendableCoins(
   sync: SyncResult,
   feeRate: number,
   choice: PathChoice | null,
 ): Promise<WalletUtxo[]> {
-  const { utxos, context } = await currentCoins(sync, choice)
-
-  return utxos.filter((utxo) => isSpendable(utxo, context, feeRate))
+  return filterSpendable(await currentCoins(sync, choice), feeRate)
 }
 
 export function coinOnPath(utxo: WalletUtxo, choice: PathChoice | null): WalletUtxo {

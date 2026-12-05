@@ -14,7 +14,7 @@ import type {
   WalletNetwork,
   WalletSnapshot,
 } from '../../shared/wallet-types'
-import { type Slot, updateCollections } from '../state/snapshot-store'
+import { onSnapshotChanged, type Slot, updateCollections } from '../state/snapshot-store'
 import { accountStateKey } from '../state/wallet-state'
 import { readStorage } from '../storage/extension-storage'
 import { onEndpointsChanged } from './endpoints'
@@ -32,30 +32,39 @@ type Members = SnapshotCollections['members']
 type Answer = { catalog: CollectionCatalog; members: Members } | { failure: string }
 
 const inFlight = new Map<string, Promise<void>>()
+// Timestamp until which a slot's kept snapshot is known not to need another API read, so repeated
+// checks skip reading a multi-megabyte snapshot from session storage.
+const notDueUntil = new Map<string, number>()
 let generation = 0
 
 onLock(forgetReads)
 onWalletRemoved(forgetReads)
 onEndpointsChanged(forgetReads)
 onCollectionsSwitchedOff(forgetReads)
+onSnapshotChanged((slot) => {
+  notDueUntil.delete(accountStateKey(slot.walletId, slot.network))
+})
 
 // Asks the collections API about the active wallet's inscriptions, when that is due, and keeps
 // what it answers with the wallet's snapshot, or why it didn't answer. A page hears of either as
 // the snapshot changes. This is never part of a sync: a wallet syncs and sends with the API down.
 export async function refreshCollections(): Promise<void> {
-  const record = await requireActiveWallet()
-  const settings = await loadSettings()
+  const [record, settings] = await Promise.all([requireActiveWallet(), loadSettings()])
   const apiUrl = collectionsApiFor(settings, settings.network)
 
   if (!apiUrl) return
 
   const slot = { walletId: record.id, network: settings.network }
   const key = accountStateKey(slot.walletId, slot.network)
+  const until = notDueUntil.get(key)
+
+  if (until !== undefined && Date.now() < until) return
+
   const running = inFlight.get(key)
 
   if (running) return running
 
-  const read = readWhenDue(apiUrl, slot, generation).finally(() => {
+  const read = readWhenDue(apiUrl, slot, key, generation).finally(() => {
     if (inFlight.get(key) === read) inFlight.delete(key)
   })
 
@@ -69,34 +78,59 @@ export async function refreshCollections(): Promise<void> {
 function forgetReads(): void {
   generation += 1
   inFlight.clear()
+  notDueUntil.clear()
 }
 
-async function readWhenDue(apiUrl: string, slot: Slot, started: number): Promise<void> {
+async function readWhenDue(
+  apiUrl: string,
+  slot: Slot,
+  key: string,
+  started: number,
+): Promise<void> {
   const snapshot = await readStorage<WalletSnapshot>(
     'session',
     sessionKeys.snapshot(slot.walletId, slot.network),
   )
 
-  if (!snapshot || !isDue(snapshot)) return
+  if (!snapshot) return
+
+  const nextDue = nextDueAt(snapshot)
+
+  if (nextDue !== null && Date.now() < nextDue) {
+    if (started === generation) notDueUntil.set(key, nextDue)
+    return
+  }
 
   const answer = await askApi(apiUrl, slot.network, snapshot, started).catch(
     (error: unknown): Answer => ({ failure: (error as Error).message }),
   )
 
-  await updateCollections(slot, (current) =>
-    answer && started === generation ? answered(current, answer) : null,
-  )
+  await updateCollections(slot, (current) => {
+    if (!answer || started !== generation) return null
+
+    const next = answered(current, answer)
+    const after = nextDueAt({ inscriptions: current.inscriptions, collections: next })
+
+    if (after === null) notDueUntil.delete(key)
+    else notDueUntil.set(key, after)
+
+    return next
+  })
 }
 
+// Timestamp when a snapshot is next due for a collections read, or null when it is due now.
 // Due with nothing kept, after a read that failed, once the last answer is old, and while an
 // inscription whose parents are read hasn't been asked about. A wallet with no inscription asks
-// nothing.
-function isDue({ inscriptions, collections }: WalletSnapshot): boolean {
-  if (inscriptions.length === 0) return false
-  if (!collections || collections.failure !== null) return true
-  if (Date.now() - collections.readAt >= refreshAfterMilliseconds) return true
+// nothing until a new snapshot arrives.
+function nextDueAt({
+  inscriptions,
+  collections,
+}: Pick<WalletSnapshot, 'inscriptions' | 'collections'>): number | null {
+  if (inscriptions.length === 0) return Number.POSITIVE_INFINITY
+  if (!collections || collections.failure !== null) return null
+  if (unasked(inscriptions, collections.members).length > 0) return null
 
-  return unasked(inscriptions, collections.members).length > 0
+  return collections.readAt + refreshAfterMilliseconds
 }
 
 // The catalog, and the collection of each inscription not asked about under its version yet. An

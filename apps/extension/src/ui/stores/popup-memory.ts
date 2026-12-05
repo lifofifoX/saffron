@@ -2,7 +2,14 @@ import { effect } from '@preact/signals'
 import { browser } from 'wxt/browser'
 import { sessionKeys } from '../../shared/storage-keys'
 import type { WalletNetwork } from '../../shared/wallet-types'
-import { appState, currentSessionEpoch, onSessionInvalidated } from './app'
+import {
+  activeNetwork,
+  activeWalletId,
+  appState,
+  currentSessionEpoch,
+  isVaultUnlocked,
+  onSessionInvalidated,
+} from './app'
 import { takeAskedPopupMemory } from './early-state'
 import { restoreStack, type Screen, screenStack, sendScreens } from './navigation'
 import { draftsFor, type SendDraft, sendDrafts } from './send-draft'
@@ -93,14 +100,19 @@ export async function restorePopupMemory(): Promise<void> {
 }
 
 export function watchPopupMemory(): () => void {
+  let hasStoredMemory = true
+  let lastSerialized: string | null = null
+
   return effect(() => {
-    const state = appState.value
+    const unlocked = isVaultUnlocked.value
+    const walletId = activeWalletId.value
+    const network = activeNetwork.value
     const stack = screenStack.value
     const drafts = draftsFor(stack)
     const servers = serverDraft.value
     const inSettings = stack.some((screen) => screen.name === 'settings')
 
-    if (!state?.vault.unlocked || !state.activeWalletId) return
+    if (!unlocked || !walletId || !network) return
 
     const underWay =
       stack.some(
@@ -110,18 +122,27 @@ export function watchPopupMemory(): () => void {
       (servers !== null && inSettings)
 
     if (!underWay || !stack.every((screen) => keptScreens.has(screen.name))) {
-      browser.storage.session.remove(sessionKeys.popupMemory)
+      if (hasStoredMemory) {
+        hasStoredMemory = false
+        lastSerialized = null
+        browser.storage.session.remove(sessionKeys.popupMemory)
+      }
       return
     }
 
     const memory: PopupMemory = {
-      walletId: state.activeWalletId,
-      network: state.settings.network,
+      walletId,
+      network,
       stack: [...stack],
       drafts,
       servers,
     }
+    const serialized = JSON.stringify(memory)
 
+    if (serialized === lastSerialized) return
+
+    hasStoredMemory = true
+    lastSerialized = serialized
     browser.storage.session.set({ [sessionKeys.popupMemory]: memory })
   })
 }

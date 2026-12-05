@@ -1,4 +1,5 @@
 pub mod analyze;
+pub mod cache;
 pub mod compile;
 pub mod derive;
 pub mod error;
@@ -37,8 +38,9 @@ pub fn analyze_json(json: &str) -> std::result::Result<String, JsError> {
 #[wasm_bindgen(js_name = compile)]
 pub fn compile_json(json: &str) -> std::result::Result<String, JsError> {
     respond(
-        request::<compile::CompileRequest>(json)
-            .and_then(|request| analyze::analyze(&compile::compile(&request)?, request.network)),
+        request::<compile::CompileRequest>(json).and_then(|request| {
+            analyze::analyze_descriptor(compile::compile_descriptor(&request)?, request.network)
+        }),
     )
 }
 

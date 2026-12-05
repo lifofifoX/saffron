@@ -14,7 +14,7 @@ import {
   trackClass,
   trackCornerClass,
 } from '@saffron/ui'
-import { useEffect, useId, useRef, useState } from 'preact/hooks'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type { ActivityEntry, SpendOption, StuckBump } from '../../../../shared/wallet-types'
 import { CoinAmount } from '../../../components/coin-row'
 import { Screen } from '../../../components/screen'
@@ -94,7 +94,7 @@ export function BumpScreen({ kind, txid }: { kind: StuckBump; txid: string }) {
 
   usePeriodicSync('sending')
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     let active = true
 
     estimateFees()

@@ -1,8 +1,15 @@
-import { type OutputType, parseAddress } from '../addresses/parse'
+import { decodeAddressScript, type OutputType } from '../addresses/parse'
 import type { BitcoinNetwork } from '../networks'
 import { outpointOf, uniqueByOutpoint, type WalletUtxo } from '../utxos/types'
 import { dustLimitFor, sumValues } from './amounts'
-import { estimateVirtualSize, feeForVirtualSize } from './size'
+import {
+  feeForVirtualSize,
+  inputWeight,
+  isWitnessless,
+  outputWeights,
+  virtualSizeOf,
+  weightFromTotals,
+} from './size'
 
 export class InsufficientFundsError extends Error {
   override name = 'InsufficientFundsError'
@@ -36,87 +43,106 @@ export type CoinSelection = {
 
 type SelectionTarget = {
   amount: bigint
-  outputTypes: OutputType[]
+  outputCount: number
+  outputsWeight: number
   changeType: OutputType
+  changeWeight: number
+  changeDust: bigint
   feeFor: (virtualSize: number) => bigint
 }
 
 export function selectCoins(options: CoinSelectionOptions): CoinSelection {
+  let outputsWeight = 0
+
+  for (const output of options.outputs) {
+    outputsWeight += outputWeights[decodeAddressScript(output.address, options.network).outputType]
+  }
+
+  const changeType = decodeAddressScript(options.changeAddress, options.network).outputType
   const target: SelectionTarget = {
     amount: sumValues(options.outputs),
-    outputTypes: options.outputs.map(
-      (output) => parseAddress(output.address, options.network).outputType,
-    ),
-    changeType: parseAddress(options.changeAddress, options.network).outputType,
+    outputCount: options.outputs.length,
+    outputsWeight,
+    changeType,
+    changeWeight: outputWeights[changeType],
+    changeDust: dustLimitFor(changeType),
     feeFor: options.feeFor ?? ((virtualSize) => feeForVirtualSize(virtualSize, options.feeRate)),
   }
   const pool = fundingPool(options.requiredInputs, options.candidates)
+  let total = 0n
+  let inputCount = 0
+  let witnesslessCount = 0
+  let inputsWeight = 0
+
+  const add = (utxo: WalletUtxo) => {
+    total += utxo.value
+    inputCount += 1
+    if (isWitnessless(utxo.spend)) witnesslessCount += 1
+    inputsWeight += inputWeight(utxo.spend)
+  }
+
+  for (const utxo of options.requiredInputs) add(utxo)
+
+  let lastFee = 0n
 
   for (let candidateCount = 0; candidateCount <= pool.length; candidateCount += 1) {
-    const selection = settle([...options.requiredInputs, ...pool.slice(0, candidateCount)], target)
+    if (candidateCount > 0) add(pool[candidateCount - 1] as WalletUtxo)
 
-    if (selection) return selection
+    const withoutChangeSize = virtualSizeOf(
+      weightFromTotals(
+        inputCount,
+        witnesslessCount,
+        inputsWeight,
+        target.outputCount,
+        target.outputsWeight,
+      ),
+    )
+
+    lastFee = target.feeFor(withoutChangeSize)
+
+    if (total < target.amount + lastFee) continue
+
+    const inputs =
+      candidateCount === 0
+        ? [...options.requiredInputs]
+        : [...options.requiredInputs, ...pool.slice(0, candidateCount)]
+    const withChangeSize = virtualSizeOf(
+      weightFromTotals(
+        inputCount,
+        witnesslessCount,
+        inputsWeight,
+        target.outputCount + 1,
+        target.outputsWeight + target.changeWeight,
+      ),
+    )
+    const change = total - target.amount - target.feeFor(withChangeSize)
+
+    if (change >= target.changeDust) {
+      return { inputs, fee: total - target.amount - change, change, virtualSize: withChangeSize }
+    }
+
+    return {
+      inputs,
+      fee: total - target.amount,
+      change: 0n,
+      virtualSize: withoutChangeSize,
+    }
   }
 
-  const everything = [...options.requiredInputs, ...pool]
-
-  throw new InsufficientFundsError(
-    target.amount + estimateWithoutChange(everything, target).fee,
-    sumValues(everything),
-  )
-}
-
-function settle(inputs: WalletUtxo[], target: SelectionTarget): CoinSelection | undefined {
-  const total = sumValues(inputs)
-  const withoutChange = estimateWithoutChange(inputs, target)
-
-  if (total < target.amount + withoutChange.fee) return undefined
-
-  const virtualSize = estimateVirtualSize({
-    inputs: inputs.map((utxo) => utxo.spend),
-    outputTypes: [...target.outputTypes, target.changeType],
-  })
-  const change = total - target.amount - target.feeFor(virtualSize)
-
-  if (change >= dustLimitFor(target.changeType)) {
-    return { inputs, fee: total - target.amount - change, change, virtualSize }
-  }
-
-  return {
-    inputs,
-    fee: total - target.amount,
-    change: 0n,
-    virtualSize: withoutChange.virtualSize,
-  }
-}
-
-function estimateWithoutChange(
-  inputs: WalletUtxo[],
-  target: SelectionTarget,
-): { fee: bigint; virtualSize: number } {
-  const virtualSize = estimateVirtualSize({
-    inputs: inputs.map((utxo) => utxo.spend),
-    outputTypes: target.outputTypes,
-  })
-
-  return { fee: target.feeFor(virtualSize), virtualSize }
+  throw new InsufficientFundsError(target.amount + lastFee, total)
 }
 
 function fundingPool(requiredInputs: WalletUtxo[], candidates: WalletUtxo[]): WalletUtxo[] {
   const required = new Set(requiredInputs.map(outpointOf))
+  const eligible = candidates.filter((utxo) => !required.has(outpointOf(utxo)))
 
-  return uniqueByOutpoint([...candidates].sort(largestFirst)).filter(
-    (utxo) => !required.has(outpointOf(utxo)),
-  )
+  return uniqueByOutpoint(eligible.sort(largestFirst))
 }
 
 export function largestFirst(first: WalletUtxo, second: WalletUtxo): number {
   if (first.value !== second.value) return first.value > second.value ? -1 : 1
+  if (first.txid !== second.txid) return first.txid < second.txid ? -1 : 1
+  if (first.vout === second.vout) return 0
 
-  const firstOutpoint = outpointOf(first)
-  const secondOutpoint = outpointOf(second)
-
-  if (firstOutpoint === secondOutpoint) return 0
-
-  return firstOutpoint < secondOutpoint ? -1 : 1
+  return String(first.vout) < String(second.vout) ? -1 : 1
 }

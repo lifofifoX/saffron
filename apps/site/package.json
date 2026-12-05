@@ -5,7 +5,7 @@
   "license": "MIT",
   "scripts": {
     "dev": "vitepress dev --host 127.0.0.1 --port 5209",
-    "build": "rm -rf dist && cp -R home dist && esbuild src/index.ts --bundle --minify --format=esm --target=es2023 --outfile=dist/index.js && vitepress build",
+    "build": "rm -rf dist && cp -R home dist && rm -f dist/base.css dist/index.css dist/popup.css && esbuild src/index.ts --bundle --minify --format=esm --target=es2023 --outfile=dist/index.js && esbuild src/styles.css --bundle --minify --external:/assets/* --outfile=dist/styles.css && vitepress build",
     "preview": "pnpm build && wrangler dev --ip 127.0.0.1 --port 5230 --inspector-port 9232",
     "deploy:worker": "pnpm build && wrangler deploy",
     "test": "pnpm build",

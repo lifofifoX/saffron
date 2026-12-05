@@ -35,6 +35,7 @@ export const sessionKeys = {
   portalHandoffs: 'portal-handoffs',
   shownPaymentAddress: 'shown-payment-address',
   shownLockState: 'shown-lock-state',
+  feeEstimates: 'fee-estimates',
   walletTotals: (network: WalletNetwork) => `${walletTotalsPrefix}${network}`,
   snapshot: (walletId: string, network: WalletNetwork) => `${snapshotPrefix}${walletId}:${network}`,
 }
@@ -49,3 +50,9 @@ export function survivesLock(key: string): boolean {
     key === sessionKeys.pendingAccountEvent
   )
 }
+
+// Every fixed session key cleared on lock. Removing these directly avoids reading megabytes of
+// kept snapshots from session storage just to list key names.
+export const clearedOnLockKeys: string[] = Object.values(sessionKeys).filter(
+  (value): value is string => typeof value === 'string' && !survivesLock(value),
+)
