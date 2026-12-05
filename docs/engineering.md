@@ -399,7 +399,7 @@ Each lesson is what happened, then the rule we keep because of it.
      The ord outage end-to-end test caught that one; unit tests had set the error by hand.
      Then the fix went too far: Receive waited for a fresh sync every time it opened, and locking dropped the snapshot, so *Syncing…* filled the screen for about three seconds per mainnet sync to guard against a rare reused address.
      Later, sealed snapshots were tied to the build that wrote them, so every update, and every rebuild in development, brought *Syncing…* back on the next unlock; they now carry a format instead.
-   - *Rule:* Home and Receive sync when they open and every 30 seconds; every screen that builds a send (Send, Send inscription, Refresh, a fee bump's screen, Combine coins) every 10 seconds, two thirds of the 15-second age a send accepts.
+   - *Rule:* Home syncs when it opens and every 30 seconds; every screen that builds a send (Send, Send inscription, Refresh, a fee bump's screen, Combine coins) every 10 seconds, two thirds of the 15-second age a send accepts, and Receive as often as those.
      Meanwhile they show the last snapshot, which survives a lock, a switch to any wallet synced before (while the wallets' snapshots fit together, architecture.md section 13), a browser restart (sealed at rest) and an update that keeps the snapshot's format, and Receive shows the address earlier syncs found and moves on if the sync finds it used.
      A failed sync replaces what they show with its error.
      Placeholders appear only when there is nothing to show yet, never as a false empty state, and show no message.

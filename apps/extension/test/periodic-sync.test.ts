@@ -5,6 +5,7 @@ import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { maximumSyncAgeMilliseconds } from '../src/shared/sync-age'
 import { syncIntervals } from '../src/ui/hooks/periodic-sync'
 import { HomeScreen } from '../src/ui/pages/popup/home/home-screen'
+import { ReceiveScreen } from '../src/ui/pages/popup/receive-screen'
 import { RefreshScreen } from '../src/ui/pages/popup/send/refresh-screen'
 import { SendInscriptionScreen } from '../src/ui/pages/popup/send/send-inscription-screen'
 import { SendScreen } from '../src/ui/pages/popup/send/send-screen'
@@ -83,6 +84,11 @@ describe('syncing while a screen is open', () => {
     ['Refresh', () => h(RefreshScreen, { pathIndex: 0 })],
   ])('syncs %s again before a send would need a newer sync', async (_name, view) => {
     expect(await syncsAfter(view(), syncIntervals.sending)).toBe(2)
+  })
+
+  it('syncs Receive as often as a screen that builds a send', async () => {
+    expect(syncIntervals.receiving).toBe(syncIntervals.sending)
+    expect(await syncsAfter(h(ReceiveScreen, {}), syncIntervals.receiving)).toBe(2)
   })
 
   it('leaves Home at its slower pace', async () => {

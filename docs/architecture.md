@@ -186,7 +186,7 @@ service worker ──tabs.sendMessage (tab, document)──▶ bridge.content �
   Receive's **Protected addresses** returns to Receive, and **Choose coins** returns to Send with the previously applied selection.
   Review's cancels the send as **Cancel** does, once, and is gone while the send goes out, as **Cancel** is off then.
   The sent screen has no Back, only **Done**, which goes to Home.
-  Home, Receive, Send and the forms like it sync while they are in front, Send and those forms at their own pace, and Review not at all; Home syncs as the user comes back to it.
+  Home, Receive, Send and the forms like it sync while they are in front, Receive, Send and those forms more often than Home, and Review not at all; Home syncs as the user comes back to it.
   The sent screen syncs once, as it opens (`SentScreen`), so Home most often opens on the send.
   Right after a broadcast one of several servers behind Esplora's name may not list the send yet (**Pending spends** in section 7), so a sync the sent screen started that is still under way at **Done** is followed by another, and Home's own sync follows one that has ended.
   Known low: a sync the sent screen made that failed shows its error on Home until the sync Home starts succeeds.
@@ -834,7 +834,8 @@ interface OrdClient {      // ord server, Accept: application/json
   - A wallet's first sync has no snapshot to show, so Home's tabs and Receive show the usual pulsing placeholders where their contents will be, with no message.
     To a screen reader they read "Syncing".
   - Sends are built from a sync less than 15 seconds old (`maximumSyncAgeMilliseconds` in `shared/sync-age.ts`), and start one otherwise.
-    Home and Receive sync when they open and every 30 seconds while open; Send, Send inscription, Refresh, a fee bump's screen and Combine coins every 10 seconds, two thirds of that age, so Review rarely waits for a sync.
+    Home syncs when it opens and every 30 seconds while open; Send, Send inscription, Refresh, a fee bump's screen and Combine coins every 10 seconds, two thirds of that age, so Review rarely waits for a sync.
+    Receive syncs when it opens and as often as those screens, so a payment shows soon after it is sent (`syncIntervals`).
     The sent screen syncs once, as it opens (section 4).
     A page out of sight, such as a Ledger tab left open, skips those turns, and syncs when it comes back into view if it skipped one.
 - **Pending spends.** After a successful broadcast, Saffron records the spent outpoints for that wallet and network in session storage.

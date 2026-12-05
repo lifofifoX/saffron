@@ -66,7 +66,7 @@ export function ReceiveScreen() {
   const failed = syncError.value !== null
   const problem = readProblem ?? refusal
 
-  usePeriodicSync('browsing')
+  usePeriodicSync('receiving')
 
   // Refresh as it opens, after sync, and when another window or a cosign check moves the address.
   useLayoutEffect(() => {

@@ -34,7 +34,7 @@ The design is in [architecture.md](architecture.md), and the dApp API is in [pro
   Gap-limit scanning of each chain, and at most 20 unused addresses handed out on a lane past its last used one.
   Receive's **Protected** tab adds a protected address, steps between them, makes one the primary and removes an added one nothing has paid; connected sites get the primary as their account, and Home's Inscriptions tab lists what it holds, or every address's with **All addresses** in Settings.
   Home’s header menu copies the protected address and the current Bitcoin address.
-- Sync: the Esplora and ord clients, a classification pass, and screens that sync when they open and every 30 seconds while open, drawing the last snapshot first.
+- Sync: the Esplora and ord clients, a classification pass, and screens that sync when they open and every 10 or 30 seconds while open, drawing the last snapshot first.
   No background refresh: nothing calls the servers while no one is looking.
   A sync that can't reach Esplora or ord, or gets data that doesn't make sense, fails and shows its error with a way to try again.
 - UTXO protection: everything at the ordinals address is protected by default, and indexer-based defaults apply in single-address wallets.
