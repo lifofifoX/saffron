@@ -445,7 +445,7 @@ describe('Receive screen', () => {
     expect(usedNote()).toBeNull()
   })
 
-  it('offers earlier Bitcoin addresses and the protected lane when no fresh address is in the gap', async () => {
+  it('lists Bitcoin addresses directly on Receive when no fresh address is in the gap', async () => {
     appState.value = walletState({
       utxos: [snapshotUtxo({ address: 'bcrt1qpayment22', value: '150000' })],
     })
@@ -465,17 +465,23 @@ describe('Receive screen', () => {
     await show(h(ReceiveScreen, {}))
     await settle()
 
-    expect(screen().textContent).toContain('highest-numbered address with a copy button')
+    expect(title()).toBe('Receive')
+    expect(paymentRows()).toHaveLength(22)
+    expect(screen().textContent).not.toContain(gapRefusal)
+    expect(screen().textContent).not.toContain('Use a fresh address each time.')
     expect(shownAddress()).toBeNull()
     expect(buttonNamed('New address')).toBeUndefined()
-    await click(buttonNamed('Bitcoin addresses'))
-    expect(paymentRows()).toHaveLength(22)
     expect(paymentRows().at(-1)?.textContent).toContain('1 coin0.0015')
     expect(screen().textContent).not.toContain('Fresh')
     expect(copyMarks()).toContain('Copy address 20')
     expect(copyMarks()).not.toContain('Copy address 21')
-    await click(buttonLabelled('Back'))
-    await click(buttonNamed('Bitcoin addresses'))
+    await click(buttonNamed('Protected'))
+    expect(shownAddress()).toBe('bcrt1pordinals')
+    await click(buttonNamed('Bitcoin'))
+    await click(paymentRows()[19])
+    expect(shownAddress()).toBe('bcrt1qpayment19')
+    expect(buttonNamed('Copy address')).toBeDefined()
+    await click(paymentPlace())
     await click(paymentRows()[20])
     expect(shownAddress()).toBe('bcrt1qpayment20')
     expect(screen().textContent).toContain('History only.')
@@ -507,7 +513,6 @@ describe('Receive screen', () => {
     watchShownAddress()
     await show(h(ReceiveScreen, {}))
     await settle()
-    await click(buttonNamed('Bitcoin addresses'))
     await click(paymentRows()[gapLimit])
     await settle()
     const qr = () => screen().querySelector(`[aria-label="QR code for ${address}"]`)
@@ -1486,7 +1491,6 @@ describe('Receive screen with a real background', () => {
     await show(h(ReceiveScreen, {}))
     await settle()
     expect(shownAddress()).toBeNull()
-    await click(buttonNamed('Bitcoin addresses'))
     expect(copyMarks()).toEqual(['Copy address 1'])
     const firstPayout = paymentRows()[1]
     expect(firstPayout?.textContent).toContain('Reserved for payout')
@@ -1513,6 +1517,7 @@ describe('Receive screen with a real background', () => {
     expect(buttonNamed('Copy address')).toBeUndefined()
     await click(paymentPlace())
     expect(copyMarks()).toEqual([])
+    expect(screen().textContent).toContain('No Bitcoin address is available.')
   })
 
   it('adds a protected address, makes it the primary, and removes it again', async () => {

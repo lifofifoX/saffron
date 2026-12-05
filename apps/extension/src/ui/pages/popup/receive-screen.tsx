@@ -1,4 +1,3 @@
-import { receiveWindowFullMessage } from '@saffron/core'
 import { AddressText, Badge, Button, CopyButton, Notice, QrCode, Tabs } from '@saffron/ui'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import type { ListedPaymentAddress, ReceiveAnswer } from '../../../shared/wallet-types'
@@ -26,7 +25,7 @@ import {
 } from '../../stores/receive-addresses'
 import { AddressPlace } from './address-place'
 import { LedgerCheck } from './ledger-check'
-import { PaymentAddressesScreen } from './payment-addresses-screen'
+import { PaymentAddressesScreen, PaymentAddressList } from './payment-addresses-screen'
 import { ProtectedAddressesScreen } from './protected-addresses-screen'
 import { BackupPrompt } from './wallets/backup-prompt'
 
@@ -294,26 +293,24 @@ export function ReceiveScreen() {
 
   const contents = (
     <>
-      <p class="text-center text-sm text-content-muted">
-        {laneDescription(singleAddress ? null : lane, activeWallet.value?.kind === 'miniscript')}
-      </p>
+      {!(lane === 'payment' && gapReached) && (
+        <p class="text-center text-sm text-content-muted">
+          {laneDescription(singleAddress ? null : lane, activeWallet.value?.kind === 'miniscript')}
+        </p>
+      )}
 
       <SyncErrorCard />
       {!failed && addresses === null && <ReceivePlaceholder />}
 
-      {!failed && lane === 'payment' && gapReached && !shownPayment && (
-        <>
-          <Notice tone="info">
-            {payments.some((entry) => !entry.unavailable)
-              ? receiveWindowFullMessage
-              : 'There is no available Bitcoin address in the recovery window. Sync after a payment confirms.'}
-          </Notice>
-          {payments.length > 0 && (
-            <Button variant="secondary" onClick={openList} ref={opener}>
-              Bitcoin addresses
-            </Button>
-          )}
-        </>
+      {!failed && !movedOn && listsPayments && gapReached && !shownPayment && (
+        <PaymentAddressList
+          addresses={payments}
+          shown={null}
+          fresh={null}
+          limit={limit}
+          utxos={snapshot.value?.utxos}
+          onShow={showPayment}
+        />
       )}
       {!failed && address && (
         <div class="flex flex-col items-center gap-3">

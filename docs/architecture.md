@@ -479,7 +479,8 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
   - **New address**, beside **Copy address** in Receive's footer on the **Bitcoin** tab, issues the next one, so different payers can get different addresses.
     A full sync uses the confirmed history it already read to find how far a seed restore can scan.
     A pending payment keeps its address used even if it drops, but only confirmed history within the 20-address gap extends the window.
-    When the next Bitcoin address is outside the window, earlier unreserved addresses inside the window and the protected lane are still available.
+    When the next Bitcoin address is outside the window, the **Bitcoin** tab shows the address list directly.
+    The user can copy an earlier unreserved address inside the window, select a row to see its details, or switch to **Protected**.
   - Its place among them, under the address on the **Bitcoin** tab, says which one shows (**Address 5 of 5**), with the mark **Used** on one a sync has found paid, and opens **Bitcoin addresses** (`PaymentAddressesScreen` in `ui/pages/popup/payment-addresses-screen.tsx`).
     Like **Protected addresses** it is Receive's own page, so its Back returns to Receive, and a failed sync closes it.
     It lists previously issued and paid addresses in index order, including reservations within the recovery window.
@@ -491,7 +492,7 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     If every address is unavailable, Receive asks the user to sync after a payment confirms.
     Only the address available for the next payment can be **Fresh**.
     A single-address wallet has one address, so it has no opener and no page.
-    The page says once that a used address still receives and a fresh one keeps payments apart (`usedAddressesNote`).
+    When opened from an address, the list says that a used address still receives and a fresh one keeps payments apart (`usedAddressesNote`) if a row is available to copy.
     Each row says the address's place, which is its index on the lane counted from 1, the address shortened (`shortenAddress`), and what it holds now, from the snapshot's coins (`describePaymentAddress` in `ui/format/address-holdings.ts`): how many coins, beside their sum, or **Used** or **Unused** for one with none.
     A dot before that is in the colour of which of the three it is (`PaymentAddressState`): bitcoin's gold for coins on the address, amber for **Used**, and a faint one for **Unused**.
     **Used** takes the amber itself too, as Receive's caution under a used address does, so it doesn't read as **Unused**.
@@ -502,7 +503,7 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     A picked address stays through later syncs, and Receive opens on the newest one again.
     One picked while unused stays only until a sync finds it paid: Receive then shows the newest one, as it moves on from a paid newest one, and shows no used address the user didn't pick as one.
     A press on the newest one's row picks none, so Receive still moves on once that address is paid, and **New address** shows the one it gives out in a picked one's place.
-    The header's copy menu still copies no used address: only this page does, from the row the user picked under its line on used addresses, and only it shows one again on Receive, which then says under it, in amber, that a new payment to it can be linked to the earlier ones (`usedAddressNote`).
+    The user can copy a used address from its row or select it to see it on Receive, where an amber note says a new payment to it can be linked to the earlier ones (`usedAddressNote`).
     Known low: every answer to Receive carries the whole list, about 100 bytes an address, however many the wallet has given out.
   - Home's header copy menu offers **Protected** and the current **Bitcoin** address, or **Address** for a single-address wallet.
     Opening it previews the addresses without issuing one.

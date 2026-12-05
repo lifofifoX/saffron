@@ -1,4 +1,5 @@
 import { Badge, CopyIconButton, groupClass } from '@saffron/ui'
+import type { RefObject } from 'preact'
 import { useEffect, useMemo, useRef } from 'preact/hooks'
 import type { ListedPaymentAddress, SnapshotUtxo } from '../../../shared/wallet-types'
 import { CoinAmount } from '../../components/coin-row'
@@ -14,66 +15,75 @@ import {
   usedAddressesNote,
 } from '../../format/address-holdings'
 
-type PaymentAddressesScreenProps = {
+type PaymentAddressListProps = {
   addresses: ListedPaymentAddress[] // every payment address up to the newest, in order
   shown: number | null // the index of the one Receive shows
   fresh: number | null
   limit: number | undefined
   utxos: readonly SnapshotUtxo[] | undefined // the wallet's coins, once a sync has read them
   onShow: (entry: ListedPaymentAddress) => void
-  onBack: () => void
 }
 
-// The wallet's payment addresses, behind the opener of Receive's Bitcoin tab, in the order they were
-// given out, as the protected ones are listed: each says whether it has been used and what it holds
-// now, and the newest is marked as the fresh one, for the next payment, until something pays it. A
-// press on a row shows that address on Receive, and the mark at its end copies it: neither changes
-// anything in the wallet.
 export function PaymentAddressesScreen({
+  onBack,
+  ...list
+}: PaymentAddressListProps & { onBack: () => void }) {
+  return (
+    <Screen title="Bitcoin addresses" walletHeader="full" showCopyAddress={false} onBack={onBack}>
+      <PaymentAddressList {...list} />
+    </Screen>
+  )
+}
+
+export function PaymentAddressList({
   addresses,
   shown,
   fresh,
   limit,
   utxos,
   onShow,
-  onBack,
-}: PaymentAddressesScreenProps) {
-  const rows = useRef(new Map<number, HTMLButtonElement | null>())
+}: PaymentAddressListProps) {
+  const shownRow = useRef<HTMLButtonElement>(null)
   const holdings = useMemo(() => coinsByAddress(utxos), [utxos])
 
-  // The row of the address Receive shows may be far down the list, so it is scrolled to, and the
-  // keyboard starts from it.
+  // Opening the list from an address focuses its row. The inline list has no selection.
   useEffect(() => {
-    const index = shown ?? addresses.at(-1)?.index
-    if (index !== undefined) rows.current.get(index)?.focus()
+    shownRow.current?.focus()
   }, [])
 
-  return (
-    <Screen title="Bitcoin addresses" walletHeader="full" showCopyAddress={false} onBack={onBack}>
-      <p class="text-sm text-content-muted">{usedAddressesNote}</p>
-      <ul class={`flex flex-col p-1.5 ${groupClass}`}>
-        {addresses.map((entry) => {
-          const isShown = entry.index === shown
+  function canCopy(entry: ListedPaymentAddress): boolean {
+    return !entry.unavailable && (limit === undefined || entry.index <= limit)
+  }
 
-          return (
-            <li key={entry.index} class={isShown ? undefined : deferredRowClass}>
-              <AddressRow
-                entry={entry}
-                shown={isShown}
-                fresh={entry.index === fresh && !entry.used && !entry.unavailable}
-                available={!entry.unavailable && (limit === undefined || entry.index <= limit)}
-                holdings={holdings}
-                button={(element) => {
-                  if (element) rows.current.set(entry.index, element)
-                  else rows.current.delete(entry.index)
-                }}
-                onShow={() => onShow(entry)}
-              />
-            </li>
-          )
-        })}
-      </ul>
-    </Screen>
+  const note = addresses.some(canCopy)
+    ? shown !== null && usedAddressesNote
+    : 'No Bitcoin address is available. Sync after a payment confirms.'
+
+  return (
+    <>
+      {note && <p class="text-sm text-content-muted">{note}</p>}
+      {addresses.length > 0 && (
+        <ul class={`flex flex-col p-1.5 ${groupClass}`}>
+          {addresses.map((entry) => {
+            const isShown = entry.index === shown
+
+            return (
+              <li key={entry.index} class={isShown ? undefined : deferredRowClass}>
+                <AddressRow
+                  entry={entry}
+                  shown={isShown}
+                  fresh={entry.index === fresh && !entry.used && !entry.unavailable}
+                  available={canCopy(entry)}
+                  holdings={holdings}
+                  button={isShown ? shownRow : null}
+                  onShow={() => onShow(entry)}
+                />
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </>
   )
 }
 
@@ -98,7 +108,7 @@ type AddressRowProps = {
   available: boolean
   fresh: boolean // the newest one, which nothing has paid: the one for the next payment
   holdings: ReadonlyMap<string, AddressCoins>
-  button: (element: HTMLButtonElement | null) => void
+  button: RefObject<HTMLButtonElement | null> | null
   onShow: () => void
 }
 
