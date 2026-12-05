@@ -184,6 +184,8 @@ Package signing checks independently again.
 `getMarketDestinations` previews consecutive Bitcoin receive indexes after every issued, paid, or reserved index, at most 20 at a time.
 An unused index zero can be a payment destination once; proving the stable identity does not use it for a payment.
 Repeated reads can return the same addresses.
+A preview runs no sync: it reads the account as the wallet's last sync saved it, so a site never waits on one for a quote.
+A payment that reached a previewed address since that sync is found by the approval's own sync, which refuses the package, and the next preview skips the address.
 A purchase can ask for exactly one change address; only a wallet past its last address index, 19,980, returns an empty array.
 Listing payouts need the complete requested count.
 Approval claims the actual destinations in order through one serialized account update, before giving the site any signatures.

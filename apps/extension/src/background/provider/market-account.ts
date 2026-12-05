@@ -98,8 +98,9 @@ export async function marketFundingPage(
   }
 }
 
-// A quote alone reserves nothing. Approving fixes the actual destinations in the same serialized
-// write that checks they are still fresh.
+// A quote alone reserves nothing, and it reads the account as the last sync saved it: no site
+// waits on a sync for one. Approving fixes the actual destinations in the same serialized write
+// that checks they are still fresh, against a sync of its own.
 function firstAvailable(state: AccountState): number {
   return Math.max(shownPaymentIndex(state), state.issuedReceiveIndex + 1)
 }
@@ -133,11 +134,7 @@ export async function previewDestinations(
   requireMarketSeed(wallet.record)
   await readSiteAccount(wallet, origin)
 
-  const [account] = await Promise.all([
-    marketAccount(wallet, origin),
-    siteSync(wallet.record, wallet.network, browsingSyncMilliseconds),
-  ])
-
+  const account = await marketAccount(wallet, origin)
   const state = await readSiteAccount(wallet, origin, account.ordinals.address)
   const candidates = marketReceiveWindow(state, account.addresses)
 

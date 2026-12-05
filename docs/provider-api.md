@@ -330,7 +330,7 @@ Use `getMarketFundingUtxos` for market purchases, keeping the address and key of
 Use fresh destinations for each listing payout or purchase change.
 A quote holds no addresses in reserve.
 Once a signature commits to an address, Saffron reserves it before returning the signatures.
-If another request took the same address, ask for a fresh quote.
+If another request took the same address, or a payment reached it after the wallet's last sync, Saffron refuses the package: ask for a fresh quote.
 A reserved address is never quoted again, so list the same inscription again with a new destination.
 A restore from the recovery phrase stops after 20 consecutive unused Bitcoin addresses. If 20 listings remain unpaid and only the next one sells, the original installation finds the payout using its saved reservations. A fresh installation can show a lower balance even after that payout confirms. The same limit applies to purchase change.
 
