@@ -86,7 +86,7 @@ Working end to end on regtest (Playwright drives the built extension against bit
 - Send keeps the recipient, amount or inscription, and fee together, with a separate page for bitcoin coin selection.
   Editing the bitcoin amount clears **Max**, and Review shows the inputs and any change alongside the fee and total.
   Home shows the balance on a card, the total over a cell for each of its parts, its tabs in a switch under the card, and its lists on the page itself.
-  Back shows Home as it was left: scrolled to the same place, with the lists it showed whole and the inscriptions it had drawn, and so does **Done** after a send, its inscriptions framed again.
+  Back shows Home as it was left: scrolled to the same place, with the lists it showed whole and the inscriptions it had drawn, and so does **Done** after a send, the inscriptions near what it shows framed again.
 - Custom Esplora and ord endpoints in Settings, checked before they're saved, with Chrome asked for access to just those hosts.
 - From the [research notes](research/rabby.md): local recipient checks in Review (lookalikes, own addresses by lane, past recipients) with a check tied to the reviewed send, Send drafts that survive the popup closing, plain-language broadcast refusals, a pause for sites that keep asking, refusing stored state from a newer version or with a bad shape, emphasized address ends, cached totals in the Wallets list, Cmd/Ctrl+L to lock, a grey toolbar icon while locked, approval windows at the top right, and a copied recovery phrase cleared from the clipboard.
 - Security and outage checks, end to end: with ord cut off, Home, Send and Receive show the error and recover on **Try again**.

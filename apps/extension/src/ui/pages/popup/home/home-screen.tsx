@@ -39,13 +39,15 @@ export function HomeScreen() {
   }, [inFront, snapshot.value?.syncedAt])
 
   // A tab the wallet's snapshot doesn't offer stays away: Home keeps the one it showed instead, so an
-  // inscription arriving later doesn't pull Home to it. A wallet with no snapshot yet changes nothing.
+  // inscription arriving later doesn't pull Home to it. A wallet with no snapshot yet changes nothing,
+  // and neither does a snapshot that comes while Home is behind another screen: the one it comes
+  // back to decides.
   useEffect(() => {
-    if (shownTab === tab || !snapshot.value) return
+    if (!inFront || shownTab === tab || !snapshot.value) return
 
     storeHomeTab(shownTab)
     setTab(shownTab)
-  }, [shownTab, tab])
+  }, [inFront, shownTab, tab])
 
   return (
     <div class="flex h-full flex-col">

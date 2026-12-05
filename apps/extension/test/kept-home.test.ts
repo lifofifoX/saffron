@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { sandboxFinished } from '../src/sandbox/content'
 import { lockedAppState } from '../src/shared/locked-state'
-import { sessionKeys } from '../src/shared/storage-keys'
+import { pageKeys, sessionKeys } from '../src/shared/storage-keys'
 import type { AppState, WalletSnapshot } from '../src/shared/wallet-types'
 import { InscriptionIcon } from '../src/ui/components/inscription-media'
 import { firstRowCount } from '../src/ui/hooks/first-rows'
@@ -30,9 +30,11 @@ import {
   buttonNamed,
   click,
   feeOptions,
+  mountBelowTheFold,
   remoteWalletState,
   requestsFor,
   screen,
+  scrollNear,
   serve,
   settle,
   show,
@@ -79,6 +81,16 @@ async function showPopup(snapshot: Partial<WalletSnapshot> = held) {
   return served
 }
 
+// A snapshot another sync left in session storage, newer than any the popup's own syncs bring.
+async function land(snapshot: Partial<WalletSnapshot>, syncedAt: number): Promise<void> {
+  await act(() =>
+    fakeBrowser.storage.session.set({
+      [sessionKeys.snapshot('first', 'regtest')]: walletSnapshot({ ...snapshot, syncedAt }),
+    }),
+  )
+  await settle()
+}
+
 async function open(next: Screen): Promise<void> {
   await act(() => navigate(next))
   await settle()
@@ -87,6 +99,10 @@ async function open(next: Screen): Promise<void> {
 async function back(): Promise<void> {
   await act(() => goBack())
   await settle()
+}
+
+function selectedTab(): string | null | undefined {
+  return screen().querySelector('[role="tab"][aria-selected="true"]')?.textContent
 }
 
 function title(): string | undefined {
@@ -161,6 +177,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await show(null)
+  mountBelowTheFold(false)
   clearSendDrafts()
   resetTo({ name: 'home' })
   appState.value = null
@@ -270,6 +287,23 @@ describe('Home, behind a screen opened from it', () => {
     expect(tileFrames().some((frame) => drawn.includes(frame))).toBe(false)
   })
 
+  it('frames again after a send only the inscriptions near what it shows', async () => {
+    await showDrawnTiles()
+    await open(send)
+    mountBelowTheFold()
+    await back()
+
+    expect(tileFrames()).toEqual([])
+
+    const [tile] = screen().querySelectorAll('[aria-label="Inscriptions"] li')
+
+    if (!tile) throw new Error('No tile')
+
+    await scrollNear(tile)
+
+    expect(tileFrames()).toHaveLength(1)
+  })
+
   it('gives up the frames it kept as a send opens from a screen it was already behind', async () => {
     const [first] = pictures
     const drawn = await showDrawnTiles()
@@ -370,6 +404,18 @@ describe('Home, behind a screen opened from it', () => {
     await back()
 
     expect(tileFrames()).toHaveLength(pictures.length)
+  })
+
+  it('keeps the tab it was left on when a sync behind another screen finds no inscriptions and the next finds them', async () => {
+    await showPopup()
+    await click(buttonNamed('Inscriptions'))
+    await open(receive)
+    await land({ ...held, inscriptions: [] }, 100)
+    await land(held, 101)
+    await back()
+
+    expect(selectedTab()).toBe('Inscriptions')
+    expect(localStorage.getItem(pageKeys.homeTab)).toBe('inscriptions')
   })
 
   it('takes no sync turn while it is behind, and syncs as it comes back', async () => {

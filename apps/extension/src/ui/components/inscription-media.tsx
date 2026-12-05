@@ -189,11 +189,11 @@ function actioned(media: ComponentChild, label: string, onClick: () => void) {
 // again under a new key. So does a change of theme or palette, which would otherwise load the page
 // again in the same frame, where an SVG being drawn could no longer answer.
 function InscriptionFrame(props: InscriptionFrameProps) {
-  const { target, near } = useNearView<HTMLSpanElement>()
+  const { target, near, lookAgain } = useNearView<HTMLSpanElement>()
 
   return (
     <span ref={target} class="block size-full">
-      {near && <NearSandboxFrame {...props} />}
+      {near && <NearSandboxFrame {...props} lookAgain={lookAgain} />}
     </span>
   )
 }
@@ -204,18 +204,29 @@ function InscriptionFrame(props: InscriptionFrameProps) {
 // A screen kept on the page behind another is hidden, and its frames with it. One that has drawn
 // stays, so the screen comes back with its inscriptions shown. One still loading goes, and none is
 // made while the screen is hidden, where a change of theme would make one: a hidden frame has no
-// size, and an SVG drawn in it would be drawn at none. The inscription is framed again when the
-// screen is back in front. Behind a send every frame goes (section 12 of architecture.md).
-function NearSandboxFrame(props: InscriptionFrameProps) {
+// size, and an SVG drawn in it would be drawn at none. Behind a send every frame goes (section 12
+// of architecture.md). A tile whose frame went is watched again when the screen is back in front,
+// and framed once it is near what the page shows, so a list scrolled through frames what it shows
+// then, not every tile it ever did.
+function NearSandboxFrame({
+  lookAgain,
+  ...props
+}: InscriptionFrameProps & { lookAgain: () => void }) {
   const generation = frameGeneration.value
   const place = useScreenPlace()
   const [drawnFrame, setDrawnFrame] = useState<string | null>(null)
+  const frameWent = useRef(false)
+  const frame = generation === null ? null : `${generation} ${theme.value} ${palette.value}`
 
-  if (generation === null) return null
+  if (place === 'behind-send' || (place === 'behind' && drawnFrame !== frame)) {
+    frameWent.current = true
+  }
 
-  const frame = `${generation} ${theme.value} ${palette.value}`
+  useLayoutEffect(() => {
+    if (place === 'front' && frameWent.current) lookAgain()
+  }, [place])
 
-  if (place === 'behind-send' || (place === 'behind' && drawnFrame !== frame)) return null
+  if (frame === null || frameWent.current) return null
 
   return (
     <SandboxFrame key={frame} {...props} onDrawn={(drawn) => setDrawnFrame(drawn ? frame : null)} />

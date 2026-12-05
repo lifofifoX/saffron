@@ -29,10 +29,11 @@ function nearViewObserver(): IntersectionObserver {
 }
 
 // Whether the element has come near what its page shows, in the window or in a list that scrolls
-// inside it. Once it has, it stays so.
+// inside it. Once it has, it stays so, until its caller looks again.
 export function useNearView<Target extends Element>(): {
   target: RefObject<Target | null>
   near: boolean
+  lookAgain: () => void
 } {
   const target = useRef<Target>(null)
   const [near, setNear] = useState(false)
@@ -41,7 +42,7 @@ export function useNearView<Target extends Element>(): {
   useLayoutEffect(() => {
     const element = target.current
 
-    if (!element) return
+    if (!element || near) return
 
     const observer = nearViewObserver()
 
@@ -52,7 +53,7 @@ export function useNearView<Target extends Element>(): {
       watchers.delete(element)
       observer.unobserve(element)
     }
-  }, [])
+  }, [near])
 
-  return { target, near }
+  return { target, near, lookAgain: () => setNear(false) }
 }
