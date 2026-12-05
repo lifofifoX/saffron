@@ -2,7 +2,7 @@ import { gapLimit, networks, parseAddress, verifyBip322Simple } from '@saffron/c
 import { type MarketAccount, type ProviderUtxo, providerErrorCodes } from '@saffron/provider'
 import { base64, hex } from '@scure/base'
 import { p2tr, p2tr_ms, p2wpkh, SigHash, Transaction } from '@scure/btc-signer'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { approvalView, approve, rejectApproval } from '../src/background/provider/approvals'
 import { connectedRecord } from '../src/background/provider/connections'
 import { commitDestinations } from '../src/background/provider/market-account'
@@ -17,6 +17,7 @@ import {
   selectWallet,
 } from '../src/background/services/wallets'
 import { updateAccountState } from '../src/background/state/state-store'
+import { maximumSyncAgeMilliseconds } from '../src/shared/sync-age'
 import { esploraUrl, externalAddress, type FakeChain, fakeInscriptionId } from './fake-chain'
 import {
   call,
@@ -42,7 +43,10 @@ beforeEach(async () => {
   chain = await startWallet()
   watchApprovalWindows()
 })
-afterEach(stopWatching)
+afterEach(() => {
+  vi.useRealTimers()
+  stopWatching()
+})
 
 function challenge(address: string, domain = new URL(origin).host) {
   return {
@@ -60,6 +64,24 @@ function challenge(address: string, domain = new URL(origin).host) {
 const payouts = (count: number) =>
   call('getMarketDestinations', { purpose: 'payout', count }) as Promise<string[]>
 const read = () => call('getMarketAccount', {}) as Promise<MarketAccount>
+
+// The protected address at index 20, the first whose account read checks the chain.
+async function protectAtIndex20() {
+  const wallet = await requireActiveWallet()
+  const address = await ordinalsAddress(20)
+
+  chain.fund(await ordinalsAddress(0), 5_000n)
+  chain.fund(address, 5_000n)
+  await updateAccountState(wallet.id, 'regtest', (account) => ({
+    ...account,
+    usedOrdinalsIndexes: [0, 20],
+    confirmedOrdinalsIndex: 20,
+    chosenOrdinalsIndex: 20,
+  }))
+  await syncActiveWallet()
+
+  return { wallet, address }
+}
 
 describe('market account', () => {
   it('keeps both proof keys stable when an ordinary receive rotates and signs both exact challenges in one approval', async () => {
@@ -191,6 +213,16 @@ describe('market account', () => {
     await syncActiveWallet()
 
     expect(await payouts(1)).toEqual([await paymentAddress('receive', 1)])
+  })
+  it('quotes payouts without a chain read when the protected address is past the first twenty', async () => {
+    await connect()
+    await protectAtIndex20()
+    const first = await paymentAddress('receive', 0)
+
+    const before = chain.requests.length
+
+    expect(await payouts(1)).toEqual([first])
+    expect(chain.requests.slice(before)).toEqual([])
   })
 })
 
@@ -405,7 +437,8 @@ it('signs a reviewed listing and its purchase with a different recovery phrase, 
   expect(await stale).toMatchObject({ code: providerErrorCodes.invalidParams })
 })
 
-it('refuses at approval a payout quoted before a payment reached its address', async () => {
+it('reviews a quoted payout against a sync under fifteen seconds old, and refuses one paid since once it syncs again', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
   await connect()
   const seller = await read()
   const carrier = chain.fund(seller.ordinals.address, 777n)
@@ -417,34 +450,35 @@ it('refuses at approval a payout quoted before a payment reached its address', a
   if (!payout) throw new Error('Expected a payout address')
 
   chain.fund(payout, 5_000n)
-  invalidateSync()
 
   const { request } = listingPackage(seller, carrier, anchor, payout)
-  const refused = failureOf(call('signMarketPackage', request))
-  const pending = await waitingRequest(page.requests.length + 1)
+  const reviewed = failureOf(call('signMarketPackage', request))
+  const early = await waitingRequest(page.requests.length + 1)
 
-  expect(await approvalView(pending)).toMatchObject({
+  expect(await approvalView(early)).toMatchObject({
+    kind: 'market-package',
+    payouts: [{ address: payout }],
+  })
+  await rejectApproval(early)
+  await reviewed
+
+  vi.setSystemTime(Date.now() + maximumSyncAgeMilliseconds)
+
+  const refused = failureOf(call('signMarketPackage', request))
+  const late = await waitingRequest(page.requests.length + 1)
+
+  expect(await approvalView(late)).toMatchObject({
     kind: 'refused',
     problem: expect.stringContaining('must pay a fresh wallet address'),
   })
-  await rejectApproval(pending)
+  await rejectApproval(late)
   await refused
   expect(await payouts(1)).toEqual([await paymentAddress('receive', 1)])
 })
 
 it('avoids full tx JSON and skips confirmed root hex downloads and duplicate protected-window checks on listing approval', async () => {
   await connect()
-  const wallet = await requireActiveWallet()
-  chain.fund(await ordinalsAddress(0), 5_000n)
-  const confirmed20 = await ordinalsAddress(20)
-  chain.fund(confirmed20, 5_000n)
-  await updateAccountState(wallet.id, 'regtest', (account) => ({
-    ...account,
-    usedOrdinalsIndexes: [0, 20],
-    confirmedOrdinalsIndex: 20,
-    chosenOrdinalsIndex: 20,
-  }))
-  await syncActiveWallet()
+  const { wallet, address: confirmed20 } = await protectAtIndex20()
 
   const seller = await read()
   expect(seller.ordinals.address).toBe(confirmed20)
