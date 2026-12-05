@@ -371,7 +371,9 @@ describe('a read that fails', () => {
     await refreshCollections()
     expect(await keptCollections()).toMatchObject({ failure: null, total: '150000' })
   })
+})
 
+describe('a read under way', () => {
   it('refreshes newly synced inscriptions while sealing the snapshot to local storage is still running', async () => {
     await inscribe('first wizard', [wizardsParent])
     await syncAndRefresh()
@@ -396,17 +398,24 @@ describe('a read that fails', () => {
         }
         return originalLocalSet(items)
       })
+    let syncing: Promise<unknown> = Promise.resolve()
+    let refreshing: Promise<unknown> = Promise.resolve()
 
-    await inscribe('second wizard', [wizardsParent])
-    const syncing = syncActiveWallet()
+    try {
+      await inscribe('second wizard', [wizardsParent])
+      syncing = syncActiveWallet()
 
-    await waitForSealing
-    const refreshing = refreshCollections()
+      await waitForSealing
+      refreshing = refreshCollections()
 
-    await vi.waitFor(() => expect(api.askedIds()).toHaveLength(2))
-    releaseSealing()
-    localSetSpy.mockRestore()
-    await Promise.all([syncing, refreshing])
+      await vi.waitFor(() => expect(api.askedIds()).toHaveLength(2))
+      releaseSealing()
+      await Promise.all([syncing, refreshing])
+    } finally {
+      releaseSealing()
+      localSetSpy.mockRestore()
+      await Promise.allSettled([syncing, refreshing])
+    }
 
     expect(await keptCollections()).toMatchObject({
       failure: null,
@@ -414,9 +423,7 @@ describe('a read that fails', () => {
       groups: [{ count: 2 }],
     })
   })
-})
 
-describe('a read under way', () => {
   it('is shared by a second request for it', async () => {
     await inscribe('first wizard', [wizardsParent])
     await syncActiveWallet()

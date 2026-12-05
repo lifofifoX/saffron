@@ -726,7 +726,7 @@ interface OrdClient {      // ord server, Accept: application/json
   None of the paths Saffron asks the built-in servers for answers with a redirect.
 - **Timeouts and retries.** Every chain request times out after 15 seconds, a backup index's included.
   Known low: a filing the relay takes longer over reads as "Can't reach the backup index", though the relay may file it; filing it again does no harm.
-  Known low: Chrome sends a server that speaks HTTP/1.1 six requests at a time, so of the 18 a scan asks at once, and the 18 a read of stats asks beside them, the rest wait their turn inside their own 15 seconds, and a server that takes seconds over each can time them out.
+  Known low: Chrome sends a server that speaks HTTP/1.1 six requests at a time, so of the 18 a scan asks at once, and the up to 30 a read of stats and histories asks beside them, the rest wait their turn inside their own 15 seconds, and a server that takes seconds over each can time them out.
   Esplora reads are retried twice with jittered backoff after a network error, a timeout, a 429 or a 5xx, waiting as long as `Retry-After` asks, up to 5 seconds.
   The health check doesn't retry, so it reports a stalled server after one timeout.
   A broadcast is never retried.

@@ -114,7 +114,8 @@ export function storeSnapshot(
 }
 
 // Applies a synchronous update to the snapshot kept for a wallet, when one is kept and the update
-// returns a new snapshot.
+// returns a new snapshot. Does not call `onSnapshotChanged`, so only fields that leave inscription
+// membership unchanged (`collections`, lock flags) should use it.
 export function patchSnapshot(
   slot: Slot,
   change: (snapshot: WalletSnapshot) => WalletSnapshot | null,

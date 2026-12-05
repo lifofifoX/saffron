@@ -64,8 +64,8 @@ export async function lockNow(): Promise<void> {
 }
 
 function cleanupOnLock(): void {
-  resetToStart()
   clearDraft()
+  resetToStart()
   clearSendDrafts()
   forgetFeeEstimates()
   resetSyncTracking()
