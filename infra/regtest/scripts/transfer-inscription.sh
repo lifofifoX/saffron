@@ -14,6 +14,7 @@ scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$scripts/lib.sh"
 
 ensure_miner_wallet
+lock_ord_wallet
 wait_for_sync ord
 ensure_ord_wallet
 
