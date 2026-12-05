@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { startingScriptBytes, startingStyleBytes } from './built-scripts'
+import { appScriptsLeftToFetch, startingScriptBytes, startingStyleBytes } from './built-scripts'
 import { stopServiceWorker } from './devtools'
 import { expect, test } from './fixtures'
 import { backUpNewMnemonic, popupMemory, popupSize, setPassword } from './flows'
@@ -169,4 +169,12 @@ test('the scripts the sandbox page and a wallet page start with stay small', () 
   expect(startingStyleBytes('inscription.html'), 'inscription.html css').toBeLessThan(
     sandboxStyleBudgetBytes,
   )
+})
+
+// A wallet page's first script imports its app once it has asked for the app state, so the page
+// names the app's scripts for Chrome to fetch meanwhile.
+test("a wallet page names its app's scripts, so they load beside its first script", () => {
+  for (const pageFile of ['popup.html', 'sidepanel.html', 'ledger.html', 'approve.html']) {
+    expect(appScriptsLeftToFetch(pageFile), pageFile).toEqual([])
+  }
 })

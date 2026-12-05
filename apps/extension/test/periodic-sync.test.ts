@@ -16,6 +16,7 @@ import {
   serve,
   settle,
   show,
+  showBeforeAFrame,
   snapshotInscription,
   walletSnapshot,
   walletState,
@@ -58,6 +59,15 @@ describe('syncing while a screen is open', () => {
     await show(null)
     clearSendDrafts()
     vi.useRealTimers()
+  })
+
+  it('syncs as the screen is put on the page, before a frame is drawn', async () => {
+    const { requests } = serve(() => 'hold')
+
+    vi.useFakeTimers()
+    await showBeforeAFrame(h(HomeScreen, {}))
+
+    expect(requestsFor(requests, 'wallet.sync')).toBe(1)
   })
 
   it('keeps every send screen within the sync age a send accepts', () => {

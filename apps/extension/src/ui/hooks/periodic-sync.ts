@@ -1,4 +1,4 @@
-import { useEffect } from 'preact/hooks'
+import { useLayoutEffect } from 'preact/hooks'
 import { browsingSyncMilliseconds, maximumSyncAgeMilliseconds } from '../../shared/sync-age'
 import { activeWallet, appState, syncWallet } from '../stores/app'
 
@@ -15,7 +15,8 @@ export function usePeriodicSync(purpose: keyof typeof syncIntervals): void {
   const network = appState.value?.settings.network
   const intervalMilliseconds = syncIntervals[purpose]
 
-  useEffect(() => {
+  // The first sync starts as the screen mounts, not a paint later, which an effect waits for.
+  useLayoutEffect(() => {
     let skippedTurn = false
 
     const turn = () => {

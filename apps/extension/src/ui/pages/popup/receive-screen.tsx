@@ -1,6 +1,6 @@
 import { receiveWindowFullMessage } from '@saffron/core'
 import { AddressText, Badge, Button, CopyButton, Notice, QrCode, Tabs } from '@saffron/ui'
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type { ListedPaymentAddress, ReceiveAnswer } from '../../../shared/wallet-types'
 import { Screen } from '../../components/screen'
 import { SyncErrorCard } from '../../components/sync-error-card'
@@ -68,8 +68,8 @@ export function ReceiveScreen() {
 
   usePeriodicSync('browsing')
 
-  // Refresh on opening, after sync, and when another window or a cosign check moves the address.
-  useEffect(() => {
+  // Refresh as it opens, after sync, and when another window or a cosign check moves the address.
+  useLayoutEffect(() => {
     let current = true
 
     if (backupStep) return

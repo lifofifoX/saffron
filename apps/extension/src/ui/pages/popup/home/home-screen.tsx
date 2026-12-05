@@ -31,7 +31,7 @@ export function HomeScreen() {
 
   usePeriodicSync('browsing')
   useCollections(shownTab !== 'inscriptions')
-  useEffect(prefetchFees, [])
+  useEffect(prefetchFees, [snapshot.value?.syncedAt])
 
   // A tab the wallet's snapshot doesn't offer stays away: Home keeps the one it showed instead, so an
   // inscription arriving later doesn't pull Home to it. A wallet with no snapshot yet changes nothing.

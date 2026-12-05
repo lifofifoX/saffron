@@ -4,7 +4,9 @@ import { extensionPath } from './fixtures'
 
 const pageScripts = /<script[^>]*\ssrc="([^"]+)"/g
 const pageStyles = /<link[^>]*\srel="stylesheet"[^>]*\shref="([^"]+)"/g
+const pagePreloads = /<link[^>]*\srel="modulepreload"[^>]*\shref="([^"]+)"/g
 const staticImports = /\b(?:import|export)(?:[^"'`()]*?from)?\s*["']([^"']+)["']/g
+const dynamicImports = /\bimport\(\s*["'`]([^"'`]+)["'`]\s*\)/g
 
 // The bytes of stylesheet a built page loads directly.
 export function startingStyleBytes(pageFile: string): number {
@@ -44,4 +46,24 @@ export function startingScriptBytes(pageFile: string): number {
   if (sizes.size === 0) throw new Error(`${pageFile} names no script`)
 
   return [...sizes.values()].reduce((total, size) => total + size, 0)
+}
+
+// The scripts a built page's first script imports with `import()`, its app, that the page doesn't
+// name for Chrome to fetch beside that script.
+export function appScriptsLeftToFetch(pageFile: string): string[] {
+  const html = readFileSync(join(extensionPath, pageFile), 'utf8')
+  const named = new Set(
+    [...html.matchAll(pagePreloads)].map(([, source = '']) => join(extensionPath, source)),
+  )
+  const imported = [...html.matchAll(pageScripts)].flatMap(([, source = '']) => {
+    const file = join(extensionPath, source)
+
+    return [...readFileSync(file, 'utf8').matchAll(dynamicImports)].map(([, specifier = '']) =>
+      resolve(dirname(file), specifier),
+    )
+  })
+
+  if (imported.length === 0) throw new Error(`${pageFile} imports no app`)
+
+  return imported.filter((file) => !named.has(file))
 }

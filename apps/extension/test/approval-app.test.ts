@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { sessionKeys } from '../src/shared/storage-keys'
 import type { RemoteAppState } from '../src/shared/wallet-types'
+import { startPage } from '../src/ui/page-start'
 import { ApprovalApp } from '../src/ui/pages/approve/approval-app'
 import { askForApprovalView, cancelAskedApprovalView } from '../src/ui/pages/approve/early-view'
 import { appState } from '../src/ui/stores/app'
+import { cancelAskedAppState } from '../src/ui/stores/early-state'
 import {
   menuItemNamed,
   remoteWalletState,
@@ -13,6 +15,7 @@ import {
   serve,
   settle,
   show,
+  showBeforeAFrame,
   walletSnapshot,
 } from './popup-render'
 
@@ -31,7 +34,9 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  vi.useRealTimers()
   cancelAskedApprovalView()
+  cancelAskedAppState()
   await show(null)
 })
 
@@ -197,6 +202,25 @@ describe('prefetched approval views', () => {
     await settle()
 
     expect(requests.filter(({ operation }) => operation === 'approval.view')).toHaveLength(1)
+    expect(screen().textContent).toContain('Address the site gets')
+  })
+
+  it('draws before a frame passes, from the state and view asked for as the window opened', async () => {
+    serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: remoteWalletState() }
+      if (request.operation === 'approval.view') return { ok: true, result: connectView }
+
+      return 'hold'
+    })
+
+    appState.value = null
+    startPage(false, false)
+    askForApprovalView('request')
+    await settle()
+
+    vi.useFakeTimers()
+    await showBeforeAFrame(h(ApprovalApp, { requestId: 'request', origin: 'https://site.example' }))
+
     expect(screen().textContent).toContain('Address the site gets')
   })
 

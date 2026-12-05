@@ -118,6 +118,11 @@ class TestIntersectionObserver {
 // Node draws no frames, so one comes every 16 ms of the timers' clock, faked or not.
 export const frameMilliseconds = 16
 
+// Node has no idle callbacks, so what a page leaves for when it is idle waits until a test says it
+// is.
+const idleWork = new Map<number, () => void>()
+let idleRequests = 0
+
 Object.assign(globalThis, {
   window,
   document,
@@ -126,7 +131,27 @@ Object.assign(globalThis, {
   requestAnimationFrame: (draw: FrameRequestCallback) =>
     setTimeout(() => draw(performance.now()), frameMilliseconds),
   cancelAnimationFrame: (frame: ReturnType<typeof setTimeout>) => clearTimeout(frame),
+  requestIdleCallback: (work: () => void) => {
+    idleRequests += 1
+    idleWork.set(idleRequests, work)
+
+    return idleRequests
+  },
+  cancelIdleCallback: (request: number) => {
+    idleWork.delete(request)
+  },
 })
+
+// The page has nothing else to do, so it does what it left for then.
+export async function idle(): Promise<void> {
+  await act(async () => {
+    const waiting = [...idleWork.values()]
+
+    idleWork.clear()
+
+    for (const work of waiting) work()
+  })
+}
 
 // The window stays where it opened, at one size, until a test moves it.
 Object.assign(window, { screenX: 900, screenY: 100, outerWidth: 380, outerHeight: 640 })
@@ -323,6 +348,13 @@ export async function show(view: ComponentChild): Promise<void> {
   await act(() => {
     render(view, screen())
   })
+}
+
+// Puts a view on the page and lets everything happen that waits for no frame, on faked timers:
+// what a page does only once it has painted is still to come.
+export async function showBeforeAFrame(view: ComponentChild): Promise<void> {
+  render(view, screen())
+  await vi.advanceTimersByTimeAsync(frameMilliseconds - 1)
 }
 
 export async function settle(): Promise<void> {

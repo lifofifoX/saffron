@@ -1,5 +1,5 @@
 import { describeInscriptions, formatBitcoin, formatSats, parseBitcoinAmount } from '@saffron/ui'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SendPreview } from '../src/shared/wallet-types'
 import { shortenAddress } from '../src/ui/format/address'
 import { describeEndpointProblem } from '../src/ui/format/endpoint-problem'
@@ -74,6 +74,33 @@ describe('parseBitcoinAmount', () => {
       sats: null,
       error: 'Use a dot for decimals, without commas',
     })
+  })
+})
+
+describe('a date format', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('is built once for the rows that show it, and anew once the clock is in another time zone', () => {
+    const now = Date.UTC(2026, 5, 15)
+    const lastMonth = now / 1000 - 30 * 86_400
+    const offset = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(0)
+
+    formatRelativeTime(lastMonth, now)
+
+    const built = vi.spyOn(Intl, 'DateTimeFormat')
+
+    formatRelativeTime(lastMonth, now)
+    formatRelativeTime(lastMonth - 86_400, now)
+
+    expect(built).not.toHaveBeenCalled()
+
+    offset.mockReturnValue(-330)
+    formatRelativeTime(lastMonth, now)
+    formatRelativeTime(lastMonth, now)
+
+    expect(built).toHaveBeenCalledTimes(1)
   })
 })
 

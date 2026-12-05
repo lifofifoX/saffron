@@ -5,6 +5,7 @@ import { defaultEndpoints, isReleaseBuild, networkForMode } from '@saffron/chain
 import { ledgerAliases } from '@saffron/ledger/build-aliases'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'wxt'
+import { appPreloadPlugin } from './scripts/app-preloads'
 import { buildDefine } from './scripts/build-id'
 import { manifestPublicKey, requireManifestKey } from './scripts/manifest-key'
 import { sandboxBoundaryPlugin } from './scripts/sandbox-boundary'
@@ -46,6 +47,7 @@ export default defineConfig({
       preact(),
       tailwindcss(),
       sandboxBoundaryPlugin(env.command),
+      appPreloadPlugin(),
       {
         name: 'saffron-preload-font',
         transformIndexHtml: {
@@ -84,6 +86,9 @@ export default defineConfig({
     ],
     resolve: { alias: ledgerAliases },
     define: buildDefine(env.mode),
+    // Chrome preloads modules itself, so no page loads the script that does it in a browser that
+    // can't.
+    build: { modulePreload: { polyfill: false } },
   }),
   hooks: {
     'build:before': (wxt) => requireManifestKey(wxt.config.manifest.key),
