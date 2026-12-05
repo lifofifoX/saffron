@@ -184,6 +184,10 @@ Package signing checks independently again.
 `getMarketDestinations` previews consecutive Bitcoin receive indexes after every issued, paid, or reserved index, at most 20 at a time.
 An unused index zero can be a payment destination once; proving the stable identity does not use it for a payment.
 Repeated reads can return the same addresses.
+A preview reads no chain: it answers from the account as the wallet's last sync saved it, so a site never waits on a sync for a quote.
+A `signMarketPackage` approval reviews the package against a chain read at most 15 seconds old.
+When that read shows a payment at a previewed address, Saffron refuses the package and the next preview skips the address.
+A payment newer than that read goes unseen until the next sync.
 A purchase can ask for exactly one change address; only a wallet past its last address index, 19,980, returns an empty array.
 Listing payouts need the complete requested count.
 Approval claims the actual destinations in order through one serialized account update, before giving the site any signatures.
@@ -193,6 +197,8 @@ These addresses may run past the recovery window, the 20 addresses after the las
 The current installation scans 20 addresses past the last one it issued or reserved. A fresh installation has no record of those reservations. It can miss a confirmed payout or purchase change if the earlier addresses remain unpaid.
 On a purchase, `signMarketPackage` names each local wallet paid at a receive address beyond its own recovery window, including a wallet receiving a seller payout or royalty at checkout.
 Direct listings through `signPsbt` and `signPsbts` use the current reservations to label wallet-owned payouts, including addresses quoted since the last sync.
+Known low: a direct listing may pay any address and gets no freshness check, so one that pays a previewed address reuses it if a payment reached it since the wallet's last sync.
+No Receive screen or signature has given out a previewed address, so such a payment needs a site that paid a quote it never had signed, or the same recovery phrase in another wallet.
 A restore that scans further is [planned](roadmap.md).
 While reservations fill the window, Receive offers copy and QR only for earlier addresses available for another payment.
 
