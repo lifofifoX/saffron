@@ -366,7 +366,7 @@ describe('receive addresses', () => {
 
     for (let issued = 1; issued < 20; issued += 1) await newReceiveAddress()
 
-    await expect(newReceiveAddress()).rejects.toThrow(core.receiveWindowFullMessage)
+    await expect(newReceiveAddress()).rejects.toThrow(core.unusedAddressesMessage)
   })
 
   it('gives a single-address wallet one address for everything, before any sync', async () => {

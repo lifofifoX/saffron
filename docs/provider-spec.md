@@ -26,7 +26,7 @@ Saffron splits a wallet's addresses by purpose, where a site may expect one addr
 | `getAddresses()` | `[{ address, publicKey, purpose: 'ordinals' }, { address, publicKey, purpose: 'payment' }]`. The payment entry is the current fresh receive address. |
 | `getBitcoinUtxos()` | `{ txid, vout, satoshis, scriptPk, address, pubkey }[]`: the plain bitcoin a send may spend, from every payment address. Coins at the ordinals address, coins the user locked, unconfirmed coins and coins carrying inscriptions never appear. |
 
-A payment address is available only within the confirmed Bitcoin recovery window.
+A site can request an ordinary payment address only within the confirmed Bitcoin recovery window.
 A new WBIP connection checks the requested addresses before saving the site’s grant.
 An already connected site must still have its grant for the wallet that was synced.
 When a connected site unlocks Saffron, Connect closes and the ordinary address read checks its grant and returns its result or error.
@@ -201,7 +201,7 @@ Direct listings through `signPsbt` and `signPsbts` use the current reservations 
 Known low: a direct listing may pay any address and gets no freshness check, so one that pays a previewed address reuses it if a payment reached it since the wallet's last sync.
 No Receive screen or signature has given out a previewed address, so such a payment needs a site that paid a quote it never had signed, or the same recovery phrase in another wallet.
 A restore that scans further is [planned](roadmap.md).
-While reservations fill the window, Receive offers copy and QR only for earlier addresses available for another payment.
+The extension’s **Receive** page can show the next Bitcoin address after these reservations even when it is beyond that window (see [Addresses](architecture.md#6-addresses)).
 
 `signMarketPackage` checks version 1 listing or buy-now packages.
 A listing contains one transfer per single listing or one transfer for a lot, the seller settlement, then the recovery.

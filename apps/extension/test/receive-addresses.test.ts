@@ -1,4 +1,3 @@
-import { gapLimit } from '@saffron/core'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { sessionKeys } from '../src/shared/storage-keys'
@@ -111,19 +110,5 @@ describe('a receive address read', () => {
 
     resetSyncTracking()
     expect(namesShownAddress(answer)).toBe(true)
-  })
-
-  it('withdraws the fresh address when its confirmation window narrows without an index change', async () => {
-    const available = receiveAddresses({ paymentIndex: gapLimit })
-    const unavailable = receiveAddresses({ paymentIndex: gapLimit, payment: null })
-
-    watchShownAddress()
-    await hearShown({ paymentIndex: gapLimit, lastRecoverableIndex: gapLimit })
-    expect(namesShownAddress(available)).toBe(true)
-    expect(namesShownAddress(unavailable)).toBe(false)
-
-    await hearShown({ paymentIndex: gapLimit, lastRecoverableIndex: gapLimit - 1 })
-    expect(namesShownAddress(available)).toBe(false)
-    expect(namesShownAddress(unavailable)).toBe(true)
   })
 })

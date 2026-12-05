@@ -1,6 +1,14 @@
-import { lastRecoverableIndex, networks, receiveWindowFullMessage } from '@saffron/core'
+import {
+  gapLimit,
+  lastIssuableIndex,
+  lastRecoverableIndex,
+  lastScannedIndex,
+  networks,
+  unusedAddressesMessage,
+} from '@saffron/core'
 import { backupFirstMessage } from '../../shared/miniscript-backup'
 import type { ListedPaymentAddress, ReceiveAnswer, WalletNetwork } from '../../shared/wallet-types'
+import { lastReservedReceiveIndex } from '../state/address-indexes'
 import {
   type AccountState,
   needsBackup,
@@ -25,6 +33,7 @@ type ActiveAddresses = { record: WalletRecord; network: WalletNetwork; addresses
 export const paidAddressMessage = 'That address has been paid since. Copy the one shown now.'
 export const givenOutAddressMessage =
   'That address has been given out since. Copy the one shown now.'
+const addressLimitMessage = 'This wallet has reached its last Bitcoin receive address.'
 
 export async function currentReceiveAddresses({
   listsPayments = true,
@@ -64,16 +73,15 @@ export async function issueReceiveAddress({
   const active = await activeAddresses()
   const answer = await receiveAddressesAfter(
     active,
-    (state) => {
+    (state, limit) => {
       if (state.usedReceiveIndexes.includes(paymentIndex)) throw new Error(paidAddressMessage)
       if (
         paymentIndex !== shownPaymentIndex(state) ||
         active.addresses.payment('receive', paymentIndex).address !== address
       )
         throw new Error(givenOutAddressMessage)
-      if (paymentIndex > lastRecoverableIndex(state.confirmedReceiveIndex))
-        throw new Error(receiveWindowFullMessage)
-      return withShownAddress(state)
+      if (paymentIndex > limit) throw new Error(addressLimitMessage)
+      return withShownAddress(state, limit)
     },
     false,
   )
@@ -102,7 +110,7 @@ async function ordinalsAddressesAfter(
 
   return receiveAddressesAfter(
     active,
-    (accountState) => change(withShownAddress(accountState)),
+    (accountState, limit) => change(withShownAddress(accountState, limit)),
     true,
   )
 }
@@ -117,11 +125,10 @@ async function activeAddresses(): Promise<ActiveAddresses> {
   return { record, network, addresses: await walletAddresses(record, networks[network]) }
 }
 
-function withShownAddress(accountState: AccountState): AccountState {
+function withShownAddress(accountState: AccountState, limit: number): AccountState {
   const shown = shownPaymentIndex(accountState)
 
-  return accountState.issuedReceiveIndex === shown ||
-    shown > lastRecoverableIndex(accountState.confirmedReceiveIndex)
+  return accountState.issuedReceiveIndex === shown || shown > limit
     ? accountState
     : { ...accountState, issuedReceiveIndex: shown }
 }
@@ -129,9 +136,13 @@ function withShownAddress(accountState: AccountState): AccountState {
 function withNextAddress(accountState: AccountState): AccountState {
   const index = shownPaymentIndex(accountState) + 1
 
-  if (index > lastRecoverableIndex(accountState.confirmedReceiveIndex)) {
-    throw new Error(receiveWindowFullMessage)
-  }
+  if (index > lastIssuableIndex) throw new Error(addressLimitMessage)
+  const limit = lastScannedIndex(
+    accountState.usedReceiveIndexes,
+    gapLimit,
+    lastReservedReceiveIndex(accountState),
+  )
+  if (index > limit) throw new Error(unusedAddressesMessage)
 
   return { ...accountState, issuedReceiveIndex: index }
 }
@@ -141,9 +152,9 @@ function withNextAddress(accountState: AccountState): AccountState {
 // A sync can find the given one used later.
 async function receiveAddressesAfter(
   { record, network, addresses }: ActiveAddresses,
-  change: (accountState: AccountState) => AccountState,
+  change: (accountState: AccountState, limit: number) => AccountState,
   listsPayments: boolean,
-  authorize?: (state: WalletState) => void,
+  authorizeSite?: (state: WalletState) => void,
 ): Promise<ReceiveAnswer> {
   if (addresses.layout === 'single-address') {
     const only = onlyOrdinalsAddress(addresses)
@@ -156,35 +167,37 @@ async function receiveAddressesAfter(
     }
   }
 
+  // Sites can only request payment addresses within the confirmed recovery window.
+  const limitFor = (account: AccountState) =>
+    authorizeSite ? lastRecoverableIndex(account.confirmedReceiveIndex) : lastIssuableIndex
   const accountState = await updateAddresses(record.id, network, (current, state) => {
-    authorize?.(state)
-    return current.scanned ? change(current) : current
+    authorizeSite?.(state)
+    return current.scanned ? change(current, limitFor(current)) : current
   })
 
   if (!accountState.scanned) return null
 
   const shown = shownPaymentIndex(accountState)
-  const limit = lastRecoverableIndex(accountState.confirmedReceiveIndex)
+  const limit = limitFor(accountState)
 
   return {
     ...listedOrdinalsAddresses(addresses, accountState),
     payment: shown <= limit ? addresses.payment('receive', shown).address : null,
     paymentIndex: shown,
-    paymentAddresses: listsPayments ? listedPaymentAddresses(addresses, accountState, limit) : [],
+    paymentAddresses: listsPayments ? listedPaymentAddresses(addresses, accountState) : [],
   }
 }
 
-// Show what was issued, including any older addresses beyond the current recovery window.
+// Keep older addresses visible in history even beyond the wallet's issuance limit.
 export function listedPaymentAddresses(
   addresses: WalletAddresses,
   accountState: AccountState,
-  limit = lastRecoverableIndex(accountState.confirmedReceiveIndex),
 ): ListedPaymentAddress[] {
   const used = new Set(accountState.usedReceiveIndexes)
   const reserved = new Set(accountState.reservedReceiveIndexes)
   const last = Math.max(
     accountState.issuedReceiveIndex,
-    Math.min(shownPaymentIndex(accountState), limit),
+    Math.min(shownPaymentIndex(accountState), lastIssuableIndex),
   )
   const indexes = Array.from({ length: last + 1 }, (_, index) => index)
   return [...indexes, ...[...used].filter((index) => index > last).sort((a, b) => a - b)].map(
@@ -193,7 +206,7 @@ export function listedPaymentAddresses(
       const entry: ListedPaymentAddress = { index, address, used: used.has(index) }
       if (reserved.has(index)) entry.unavailable = 'payout'
       else if (index <= accountState.reservedReceiveIndex) entry.unavailable = 'legacy-reservation'
-      else if (index > limit) entry.unavailable = true
+      else if (index > lastIssuableIndex) entry.unavailable = true
       return entry
     },
   )

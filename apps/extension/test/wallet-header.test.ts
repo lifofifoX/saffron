@@ -121,7 +121,6 @@ describe('the pinned wallet header across extension screens', () => {
         shown: 0,
         fresh: 0,
         utxos: [],
-        limit: undefined,
         onShow: () => undefined,
         onBack: () => undefined,
       }),

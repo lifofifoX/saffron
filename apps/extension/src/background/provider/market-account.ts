@@ -5,7 +5,6 @@ import {
   minimumFeeRate,
   networks,
   outpointOf,
-  receiveWindowFullMessage,
 } from '@saffron/core'
 import { ProviderError, providerErrorCodes } from '@saffron/provider'
 import { browsingSyncMilliseconds, maximumSyncAgeMilliseconds } from '../../shared/sync-age'
@@ -150,7 +149,7 @@ export async function previewDestinations(
   if (count <= candidates.length) return candidates.slice(0, count)
   if (purpose === 'change') return []
 
-  throw new Error(receiveWindowFullMessage)
+  throw new Error('Too few Bitcoin payout addresses remain for this request.')
 }
 
 export async function commitDestinations(

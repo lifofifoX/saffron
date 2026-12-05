@@ -240,11 +240,7 @@ export function ReceiveScreen() {
     lane === 'payment' ? (shownPayment?.index ?? addresses?.paymentIndex) : shown?.index
   const walletId = activeWallet.value?.id
   const gapReached = addresses?.payment === null
-  const limit = toldPayment?.lastRecoverableIndex
-  const historicalOnly =
-    lane === 'payment' &&
-    (shownPayment?.unavailable ||
-      (limit !== undefined && addressIndex !== undefined && addressIndex > limit))
+  const historicalOnly = lane === 'payment' && shownPayment?.unavailable
   const payoutLabel = shownPayment && payoutAddressLabel(shownPayment)
   const offersNew = !singleAddress && lane === 'payment' && !gapReached
   const lists = lane === 'ordinals' && addresses?.ordinalsChain === true
@@ -283,7 +279,6 @@ export function ReceiveScreen() {
         addresses={payments}
         shown={shownPayment?.index ?? null}
         fresh={fresh}
-        limit={limit}
         utxos={snapshot.value?.utxos}
         onShow={showPayment}
         onBack={() => closeList('opener')}
@@ -307,7 +302,6 @@ export function ReceiveScreen() {
           addresses={payments}
           shown={null}
           fresh={null}
-          limit={limit}
           utxos={snapshot.value?.utxos}
           onShow={showPayment}
         />

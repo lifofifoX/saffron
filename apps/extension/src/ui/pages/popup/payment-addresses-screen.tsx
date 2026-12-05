@@ -19,7 +19,6 @@ type PaymentAddressListProps = {
   addresses: ListedPaymentAddress[] // every payment address up to the newest, in order
   shown: number | null // the index of the one Receive shows
   fresh: number | null
-  limit: number | undefined
   utxos: readonly SnapshotUtxo[] | undefined // the wallet's coins, once a sync has read them
   onShow: (entry: ListedPaymentAddress) => void
 }
@@ -39,7 +38,6 @@ export function PaymentAddressList({
   addresses,
   shown,
   fresh,
-  limit,
   utxos,
   onShow,
 }: PaymentAddressListProps) {
@@ -51,13 +49,9 @@ export function PaymentAddressList({
     shownRow.current?.focus()
   }, [])
 
-  function canCopy(entry: ListedPaymentAddress): boolean {
-    return !entry.unavailable && (limit === undefined || entry.index <= limit)
-  }
-
-  const note = addresses.some(canCopy)
+  const note = addresses.some((entry) => !entry.unavailable)
     ? shown !== null && usedAddressesNote
-    : 'No Bitcoin address is available. Sync after a payment confirms.'
+    : 'No Bitcoin address is available.'
 
   return (
     <>
@@ -73,7 +67,7 @@ export function PaymentAddressList({
                   entry={entry}
                   shown={isShown}
                   fresh={entry.index === fresh && !entry.used && !entry.unavailable}
-                  available={canCopy(entry)}
+                  available={!entry.unavailable}
                   holdings={holdings}
                   button={isShown ? shownRow : null}
                   onShow={() => onShow(entry)}

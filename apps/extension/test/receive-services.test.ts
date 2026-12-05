@@ -1,4 +1,4 @@
-import { receiveWindowFullMessage } from '@saffron/core'
+import { lastIssuableIndex, unusedAddressesMessage } from '@saffron/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import {
@@ -10,6 +10,8 @@ import {
 } from '../src/background/services/receive'
 import { lock, unlock } from '../src/background/services/session'
 import { syncActiveWallet } from '../src/background/services/sync'
+import { requireActiveWallet } from '../src/background/services/wallets'
+import { updateAccountState } from '../src/background/state/state-store'
 import type { FakeChain } from './fake-chain'
 import {
   activeAccountState,
@@ -158,6 +160,37 @@ describe('receive addresses', () => {
     )
   })
 
+  it('previews and issues the address after a legacy reservation in the header and Receive', async () => {
+    await syncActiveWallet()
+    const wallet = await requireActiveWallet()
+    await updateAccountState(wallet.id, 'regtest', (state) => ({
+      ...state,
+      reservedReceiveIndex: 34,
+    }))
+
+    const address = await paymentAddress('receive', 35)
+    const preview = await currentReceiveAddresses({ listsPayments: false, issuePayment: false })
+    expect(preview).toMatchObject({ payment: address, paymentIndex: 35 })
+    expect((await activeAccountState()).issuedReceiveIndex).toBe(-1)
+    await issueReceiveAddress({ address, paymentIndex: 35 })
+    expect((await activeAccountState()).issuedReceiveIndex).toBe(35)
+    const next = await syncedAddresses(newReceiveAddress())
+    expect(next.payment).toBe(await paymentAddress('receive', 36))
+    expect(next.paymentAddresses[34]?.unavailable).toBe('legacy-reservation')
+  })
+
+  it('stops at the last issuable index even when a payout reserves it', async () => {
+    await syncActiveWallet()
+    const wallet = await requireActiveWallet()
+    await updateAccountState(wallet.id, 'regtest', (state) => ({
+      ...state,
+      reservedReceiveIndexes: [lastIssuableIndex],
+    }))
+    const preview = await currentReceiveAddresses({ listsPayments: false, issuePayment: false })
+    expect(preview).toMatchObject({ payment: null, paymentIndex: lastIssuableIndex + 1 })
+    await expect(newReceiveAddress()).rejects.toThrow('last Bitcoin receive address')
+  })
+
   it('counts the twenty unused addresses from the last used one', async () => {
     chain.fund(await paymentAddress('receive', 5), 1_000n)
     await syncActiveWallet()
@@ -166,26 +199,26 @@ describe('receive addresses', () => {
       expect(await receiveIndex((await syncedAddresses(newReceiveAddress())).payment)).toBe(index)
     }
 
-    await expect(newReceiveAddress()).rejects.toThrow(receiveWindowFullMessage)
+    await expect(newReceiveAddress()).rejects.toThrow(unusedAddressesMessage)
     expect(await shownIndex()).toBe(25)
   })
 
-  it('waits for a confirmed payment inside the gap before giving out another address', async () => {
+  it('moves past observed payments even when the recovery window still depends on a confirmation', async () => {
     const twentieth = await paymentAddress('receive', 19)
     const pending = chain.fund(twentieth, 1_000n, { confirmed: false })
     chain.fund(await paymentAddress('receive', 39), 1_000n)
 
     await syncActiveWallet()
-    expect((await currentReceiveAddresses())?.payment).toBeNull()
-    await expect(newReceiveAddress()).rejects.toThrow(receiveWindowFullMessage)
+    const next = await paymentAddress('receive', 40)
+    expect((await currentReceiveAddresses())?.payment).toBe(next)
 
     chain.drop(pending.split(':')[0] ?? '')
     await syncActiveWallet()
-    expect((await currentReceiveAddresses())?.payment).toBeNull()
+    expect((await currentReceiveAddresses())?.payment).toBe(next)
     expect((await activeAccountState()).usedReceiveIndexes).toContain(19)
 
     chain.fund(twentieth, 1_000n)
     await syncActiveWallet()
-    expect((await currentReceiveAddresses())?.payment).toBe(await paymentAddress('receive', 40))
+    expect((await currentReceiveAddresses())?.payment).toBe(next)
   })
 })

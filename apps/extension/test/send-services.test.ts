@@ -2,13 +2,12 @@ import {
   changeWindowFullMessage,
   gapLimit,
   mayHaveGoneOutMessage,
-  receiveWindowFullMessage,
   transactionIdOf,
 } from '@saffron/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { lockedMeanwhileProblem, setOutpointLocked } from '../src/background/services/coin-control'
-import { currentReceiveAddresses, newReceiveAddress } from '../src/background/services/receive'
+import { currentReceiveAddresses } from '../src/background/services/receive'
 import {
   cancelSend,
   changeMovedMessage,
@@ -197,9 +196,12 @@ describe('confirming a review', () => {
     await restartBrowser()
     await unlock(vaultPassword)
     const receive = await currentReceiveAddresses()
-    expect(receive?.payment).toBeNull()
-    expect(receive?.paymentAddresses.at(-1)).toMatchObject({ address: recipient, used: false })
-    await expect(newReceiveAddress()).rejects.toThrow(receiveWindowFullMessage)
+    expect(receive?.payment).toBe(await paymentAddress('receive', gapLimit))
+    expect(receive?.paymentAddresses[gapLimit - 1]).toMatchObject({
+      address: recipient,
+      used: false,
+      unavailable: 'payout',
+    })
   })
 
   it('drops a review when the user locks a coin after it', async () => {
