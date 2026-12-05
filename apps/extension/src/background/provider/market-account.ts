@@ -8,7 +8,7 @@ import {
   receiveWindowFullMessage,
 } from '@saffron/core'
 import { ProviderError, providerErrorCodes } from '@saffron/provider'
-import { browsingSyncMilliseconds } from '../../shared/sync-age'
+import { browsingSyncMilliseconds, maximumSyncAgeMilliseconds } from '../../shared/sync-age'
 import { chainClients } from '../services/chain-clients'
 import { requireUnlockedCoins } from '../services/coin-control'
 import { primaryOrdinalsAddress } from '../services/ordinals-addresses'
@@ -98,10 +98,10 @@ export async function marketFundingPage(
   }
 }
 
-// A quote alone reserves nothing, and it reads the account as the last sync saved it, without a
-// chain read: no site waits on one for a quote. Approving a package fixes the actual destinations
-// in the same serialized write that checks they are still fresh, after a review against a chain
-// read at most 15 seconds old.
+// A quote alone reserves nothing, and it reads the account as the last sync saved it: no site
+// waits on the chain for one. Approving a package fixes the actual destinations in the same
+// serialized write that checks they are still fresh, after a review against a chain read at most
+// 15 seconds old.
 function firstAvailable(state: AccountState): number {
   return Math.max(shownPaymentIndex(state), state.issuedReceiveIndex + 1)
 }
@@ -126,6 +126,13 @@ export function marketReceiveWindow(state: AccountState, addresses: WalletAddres
   )
 }
 
+// The package a quote is for is reviewed against a sync at most 15 seconds old. The quote starts
+// that sync, so it runs while the site builds the package and not after the window opens. The
+// quote waits for none of it: a sync that fails here is not kept, and the review's own shows why.
+function startReviewSync({ record, network }: ConnectedWallet): void {
+  void siteSync(record, network, maximumSyncAgeMilliseconds).catch(() => undefined)
+}
+
 export async function previewDestinations(
   wallet: ConnectedWallet,
   origin: string,
@@ -134,6 +141,7 @@ export async function previewDestinations(
 ) {
   requireMarketSeed(wallet.record)
   await readSiteAccount(wallet, origin)
+  startReviewSync(wallet)
 
   const addresses = await walletAddresses(wallet.record, networks[wallet.network])
   const state = await readSiteAccount(wallet, origin)
