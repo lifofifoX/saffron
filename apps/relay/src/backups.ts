@@ -112,8 +112,14 @@ async function revealOf(
   const esplora = createEsploraClient(esploraUrl)
 
   try {
+    // Both are asked for at once and the hex is awaited first, so what it throws still decides the
+    // answer when both fail, and the other's failure stays handled until then.
+    const reading = esplora.transaction(txid)
+
+    reading.catch(() => undefined)
+
     const transactionHex = await esplora.transactionHex(txid)
-    const transaction = await esplora.transaction(txid)
+    const transaction = await reading
 
     if (!transaction) return failure(404, notFoundMessage)
 

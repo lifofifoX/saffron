@@ -407,6 +407,25 @@ export type CoinPicks = {
   confirmedPending: string[]
 }
 
+// A send as its form stands, far enough to review, for the service worker to read ahead what
+// Review of it would read from a server.
+export type SendReadAhead =
+  | {
+      kind: 'bitcoin'
+      recipient: string
+      amount: string
+      feeRate: number
+      pathIndex: number | null
+      coins: CoinPicks | null
+    }
+  | {
+      kind: 'inscription'
+      inscriptionId: string
+      recipient: string
+      feeRate: number
+      pathIndex: number | null
+    }
+
 // A fee bump of a transaction stuck in the mempool, at a new rate, along a miniscript path.
 export type BumpRequest = {
   txid: string

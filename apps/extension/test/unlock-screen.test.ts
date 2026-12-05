@@ -9,12 +9,14 @@ import {
   buttonNamed,
   click,
   fieldLabelled,
+  focusedDuring,
   remoteWalletState,
   requestsFor,
   screen,
   serve,
   settle,
   show,
+  showBeforeAFrame,
   submitEvent,
   typeInto,
   walletState,
@@ -48,6 +50,28 @@ async function waitFor(milliseconds: number): Promise<void> {
     await vi.advanceTimersByTimeAsync(milliseconds)
   })
 }
+
+describe('the unlock screen as it shows', () => {
+  beforeEach(() => {
+    fakeBrowser.reset()
+    appState.value = locked
+  })
+
+  afterEach(async () => {
+    vi.useRealTimers()
+    await show(null)
+  })
+
+  it('takes the keyboard for the password before a frame is drawn, so keys typed at once land in it', async () => {
+    vi.useFakeTimers()
+
+    const focused = await focusedDuring(() =>
+      showBeforeAFrame(h(UnlockScreen, { offersReset: true })),
+    )
+
+    expect(focused).toEqual([fieldLabelled('Password')])
+  })
+})
 
 describe('resetting from the unlock screen', () => {
   beforeEach(() => {

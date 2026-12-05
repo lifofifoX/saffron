@@ -1,5 +1,5 @@
 import type { RefObject } from 'preact'
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 
 // How far past the edge of what a page shows an element counts as near it: about two rows of
 // gallery tiles, so a tile is drawn before a scroll reaches it.
@@ -37,7 +37,8 @@ export function useNearView<Target extends Element>(): {
   const target = useRef<Target>(null)
   const [near, setNear] = useState(false)
 
-  useEffect(() => {
+  // Watched from the mount, not a paint later, so what is in view is known by the next frame.
+  useLayoutEffect(() => {
     const element = target.current
 
     if (!element) return

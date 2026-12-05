@@ -14,6 +14,7 @@ import {
   restoresFrom,
   type WalletAnalysis,
 } from '@saffron/miniscript'
+import { buildNetwork } from '../../config/network'
 import { portalOf } from '../../config/portal'
 import type { BackupOnChain, WalletNetwork } from '../../shared/wallet-types'
 import { loadWalletState } from '../state/state-store'
@@ -23,7 +24,6 @@ import { analyzeDescriptor, analyzeWithoutCaching } from './miniscript-analysis'
 import { ensureMiniscriptEngine } from './miniscript-engine'
 import { requireParent } from './miniscript-wallets'
 import { withSeed } from './seed-access'
-import { loadSettings } from './settings'
 import { defaultPortal } from './trusted-portals'
 
 // A restored seed hasn't counted its accounts, so the search goes this far past those it has.
@@ -55,7 +55,7 @@ export async function seedBackupsOnChain(
   parentWalletId: string,
 ): Promise<{ backups: BackupOnChain[]; portal: string }> {
   const parent = await requireParent(parentWalletId)
-  const network = (await loadSettings()).network
+  const network = buildNetwork()
   const accounts = (parent.nextMiniscriptAccount ?? 0) + searchedAccounts
   const paths = Array.from({ length: accounts }, (_, account) =>
     miniscriptAccountPath(networks[network], account),

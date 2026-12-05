@@ -57,7 +57,7 @@ export function WalletView({ secret, setup, log, section }: WalletViewProps) {
   const memberSlots = state.members.get(me) ?? []
   const isVerifiedMember = memberSlots.length > 0
   const offer = proofOffer(state, me, log.addedHere)
-  const { build, retry } = useBuiltWallet(setup, complete ? keys : null, state.names)
+  const { build, retry, compiled } = useBuiltWallet(setup, complete ? keys : null, state.names)
   const built = build.kind === 'built' ? build.wallet : null
   // The list's copy tells the account's wallet from another set up under its link, so the page
   // reads and shows nothing of a wallet until the copy says it is the one.
@@ -66,6 +66,8 @@ export function WalletView({ secret, setup, log, section }: WalletViewProps) {
     setup,
     state.slots.map((slot) => slot?.key ?? null),
     built?.record ?? null,
+    compiled,
+    retry,
   )
   const wallet = kept.kind === 'none' || kept.kind === 'kept' ? built : null
   const chain = useSpending(wallet, setup.network, log.events, state)

@@ -1,6 +1,6 @@
 import { inscriptionIdPattern } from '@saffron/chain'
+import { buildNetwork } from '../../config/network'
 import { updateAccountState } from '../state/state-store'
-import { loadSettings } from './settings'
 import { requireActiveWallet } from './wallets'
 
 // A sender can mail thousands of SVGs that each stall a draw, so only the newest marks are kept. One
@@ -15,7 +15,7 @@ export async function setInscriptionStalled(
   if (!inscriptionIdPattern.test(inscriptionId)) throw new Error('Invalid inscription ID')
 
   const record = await requireActiveWallet()
-  const { network } = await loadSettings()
+  const network = buildNetwork()
 
   await updateAccountState(record.id, network, (accountState) => {
     const others = accountState.stalledInscriptions.filter((marked) => marked !== inscriptionId)

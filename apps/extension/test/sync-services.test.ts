@@ -311,6 +311,83 @@ describe('sync', () => {
     expect(statsReads()).toBe(1)
   })
 
+  function statsReadsSince(before: number, address: string): number {
+    return chain.requests.slice(before).filter((url) => url.endsWith(`/address/${address}`)).length
+  }
+
+  it('reads each address once after a send, its change with the addresses known used', async () => {
+    const receive = await paymentAddress('receive', 0)
+
+    chain.fund(receive, 100_000n)
+
+    const preview = await send('20000')
+    const { txid } = await confirmSend(preview.planId)
+    const change = preview.outputs.find((output) => output.kind === 'change')
+
+    chain.applyBroadcast(txid)
+
+    const before = chain.requests.length
+    const { snapshot } = await syncActiveWallet()
+
+    expect(change?.address).toBe(await paymentAddress('change', 0))
+    expect(statsReadsSince(before, receive)).toBe(1)
+    expect(statsReadsSince(before, await paymentAddress('change', 0))).toBe(1)
+    expect(snapshot.balances.total).toBe(change?.value)
+    expect(snapshot.activity.map((entry) => entry.txid)).toContain(txid)
+  })
+
+  it('reads every address again when the scan finds a send’s change that its own read had not', async () => {
+    const receive = await paymentAddress('receive', 0)
+    const changeAddress = await paymentAddress('change', 0)
+
+    chain.fund(receive, 100_000n)
+
+    const preview = await send('20000')
+    const { txid } = await confirmSend(preview.planId)
+    const change = preview.outputs.find((output) => output.kind === 'change')
+    const before = chain.requests.length
+    const discovery = chain.hold(`addresses/txs?max_txs=${historyPageSize}`)
+    const syncing = syncActiveWallet()
+
+    await discovery.held
+    await vi.waitFor(() => expect(statsReadsSince(before, changeAddress)).toBe(1))
+
+    chain.applyBroadcast(txid)
+    discovery.release()
+
+    const { snapshot } = await syncing
+
+    expect(statsReadsSince(before, receive)).toBe(2)
+    expect(statsReadsSince(before, changeAddress)).toBe(2)
+    expect(snapshot.balances.total).toBe(change?.value)
+  })
+
+  it('reads a change address a broadcast took no longer once a sync finds a later one used', async () => {
+    const receive = await paymentAddress('receive', 0)
+
+    chain.fund(receive, 100_000n)
+    chain.fund(receive, 90_000n)
+
+    const dropped = await send('20000')
+
+    await confirmSend(dropped.planId)
+
+    const sent = await send('30000')
+    const { txid } = await confirmSend(sent.planId)
+
+    chain.applyBroadcast(txid)
+    await syncActiveWallet()
+    invalidateSync()
+
+    const before = chain.requests.length
+
+    await syncActiveWallet()
+
+    expect(changeAddressOf(sent)).toBe(await paymentAddress('change', 1))
+    expect(statsReadsSince(before, await paymentAddress('change', 0))).toBe(0)
+    expect(statsReadsSince(before, await paymentAddress('change', 1))).toBe(1)
+  })
+
   it('counts a payment that landed while one address answered slowly, though the scan ended right after', async () => {
     vi.useFakeTimers({ toFake: ['performance'] })
 

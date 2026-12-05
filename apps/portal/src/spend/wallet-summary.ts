@@ -7,7 +7,7 @@ import {
   type WalletState,
 } from '../events/wallet-events'
 import { isKeptWallet, isTakenWithoutSetup } from '../setup/kept-wallet'
-import { buildWallet } from '../setup/wallet-setup'
+import { buildWallet, compileOnce } from '../setup/wallet-setup'
 import type { OpenProposal, ProposalView } from './proposal-views'
 import { type CoinTotals, coinTotals, spendingLoader } from './spending'
 
@@ -37,14 +37,15 @@ export async function summarizeWallet(
   }
 
   const slotKeys = slots.map((slot) => slot?.key ?? null)
+  const compiled = compileOnce(setup, slotKeys)
 
-  if (kept && !(await isKeptWallet(kept, setup, slotKeys))) return { kind: 'replaced' }
+  if (kept && !(await isKeptWallet(kept, setup, slotKeys, compiled))) return { kind: 'replaced' }
 
-  const keys = slots.flatMap((slot) => (slot ? [slot.key] : []))
+  if (!compiled) {
+    return { kind: 'keys', filled: slots.filter(Boolean).length, slots: slots.length }
+  }
 
-  if (keys.length < slots.length) return { kind: 'keys', filled: keys.length, slots: slots.length }
-
-  const { analysis } = await buildWallet(setup, keys)
+  const { analysis } = await buildWallet(setup, compiled)
   const spending = await spendingLoader(analysis, setup.network)(
     foldProposals(events, analysis, state),
     0,

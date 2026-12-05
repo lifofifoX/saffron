@@ -153,12 +153,13 @@ export function ownAddressesForAccount(addresses: WalletAddresses, account: Acco
   return ownAddressesAtIndexes(addresses, storedUsedIndexes(account))
 }
 
-// Whether a scan found an address used that the account's syncs had not.
-export function foundNewlyUsed(stored: UsedIndexes, used: UsedIndexes): boolean {
+// Whether a scan found an address used that isn't among those known used: the ones the account's
+// syncs found, or the ones a sync's own read showed used.
+export function foundNewlyUsed(known: UsedIndexes, used: UsedIndexes): boolean {
   return (['receive', 'change', 'ordinals'] as const).some((chain) => {
-    const known = new Set(stored[chain])
+    const knownIndexes = new Set(known[chain])
 
-    return used[chain].some((index) => !known.has(index))
+    return used[chain].some((index) => !knownIndexes.has(index))
   })
 }
 

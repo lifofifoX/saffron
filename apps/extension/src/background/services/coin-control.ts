@@ -1,8 +1,8 @@
+import { buildNetwork } from '../../config/network'
 import { maximumCoinLabelLength } from '../../shared/coin-labels'
 import { updateWalletState } from '../state/state-store'
 import { type AccountState, accountStateFor, accountStateKey } from '../state/wallet-state'
 import { cancelSend } from './send'
-import { loadSettings } from './settings'
 import { askSiteAgain } from './site-window'
 import { StaleReviewError } from './stale-review'
 import { invalidateSync, syncActiveWallet } from './sync'
@@ -67,7 +67,7 @@ async function updateActiveAccount(
   if (!outpointPattern.test(outpoint)) throw new Error('Invalid outpoint')
 
   const record = await requireActiveWallet()
-  const { network } = await loadSettings()
+  const network = buildNetwork()
 
   await updateWalletState((state) => {
     state.accountStates[accountStateKey(record.id, network)] = change(

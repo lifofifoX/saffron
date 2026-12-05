@@ -6,7 +6,7 @@ import {
   placeholderClass,
   ShieldIcon,
 } from '@saffron/ui'
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type { ReceiveAnswer } from '../../../../shared/wallet-types'
 import { MarkTile, tileSizes } from '../../../components/mark-tile'
 import { MenuShell } from '../../../components/menu'
@@ -66,9 +66,9 @@ function WalletCopyMenu() {
   const told = toldPaymentAddress()
   const problem = readProblem ?? refusal
 
-  // Asked for when the menu opens, again after each sync while it is open, which may have found
+  // Asked for as the menu opens, again after each sync while it is open, which may have found
   // the Bitcoin address used, and again after the wallet refuses a copy, whose rows are old.
-  useEffect(() => {
+  useLayoutEffect(() => {
     let current = true
 
     if (!open) return

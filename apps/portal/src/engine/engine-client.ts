@@ -57,6 +57,13 @@ export function finalizePsbt(request: FinalizeRequest): Promise<FinalizedTransac
   return callEngine({ kind: 'finalize', request })
 }
 
+// Starts the worker and its load of the engine ahead of the first call, which then waits only for
+// what is left of the load. A load that fails with no call waiting is dropped with its worker, and
+// the first call loads the engine as it would have with no early start.
+export function startEngine(): void {
+  engineWorker()
+}
+
 async function callEngine<Result>(call: EngineCall): Promise<Result> {
   const engine = engineWorker()
 

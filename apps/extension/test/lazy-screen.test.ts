@@ -1,8 +1,8 @@
 import { type ComponentType, h } from 'preact'
-import { afterEach, describe, expect, it } from 'vitest'
-import { lazyScreen } from '../src/ui/components/lazy-screen'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { lazyScreen, loadWhenIdle } from '../src/ui/components/lazy-screen'
 import { currentScreen, navigate, resetTo } from '../src/ui/stores/navigation'
-import { buttonLabelled, click, screen, settle, show } from './popup-render'
+import { buttonLabelled, click, idle, screen, settle, show, showBeforeAFrame } from './popup-render'
 
 type Named = { name: string }
 
@@ -17,11 +17,24 @@ async function open(Lazy: ComponentType<Named>): Promise<void> {
 }
 
 afterEach(async () => {
+  vi.useRealTimers()
   await show(null)
   resetTo({ name: 'home' })
 })
 
 describe('a screen that loads when it is first shown', () => {
+  it('asks for its code as it is put on the page, and shows before a frame is drawn', async () => {
+    vi.useFakeTimers()
+    await showBeforeAFrame(
+      h(
+        lazyScreen<Named>(async () => Greeting),
+        { name: 'Saffron' },
+      ),
+    )
+
+    expect(screen().textContent).toBe('Hello Saffron')
+  })
+
   it('shows the screen with what it was given once its code has loaded', async () => {
     await open(lazyScreen<Named>(async () => Greeting))
 
@@ -120,6 +133,61 @@ describe('a screen that loads when it is first shown', () => {
 
     await open(Lazy)
     await show(null)
+    await open(Lazy)
+
+    expect(loads).toBe(2)
+    expect(screen().textContent).toBe('Hello Saffron')
+  })
+})
+
+describe('screens whose code loads while the page is idle', () => {
+  it('load once the page is idle, and each then shows as it is opened', async () => {
+    let loads = 0
+    const Lazy = lazyScreen<Named>(async () => {
+      loads += 1
+
+      return Greeting
+    })
+
+    loadWhenIdle([Lazy])
+
+    expect(loads).toBe(0)
+
+    await idle()
+    await show(h(Lazy, { name: 'Saffron' }))
+
+    expect(loads).toBe(1)
+    expect(screen().textContent).toBe('Hello Saffron')
+  })
+
+  it('load nothing once the page that asked is gone', async () => {
+    let loads = 0
+    const stop = loadWhenIdle([
+      lazyScreen<Named>(async () => {
+        loads += 1
+
+        return Greeting
+      }),
+    ])
+
+    stop()
+    await idle()
+
+    expect(loads).toBe(0)
+  })
+
+  it('load again as the screen is shown, after a load that failed', async () => {
+    let loads = 0
+    const Lazy = lazyScreen<Named>(async () => {
+      loads += 1
+
+      if (loads === 1) throw new Error('The page did not load')
+
+      return Greeting
+    })
+
+    loadWhenIdle([Lazy])
+    await idle()
     await open(Lazy)
 
     expect(loads).toBe(2)

@@ -456,6 +456,45 @@ describe('reading the wallet', () => {
     expect(reads).toBe(5)
   })
 
+  it('asks for fee estimates while the wallet is read, and says what the read threw when both fail', async () => {
+    let asked = 0
+    let finishScan = () => {}
+    const scanned = new Promise<void>((resolve) => {
+      finishScan = resolve
+    })
+    // No mock functions: one of those handles a promise it returns, and an ask left unhandled has
+    // to show as that.
+    const answering = {
+      usedAddresses: async () => {
+        await scanned
+
+        return new Set<string>()
+      },
+      addressUtxos: async () => [],
+      addressTransactions: async () => [],
+      feeEstimates: async () => {
+        asked += 1
+
+        return {}
+      },
+      tip: async () => tip,
+    }
+    const failing = {
+      ...answering,
+      usedAddresses: () => Promise.reject(new Error('The scan failed')),
+      feeEstimates: () => Promise.reject(new Error('No estimates')),
+    }
+    const loaderOf = (esplora: unknown) =>
+      spendingLoader(analysis, network, { esplora: esplora as EsploraClient, ord: {} as OrdClient })
+    const loading = loaderOf(answering)([], 0)
+
+    await vi.waitFor(() => expect(asked).toBe(1))
+    finishScan()
+
+    expect((await loading)?.fees).toEqual({ slow: 1, normal: 2, fast: 3, estimated: false })
+    await expect(loaderOf(failing)([], 0)).rejects.toThrow('The scan failed')
+  })
+
   it('views proposals once for signatures that come during a view, after it', async () => {
     const chain = new FakeChain({ analysis, lanes })
     const read = chain.read([chain.coin('receive', 1, 100_000n)])

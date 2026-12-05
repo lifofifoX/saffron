@@ -1,5 +1,5 @@
 import { describeInscriptions, formatBitcoin, formatSats, parseBitcoinAmount } from '@saffron/ui'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SendPreview } from '../src/shared/wallet-types'
 import { shortenAddress } from '../src/ui/format/address'
 import { describeEndpointProblem } from '../src/ui/format/endpoint-problem'
@@ -11,7 +11,7 @@ import {
   shortInscriptionLabel,
 } from '../src/ui/format/inscriptions'
 import { hasLargePostage } from '../src/ui/format/send-cost'
-import { formatRelativeTime } from '../src/ui/format/time'
+import { formatDate, formatDateTime, formatRelativeTime } from '../src/ui/format/time'
 import { describeSoloKeys } from '../src/ui/format/wallet-path'
 
 describe('formatBitcoin', () => {
@@ -74,6 +74,42 @@ describe('parseBitcoinAmount', () => {
       sats: null,
       error: 'Use a dot for decimals, without commas',
     })
+  })
+})
+
+describe('a date format', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('is built once for the rows that show it, and anew once the clock is in another time zone', () => {
+    const now = Date.UTC(2026, 5, 15)
+    const lastMonth = now / 1000 - 30 * 86_400
+    const offset = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(0)
+
+    formatRelativeTime(lastMonth, now)
+
+    const built = vi.spyOn(Intl, 'DateTimeFormat')
+
+    formatRelativeTime(lastMonth, now)
+    formatRelativeTime(lastMonth - 86_400, now)
+
+    expect(built).not.toHaveBeenCalled()
+
+    offset.mockReturnValue(-330)
+    formatRelativeTime(lastMonth, now)
+    formatRelativeTime(lastMonth, now)
+
+    expect(built).toHaveBeenCalledTimes(1)
+  })
+
+  // Esplora's block time is any whole number, and a formatter throws at one no date can hold.
+  it('writes a time no date can hold as the date writes itself', () => {
+    const beyondAnyDate = 9e12
+
+    expect(formatDate(beyondAnyDate)).toBe('Invalid Date')
+    expect(formatDateTime(beyondAnyDate)).toBe('Invalid Date')
+    expect(formatRelativeTime(-beyondAnyDate, 0)).toBe('Invalid Date')
   })
 })
 

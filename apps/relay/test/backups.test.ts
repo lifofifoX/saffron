@@ -33,33 +33,52 @@ const text = `QklQMTM4${'A'.repeat(800)}`
 // a block.
 const transactions = new Map<string, string>()
 const confirmed = new Set<string>()
+// Transactions it answers nothing about until it has been asked for both the hex and the block.
+const answeredTogether = new Map<string, (() => void)[]>()
 const esplora: Server = createServer((request, response) => {
   const [, txid = '', form] = /^\/tx\/([0-9a-f]{64})(\/hex)?$/.exec(request.url ?? '') ?? []
   const transactionHex = transactions.get(txid)
+  const held = answeredTogether.get(txid)
 
   if (!transactionHex) {
     response.writeHead(404).end('Transaction not found')
     return
   }
 
-  if (form) {
-    response.writeHead(200).end(transactionHex)
-    return
+  if (!held) return answer()
+
+  held.push(answer)
+
+  if (held.length < 2) return
+
+  answeredTogether.delete(txid)
+  for (const answerHeld of held) answerHeld()
+
+  function answer(): void {
+    if (form) {
+      response.writeHead(200).end(transactionHex)
+      return
+    }
+
+    const status = confirmed.has(txid)
+      ? {
+          confirmed: true,
+          block_height: 100,
+          block_hash: '00'.repeat(32),
+          block_time: 1_700_000_000,
+        }
+      : { confirmed: false }
+
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(
+      JSON.stringify({
+        txid,
+        status,
+        weight: 600,
+        vin: [{ txid: 'ee'.repeat(32), vout: 0, prevout: { value: 1_000 } }],
+        vout: [{ value: 330 }],
+      }),
+    )
   }
-
-  const status = confirmed.has(txid)
-    ? { confirmed: true, block_height: 100, block_hash: '00'.repeat(32), block_time: 1_700_000_000 }
-    : { confirmed: false }
-
-  response.writeHead(200, { 'Content-Type': 'application/json' }).end(
-    JSON.stringify({
-      txid,
-      status,
-      weight: 600,
-      vin: [{ txid: 'ee'.repeat(32), vout: 0, prevout: { value: 1_000 } }],
-      vout: [{ value: 330 }],
-    }),
-  )
 })
 
 // A reveal Esplora has, in a block unless it still waits in the mempool.
@@ -146,6 +165,17 @@ describe('backup index', () => {
     await expect(registerBackup(indexUrl, 'regtest', `${'ab'.repeat(32)}i0`)).rejects.toThrow(
       "doesn't have this transaction",
     )
+  })
+
+  // Asked one after the other, the hex would wait for an answer that needs the second ask.
+  it("asks its Esplora for a reveal's hex and its block at once", async () => {
+    const tag = newTag()
+    const inscriptionId = inscribed([tag])
+
+    answeredTogether.set(backupInscriptionTxid(inscriptionId) ?? '', [])
+    await registerBackup(indexUrl, 'regtest', inscriptionId)
+
+    expect(await listed(tag)).toEqual([inscriptionId])
   })
 
   async function listed(tag: string): Promise<string[]> {

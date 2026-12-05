@@ -1,7 +1,7 @@
 import { fetchWithoutRedirects } from '@saffron/chain'
 import { Button, shortInscriptionId } from '@saffron/ui'
 import type { ComponentChild } from 'preact'
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import {
   contentRendering,
   type InscriptionVariant,
@@ -289,7 +289,7 @@ function SandboxFrame({ inscription, url, rendering, variant, onFailure }: Inscr
     )
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     fetchSandboxContent(url, rendering, variant, delivery.request.signal)
       .then((content) => {
         if (delivery.request.signal.aborted) return

@@ -5,6 +5,7 @@ import type { SetupEvent } from '../src/events/wallet-events'
 import { isKeptWallet, isTakenWithoutSetup } from '../src/setup/kept-wallet'
 import { openWithKey } from '../src/setup/open-backup'
 import { restoredWallet } from '../src/setup/restore'
+import { compileOnce } from '../src/setup/wallet-setup'
 import { loadEngine } from './engine'
 import { accountKey, network } from './wallet-fixtures'
 
@@ -50,15 +51,24 @@ function copyOf(text: string, walletKeys = keys): WalletBackup {
   return openWithKey(contents, walletKeys[1] ?? '').backup
 }
 
+// The check as the pages ask it, with the compile they go on to build the wallet from.
+function isKept(
+  copy: WalletBackup,
+  link: SetupEvent,
+  slotKeys: readonly (string | null)[],
+): Promise<boolean> {
+  return isKeptWallet(copy, link, slotKeys, compileOnce(link, slotKeys))
+}
+
 // On a relay that lost a wallet's events, whoever holds the link can set up another wallet under
 // it. The list's copy is what tells the member's own from it, before anything of it shows.
 describe("a link's wallet against the copy the list keeps", () => {
   it('is the copy’s wallet when it builds the copy’s descriptor, however it was set up', async () => {
     const again = await restoredWallet(kept)
 
-    expect(await isKeptWallet(kept, setup, keys)).toBe(true)
+    expect(await isKept(kept, setup, keys)).toBe(true)
     expect(
-      await isKeptWallet(
+      await isKept(
         kept,
         again.setup,
         again.keys.map(({ key }) => key),
@@ -71,10 +81,10 @@ describe("a link's wallet against the copy the list keeps", () => {
     const oneOfThree = { ...setup, text: 'thresh(1,pk(Alice),pk(Bob),pk(Carol))' }
     const unbuildable = { ...setup, text: 'thresh(2,pk(Alice),pk(Bob),older(Carol))' }
 
-    expect(await isKeptWallet(kept, setup, swapped)).toBe(false)
-    expect(await isKeptWallet(kept, oneOfThree, keys)).toBe(false)
-    expect(await isKeptWallet(kept, unbuildable, keys)).toBe(false)
-    expect(await isKeptWallet({ ...kept, network: 'mainnet' }, setup, keys)).toBe(false)
+    expect(await isKept(kept, setup, swapped)).toBe(false)
+    expect(await isKept(kept, oneOfThree, keys)).toBe(false)
+    expect(await isKept(kept, unbuildable, keys)).toBe(false)
+    expect(await isKept({ ...kept, network: 'mainnet' }, setup, keys)).toBe(false)
   })
 
   // Set it up again posts the copy's setup, then its keys one at a time, and may stop halfway.
@@ -82,15 +92,13 @@ describe("a link's wallet against the copy the list keeps", () => {
     const again = await restoredWallet(kept)
     const [first = '', second = ''] = again.keys.map(({ key }) => key)
 
-    expect(await isKeptWallet(kept, again.setup, [null, null, null])).toBe(true)
-    expect(await isKeptWallet(kept, again.setup, [first, null, null])).toBe(true)
-    expect(await isKeptWallet(kept, again.setup, [first, second, null])).toBe(true)
-    expect(await isKeptWallet(kept, again.setup, [first, accountKey(7), null])).toBe(false)
-    expect(await isKeptWallet(kept, again.setup, [second, first, null])).toBe(false)
-    expect(await isKeptWallet(kept, setup, [keys[0] ?? '', null, null])).toBe(false)
-    expect(await isKeptWallet(kept, { ...again.setup, context: 'wsh' }, [null, null, null])).toBe(
-      false,
-    )
+    expect(await isKept(kept, again.setup, [null, null, null])).toBe(true)
+    expect(await isKept(kept, again.setup, [first, null, null])).toBe(true)
+    expect(await isKept(kept, again.setup, [first, second, null])).toBe(true)
+    expect(await isKept(kept, again.setup, [first, accountKey(7), null])).toBe(false)
+    expect(await isKept(kept, again.setup, [second, first, null])).toBe(false)
+    expect(await isKept(kept, setup, [keys[0] ?? '', null, null])).toBe(false)
+    expect(await isKept(kept, { ...again.setup, context: 'wsh' }, [null, null, null])).toBe(false)
   })
   // The engine not loading, or stopping under another call, says nothing of the wallet. Read as
   // "another wallet", it would send a member off to a new link for a wallet nobody replaced.
@@ -98,21 +106,19 @@ describe("a link's wallet against the copy the list keeps", () => {
     const stopped = new EngineUnavailableError('The miniscript engine stopped. Try again.')
 
     vi.mocked(compilePolicy).mockRejectedValueOnce(stopped)
-    await expect(isKeptWallet(kept, setup, keys)).rejects.toBe(stopped)
+    await expect(isKept(kept, setup, keys)).rejects.toBe(stopped)
 
     vi.mocked(compilePolicy).mockRejectedValueOnce(stopped)
-    await expect(isKeptWallet(kept, setup, [keys[0] ?? '', null, null])).rejects.toBe(stopped)
+    await expect(isKept(kept, setup, [keys[0] ?? '', null, null])).rejects.toBe(stopped)
 
-    expect(await isKeptWallet(kept, setup, keys)).toBe(true)
+    expect(await isKept(kept, setup, keys)).toBe(true)
   })
 
   it('reads a copy with names from before a name could be refused', async () => {
     const named = { ...kept, keyNames: kept.keyNames.map(() => 'Cold') }
     const again = await restoredWallet(kept)
 
-    expect(await isKeptWallet(named, again.setup, [again.keys[0]?.key ?? '', null, null])).toBe(
-      true,
-    )
+    expect(await isKept(named, again.setup, [again.keys[0]?.key ?? '', null, null])).toBe(true)
   })
 
   // The relay replays what a link holds ahead of anything the member posts there.

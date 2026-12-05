@@ -1,9 +1,9 @@
 import { completesTransaction, networks, readPsbt } from '@saffron/core'
 import type { CommonRequests } from '@saffron/provider'
 import { hex } from '@scure/base'
+import { buildNetwork } from '../../config/network'
 import { type ReviewedPsbt, signReviewedPsbts } from '../services/psbt-signing'
 import { requireSameSession, watchForLock } from '../services/session'
-import { loadSettings } from '../services/settings'
 import { type BroadcastReview, broadcastForSite, reviewBroadcast } from '../services/site-broadcast'
 import { siteWindow } from '../services/site-window'
 import { staleError } from '../services/stale-review'
@@ -37,7 +37,7 @@ type PsbtMethod = Extract<keyof CommonRequests, 'signPsbt' | 'signPsbts' | 'push
 export const psbtHandlers: Record<PsbtMethod, ProviderHandler> = {
   signPsbt: async (origin, params, requesterGone) => {
     const { psbt, options } = optionsOf(params)
-    const network = networks[(await loadSettings()).network]
+    const network = networks[buildNetwork()]
     const [signed] = await signPsbtsForSite(
       origin,
       () => [sitePsbtOf(psbt, options, network)],
@@ -56,7 +56,7 @@ export const psbtHandlers: Record<PsbtMethod, ProviderHandler> = {
       throw invalidParams('options must be a list, one for each PSBT')
     }
 
-    const network = networks[(await loadSettings()).network]
+    const network = networks[buildNetwork()]
     const readCalls = () =>
       psbts.map((psbt, position) =>
         sitePsbtOf(psbt, (options as unknown[] | undefined)?.[position], network),

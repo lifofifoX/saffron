@@ -1,6 +1,6 @@
 import { useSignal } from '@preact/signals'
 import { Button, Notice } from '@saffron/ui'
-import { useEffect } from 'preact/hooks'
+import { useLayoutEffect } from 'preact/hooks'
 import { browser } from 'wxt/browser'
 import { OperationError } from '../../../messaging/client'
 import { approvalPortName } from '../../../provider/provider-messages'
@@ -46,7 +46,9 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
   const state = appState.value
   const unlocked = Boolean(state?.vault.unlocked)
 
-  useEffect(() => {
+  // Both loads start as the window mounts and as the state lands, not a paint later, which an
+  // effect waits for: a view asked for as the window opened is drawn by the first paint it can be.
+  useLayoutEffect(() => {
     setLoadsSnapshots(false)
     const stopLockWatch = watchLock()
     watchUserActivity()
@@ -70,7 +72,7 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
     }
   }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     // A view from before a lock may be stale, so the window shows none until it loads again, and
     // a load still under way when Saffron locks is dropped.
     view.value = null

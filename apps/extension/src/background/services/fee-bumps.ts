@@ -97,9 +97,14 @@ async function planReplacement(
     throw new Error(nothingToCancelMessage)
   }
 
+  // The coins it spends are read meanwhile, and one whose outputs are spent says so first.
+  const replacedCoins = readReplacedCoins(record, sync.network, sync, stuck)
+
+  replacedCoins.catch(() => undefined)
+
   await requireNoDescendants(sync.network, stuck)
 
-  const replaced = await readReplacedCoins(record, sync.network, sync, stuck)
+  const replaced = await replacedCoins
   const inputs = replaced.map((coin) => coinOnPath(coin, choice))
 
   requirePathCovers(choice, inputs, sync)

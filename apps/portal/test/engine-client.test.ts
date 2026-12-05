@@ -3,17 +3,24 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { compilePolicy, EngineUnavailableError, updatePsbt } from '../src/engine/engine-client'
 import type { EngineMessage, EngineRequest } from '../src/engine/engine-messages'
 
+type MessageListener = (event: { data: EngineMessage }) => void
+type ErrorListener = (event: { message: string }) => void
+
 class FakeWorker {
   static latest: FakeWorker
-  listeners: ((event: { data: EngineMessage }) => void)[] = []
+  static started = 0
+  listeners: MessageListener[] = []
+  errorListeners: ErrorListener[] = []
   posted: EngineRequest[] = []
 
   constructor() {
     FakeWorker.latest = this
+    FakeWorker.started += 1
   }
 
-  addEventListener(type: string, listener: (event: { data: EngineMessage }) => void) {
-    if (type === 'message') this.listeners.push(listener)
+  addEventListener(type: string, listener: MessageListener | ErrorListener) {
+    if (type === 'message') this.listeners.push(listener as MessageListener)
+    if (type === 'error') this.errorListeners.push(listener as ErrorListener)
   }
 
   postMessage(request: EngineRequest) {
@@ -25,6 +32,18 @@ class FakeWorker {
   send(data: EngineMessage) {
     for (const listener of this.listeners) listener({ data })
   }
+
+  fail(message: string) {
+    for (const listener of this.errorListeners) listener({ message })
+  }
+}
+
+// The client with no worker started yet, whatever the tests before left it with.
+async function freshClient() {
+  vi.resetModules()
+  vi.stubGlobal('Worker', FakeWorker)
+
+  return import('../src/engine/engine-client')
 }
 
 afterEach(() => {
@@ -79,4 +98,66 @@ it('tells the engine failing to load from the engine refusing a call', async () 
 
   await expect(refused).rejects.toThrow('Not a policy')
   await expect(refused).rejects.not.toBeInstanceOf(EngineUnavailableError)
+})
+
+it('starts the worker ahead of the first call, which waits for that worker to load', async () => {
+  const client = await freshClient()
+  const before = FakeWorker.started
+
+  client.startEngine()
+  client.startEngine()
+
+  const worker = FakeWorker.latest
+  const compiling = client.compilePolicy({} as CompileRequest)
+
+  expect(FakeWorker.started).toBe(before + 1)
+  expect(worker.posted).toHaveLength(0)
+
+  worker.send({ kind: 'loaded' })
+  await vi.waitFor(() => expect(worker.posted).toHaveLength(1))
+  worker.send({ kind: 'reply', id: worker.posted[0]?.id ?? 0, ok: true, result: 'compiled' })
+
+  await expect(compiling).resolves.toBe('compiled')
+  expect(FakeWorker.started).toBe(before + 1)
+})
+
+// The early start changes when the engine is ready and nothing else: a load nobody waited for
+// fails no call.
+it('loads the engine afresh for the first call after a load that failed ahead of it', async () => {
+  const client = await freshClient()
+  const before = FakeWorker.started
+
+  client.startEngine()
+  FakeWorker.latest.send({ kind: 'load-failed', error: 'The engine did not load' })
+  await Promise.resolve()
+
+  const compiling = client.compilePolicy({} as CompileRequest)
+  const worker = FakeWorker.latest
+
+  expect(FakeWorker.started).toBe(before + 2)
+
+  worker.send({ kind: 'loaded' })
+  await vi.waitFor(() => expect(worker.posted).toHaveLength(1))
+  worker.send({ kind: 'reply', id: worker.posted[0]?.id ?? 0, ok: true, result: 'compiled' })
+
+  await expect(compiling).resolves.toBe('compiled')
+})
+
+it('starts a fresh worker for the first call after one that stopped before it loaded', async () => {
+  const client = await freshClient()
+  const before = FakeWorker.started
+
+  client.startEngine()
+  FakeWorker.latest.fail('The worker did not start')
+
+  const compiling = client.compilePolicy({} as CompileRequest)
+  const worker = FakeWorker.latest
+
+  expect(FakeWorker.started).toBe(before + 2)
+
+  worker.send({ kind: 'loaded' })
+  await vi.waitFor(() => expect(worker.posted).toHaveLength(1))
+  worker.send({ kind: 'reply', id: worker.posted[0]?.id ?? 0, ok: true, result: 'compiled' })
+
+  await expect(compiling).resolves.toBe('compiled')
 })
