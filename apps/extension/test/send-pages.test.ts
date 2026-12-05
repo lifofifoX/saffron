@@ -262,6 +262,22 @@ describe('a send on a page of its own', () => {
 
     expect(requestsFor(requests, 'wallet.sync')).toBe(2)
   })
+
+  it('syncs again once a sync begun before the send, still under way at Done, has ended', async () => {
+    const { requests, held } = await showPopup()
+
+    await act(() => navigate({ name: 'sent', txid: 'f'.repeat(64), title: 'Bitcoin sent' }))
+    await vi.waitFor(() => expect(title()).toBe('Bitcoin sent'))
+    await click(buttonNamed('Done'))
+    await settle()
+
+    expect(requestsFor(requests, 'wallet.sync')).toBe(1)
+
+    held[0]?.respond({ ok: true, result: walletSnapshot({ syncedAt: 2 }) })
+    await settle()
+
+    expect(requestsFor(requests, 'wallet.sync')).toBe(2)
+  })
 })
 
 describe('the bitcoin send form', () => {

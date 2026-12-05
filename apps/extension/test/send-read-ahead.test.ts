@@ -66,6 +66,12 @@ describe('a send read ahead of its review', () => {
     await expect(readAheadSend({ kind: 'bitcoin', ...form })).rejects.toThrow('Insufficient funds')
   })
 
+  it('builds nothing for a wallet without a coin whose funding transaction a plan reads', async () => {
+    chain.fund(await ordinalsAddress(0), 10_000n)
+
+    await expect(readAheadSend({ kind: 'bitcoin', ...form })).resolves.toBeUndefined()
+  })
+
   it('shares a read under way with Review', async () => {
     const coin = chain.fund(await paymentAddress('receive', 0), 100_000n)
 

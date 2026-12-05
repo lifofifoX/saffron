@@ -188,7 +188,7 @@ service worker ──tabs.sendMessage (tab, document)──▶ bridge.content �
   The sent screen has no Back, only **Done**, which goes to Home.
   Home, Receive, Send and the forms like it sync while they are in front, Receive, Send and those forms more often than Home, and Review not at all; Home syncs as the user comes back to it.
   The sent screen syncs once, as it opens (`SentScreen`), so Home most often opens on the send.
-  Right after a broadcast one of several servers behind Esplora's name may not list the send yet (**Pending spends** in section 7), so a sync the sent screen started that is still under way at **Done** is followed by another, and Home's own sync follows one that has ended.
+  Right after a broadcast one of several servers behind Esplora's name may not list the send yet (**Pending spends** in section 7), and a sync begun before the send may not either, so a sync still under way at **Done** is followed by another (`syncWallet` answers a call with the sync under way), and Home's own sync follows one that has ended.
   Known low: a sync the sent screen made that failed shows its error on Home until the sync Home starts succeeds.
   A screen that asked for a send's Review, or for an inscription's send with its recipient preset, opens it only if it is still the screen in front once that is ready (`navigateFrom`), so a screen left meanwhile stays left.
   A lock or an SVG mark that failed is said above whichever screen is in front.
@@ -1164,8 +1164,9 @@ It runs on sites' PSBTs too, for every signature that commits to the whole trans
   A funding transaction in a block reads the same whenever it is asked for, and each read must hash to its txid, so a send's plan keeps the ones it read, up to 2,000,000 characters of hex in the service worker's memory until a lock or a change of servers, and shares a read under way (`fetchPreviousTransactions` in `background/services/previous-transactions.ts`).
   An unconfirmed coin's is read each time, as the mempool may have dropped it since.
   Send and Send inscription ask for the send as the form stands each time a form far enough to review changes (`send.readAhead`, `useReadAhead` in `ui/hooks/read-ahead.ts`): the service worker builds the plan Review would (`readAheadSend`) and keeps nothing of it but those reads, so Review most often waits for no server.
+  It builds nothing for a wallet without a coin whose funding transaction a plan reads (`planReadsPreviousTransaction`), as one of Taproot coins alone, or a miniscript wallet, whose signer reads its coins' funding transactions (below).
   A read ahead that fails shows nothing: Review reads again, and shows its own error.
-  Known low: a form that changes asks again with each change, and a miniscript wallet's form asks though its plan reads nothing, since its signer reads its coins' funding transactions (below).
+  Known low: a form that changes asks again with each change.
   A miniscript PSBT stays with Saffron's own signing, so its signer checks each `wsh` coin's funding transaction once (`checkPreviousTransaction` in core): it must hash to its txid and pay each of its coins the script and amount the coin claims.
   None is copied into its inputs: a portal transaction's are read for its window, which shows the error, and a send's right before the seed signs, so a send of many coins from one large transaction stays small in session storage.
 

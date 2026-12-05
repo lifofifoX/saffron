@@ -103,6 +103,11 @@ async function withPreviousTransactionsWhere(
   return addPreviousTransactions(utxos, await fetchPreviousTransactions(missing, network))
 }
 
+// Whether a plan reads a coin's funding transaction: a key's coin that isn't Taproot.
+export function planReadsPreviousTransaction(utxo: WalletUtxo): boolean {
+  return utxo.spend.kind === 'key' && needsPreviousTransaction(utxo)
+}
+
 // Fetched only for the inputs coin selection picked, not for every spendable coin. A script coin's
 // stay out of the plan: its signer reads and checks each once (checkPlanPreviousTransactions).
 export async function withPreviousTransactions(
@@ -110,8 +115,7 @@ export async function withPreviousTransactions(
   network: WalletNetwork,
 ): Promise<TransactionPlan> {
   const missing = plan.inputs.filter(
-    (utxo) =>
-      utxo.spend.kind === 'key' && needsPreviousTransaction(utxo) && !utxo.previousTransactionHex,
+    (utxo) => planReadsPreviousTransaction(utxo) && !utxo.previousTransactionHex,
   )
 
   if (missing.length === 0) return plan

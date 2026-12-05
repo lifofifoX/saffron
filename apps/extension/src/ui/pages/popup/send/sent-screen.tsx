@@ -14,8 +14,9 @@ import { resetTo } from '../../../stores/navigation'
 
 // A send's last step: it is out. There is no way back into it, only Done, to Home. The wallet syncs
 // as this opens, so Home most often opens on the send. Right after a broadcast one of several
-// servers behind Esplora's name may not list it yet, so a sync this started that is still under
-// way at Done is followed by another, as Home's own follows one that has ended.
+// servers behind Esplora's name may not list it yet, and a sync begun before the send may not
+// either, so a sync still under way at Done is followed by another, as Home's own follows one that
+// has ended.
 export function SentScreen({ txid, title }: { txid: string; title: string }) {
   const network = appState.value?.settings.network
   const explorerUrl = network ? transactionUrl(network, txid) : null
