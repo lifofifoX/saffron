@@ -37,7 +37,19 @@ export default defineConfig({
   cacheDir: '.cache',
   cleanUrls: true,
   appearance: 'force-dark',
-  head: [['link', { rel: 'icon', href: '/assets/saffron.png' }]],
+  head: [
+    ['link', { rel: 'icon', href: '/assets/saffron.png' }],
+    [
+      'link',
+      {
+        rel: 'preload',
+        href: '/assets/instrument-sans.woff2',
+        as: 'font',
+        type: 'font/woff2',
+        crossorigin: '',
+      },
+    ],
+  ],
   markdown: {
     config(markdown) {
       // A link to a doc that isn't published goes to the file in the repository.
@@ -61,23 +73,39 @@ export default defineConfig({
     outline: [2, 3],
     search: { provider: 'local' },
   },
-  // VitePress names every file under assets/ by its contents, so a browser keeps each without
-  // asking again. The Worker's _headers rules go by path and it answers a path with no file with
-  // the 404 page, so one rule for the folder would keep that page too, at the address of a file
-  // another build wrote. Each file gets a rule of its own instead, after the homepage's rules, at
-  // the path the Worker serves it from, which has every part percent-encoded: the search index's
-  // name starts with @. The build stops when the homepage's rules aren't there to add to.
+  // Every asset gets an exact per-file cache rule instead of a wildcard, because the Worker answers
+  // missing paths with the 404 page and a folder rule would cache that 404. VitePress hashes every
+  // file under /docs/assets/, so those are immutable; unhashed homepage files under /assets/ use a
+  // bounded max-age. Every path segment is percent-encoded (the search index's name starts with @).
+  // The build stops when the homepage's rules aren't there to add to.
   async buildEnd({ outDir }) {
-    const headersFile = join(outDir, '../_headers')
+    const distDir = join(outDir, '..')
+    const headersFile = join(distDir, '_headers')
     const homepageRules = await readFile(headersFile, 'utf8')
-    const written = await readdir(join(outDir, 'assets'), { recursive: true, withFileTypes: true })
-    const rules = written
-      .filter((entry) => entry.isFile())
-      .map((entry) => relative(outDir, join(entry.parentPath, entry.name)))
-      .sort()
-      .map((file) => `${base}${file.split(sep).map(encodeURIComponent).join('/')}`)
-      .map((path) => `${path}\n  Cache-Control: public, max-age=31536000, immutable\n`)
+    const [homeAssetRules, docsAssetRules] = await Promise.all([
+      cacheRulesFor(distDir, 'assets', '/', 'public, max-age=604800'),
+      cacheRulesFor(outDir, 'assets', base, 'public, max-age=31536000, immutable'),
+    ])
 
-    await writeFile(headersFile, `${homepageRules.trimEnd()}\n${rules.join('')}`)
+    await writeFile(
+      headersFile,
+      `${homepageRules.trimEnd()}\n${homeAssetRules.join('')}${docsAssetRules.join('')}`,
+    )
   },
 })
+
+async function cacheRulesFor(
+  root: string,
+  folder: string,
+  prefix: string,
+  cacheControl: string,
+): Promise<string[]> {
+  const written = await readdir(join(root, folder), { recursive: true, withFileTypes: true })
+
+  return written
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(root, join(entry.parentPath, entry.name)))
+    .sort()
+    .map((file) => `${prefix}${file.split(sep).map(encodeURIComponent).join('/')}`)
+    .map((path) => `${path}\n  Cache-Control: ${cacheControl}\n`)
+}

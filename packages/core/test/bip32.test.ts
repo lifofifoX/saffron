@@ -134,4 +134,12 @@ describe('private keys', () => {
       )
     }
   })
+
+  it.each(['m/ ', 'm/0x1', 'm/1e2', 'm/+1', 'm/-0', 'm/1.0'])(
+    'refuses non-decimal path segment %j',
+    (path) => {
+      expect(() => privateKeysAt(seed, [path])).toThrow()
+      expect(() => extendedPublicKeyAt(seed, path)).toThrow()
+    },
+  )
 })

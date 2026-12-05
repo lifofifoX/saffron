@@ -53,7 +53,7 @@ export type OpenProposal = {
   pathIndex: number
   path: SpendPath
   checked: CheckedTransaction
-  request: PsbtRequest // the member's own rebuild, filled for the path
+  request: PsbtRequest // base rebuild request; psbt is filled when no signatures are posted, updated by collectSignatures otherwise
   funding: ReadonlyMap<string, string> // each wsh coin's funding transaction, by txid
   collected: CollectedSignatures
   skipped: number // signatures events that didn't verify
@@ -582,6 +582,8 @@ function readOutputs(proposal: Proposal, { network, read }: ViewContext): Planne
 // per view.
 function readingEachTransactionOnce(esplora: EsploraClient): EsploraClient {
   const reads = new Map<string, Promise<EsploraTransaction | null>>()
+  const hexReads = new Map<string, Promise<string>>()
+  const spenderReads = new Map<string, ReturnType<EsploraClient['outputSpenders']>>()
 
   return {
     ...esplora,
@@ -592,8 +594,27 @@ function readingEachTransactionOnce(esplora: EsploraClient): EsploraClient {
 
       return read
     },
+    transactionHex(txid) {
+      const read = hexReads.get(txid) ?? esplora.transactionHex(txid)
+
+      hexReads.set(txid, read)
+
+      return read
+    },
+    outputSpenders(outpoints) {
+      if (outpoints.length !== 1) return esplora.outputSpenders(outpoints)
+
+      const only = outpoints[0] as string
+      const read = spenderReads.get(only) ?? esplora.outputSpenders(outpoints)
+
+      spenderReads.set(only, read)
+
+      return read
+    },
   }
 }
+
+const heldOutpointsByRead = new WeakMap<WalletRead, ReadonlySet<string>>()
 
 // A coin missing from this member's read is either spent already or not the wallet's.
 async function missingCoinSpender(
@@ -601,7 +622,13 @@ async function missingCoinSpender(
   read: WalletRead,
   esplora: EsploraClient,
 ): Promise<string | null> {
-  const held = new Set(read.coins.map(outpointOf))
+  let held = heldOutpointsByRead.get(read)
+
+  if (!held) {
+    held = new Set(read.coins.map(outpointOf))
+    heldOutpointsByRead.set(read, held)
+  }
+
   const missing = proposal.outpoints.find((outpoint) => !held.has(outpoint))
 
   if (!missing) return null
@@ -670,17 +697,19 @@ async function openProposal(
   if (typeof checked === 'string') return checked
 
   const { plan } = checked
-  const funding = await fundingOf(plan, esplora)
   const change = changeOutputOf(checked)
-  const base = {
+  const baseRequest: PsbtRequest = {
     descriptor: analysis.descriptor,
     network,
     path,
     inputs: psbtInputsOf(plan.inputs, analysis.checksum),
     ...(change && { change }),
+    psbt: plan.psbtBase64,
   }
-  const request = { ...base, psbt: await updatePsbt({ ...base, psbt: plan.psbtBase64 }) }
-  const collected = await collectedOf(request, proposal)
+  const [funding, { request, collected }] = await Promise.all([
+    fundingOf(plan, esplora),
+    collectedOf(baseRequest, proposal),
+  ])
   const counted = proposal.signatures.filter((_, index) => collected.counted[index])
 
   return {
@@ -695,22 +724,29 @@ async function openProposal(
   }
 }
 
-// Each signatures event counts only when every signature in it verifies. With none posted, the
-// member's own rebuild stands as it is, since every path takes a signature.
+// Each signatures event counts only when every signature in it verifies. With signatures posted,
+// collectSignatures updates the base PSBT itself, avoiding a separate updatePsbt call.
 async function collectedOf(
-  request: PsbtRequest,
+  baseRequest: PsbtRequest,
   { signatures }: Proposal,
-): Promise<CollectedSignatures> {
+): Promise<{ request: PsbtRequest; collected: CollectedSignatures }> {
   if (signatures.length === 0) {
-    return { psbt: request.psbt, signatures: [], complete: false, counted: [] }
+    const psbt = await updatePsbt(baseRequest)
+
+    return {
+      request: { ...baseRequest, psbt },
+      collected: { psbt, signatures: [], complete: false, counted: [] },
+    }
   }
 
-  return collectSignatures({
-    ...request,
+  const collected = await collectSignatures({
+    ...baseRequest,
     psbts: [],
     signatures: [],
     events: signatures.map((posted) => posted.signatures),
   })
+
+  return { request: baseRequest, collected }
 }
 
 // Where the change goes, so the engine marks it in the PSBT for hardware signers.

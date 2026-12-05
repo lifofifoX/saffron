@@ -38,32 +38,37 @@ type InscriptionFrameProps = {
 }
 
 type SandboxFrameProps = InscriptionFrameProps & {
+  theme: string
+  palette: string
   onDrawn: (drawn: boolean) => void // true once the page has finished, false as the frame goes
 }
 
 const frameClass = 'aspect-square w-full overflow-hidden rounded-group bg-surface-raised'
 
-// Whether the content didn't load. A tile and a coin row's square offer no Try again, so one that
-// failed asks for the content again as a screen kept behind another comes back in front.
-function useLoadFailure(): [boolean, (failed: boolean) => void] {
-  const [failed, setFailed] = useState(false)
+// Mounted only when a tile has failed so healthy offscreen tiles don't subscribe to
+// ScreenPlaceContext and re-render on every screen push or pop.
+function RetryOnFront({ onRetry }: { onRetry: () => void }) {
   const inFront = useScreenPlace() === 'front'
+  const wasBehind = useRef(!inFront)
 
   useEffect(() => {
-    if (inFront) setFailed(false)
+    if (inFront && wasBehind.current) onRetry()
+    wasBehind.current = !inFront
   }, [inFront])
 
-  return [failed, setFailed]
+  return null
 }
 
 export function InscriptionMedia({ inscription, variant }: InscriptionMediaProps) {
-  const [failed, setFailed] = useLoadFailure()
+  const [failed, setFailed] = useState(false)
+  const retry = failed && <RetryOnFront onRetry={() => setFailed(false)} />
   const rendering = contentRendering(inscription.contentType)
   const contentType = inscription.contentType ?? ''
   const showing = rendering === 'svg' ? svgShowing(inscription.id) : 'drawable'
 
   const placeholder = () => (
     <div class={`${frameClass} flex items-center justify-center p-2`}>
+      {retry}
       <span class="truncate font-mono text-[10px] text-content-muted">
         {contentType || shortInscriptionId(inscription.id)}
       </span>
@@ -141,10 +146,13 @@ export function InscriptionMedia({ inscription, variant }: InscriptionMediaProps
 
 // A coin row's square: the image itself, else what kind of content it is.
 export function InscriptionIcon({ inscription }: { inscription: ThumbnailInscription }) {
-  const [failed, setFailed] = useLoadFailure()
+  const [failed, setFailed] = useState(false)
   const rendering = contentRendering(inscription.contentType)
   const mark = (
-    <span class="font-mono text-[9px] font-semibold">{contentKind(inscription.contentType)}</span>
+    <>
+      {failed && <RetryOnFront onRetry={() => setFailed(false)} />}
+      <span class="font-mono text-[9px] font-semibold">{contentKind(inscription.contentType)}</span>
+    </>
   )
 
   if (failed || (rendering !== 'raster' && rendering !== 'svg')) return mark
@@ -188,7 +196,21 @@ function actioned(media: ComponentChild, label: string, onClick: () => void) {
 // drew could never answer. A teardown removes every sandbox frame in the page, then frames those
 // again under a new key. So does a change of theme or palette, which would otherwise load the page
 // again in the same frame, where an SVG being drawn could no longer answer.
+const noopLookAgain = () => undefined
+
 function InscriptionFrame(props: InscriptionFrameProps) {
+  if (props.variant === 'full') {
+    return (
+      <span class="block size-full">
+        <NearSandboxFrame {...props} lookAgain={noopLookAgain} />
+      </span>
+    )
+  }
+
+  return <LazyInscriptionFrame {...props} />
+}
+
+function LazyInscriptionFrame(props: InscriptionFrameProps) {
   const { target, near, lookAgain } = useNearView<HTMLSpanElement>()
 
   return (
@@ -216,7 +238,9 @@ function NearSandboxFrame({
   const place = useScreenPlace()
   const [drawnFrame, setDrawnFrame] = useState<string | null>(null)
   const frameWent = useRef(false)
-  const frame = generation === null ? null : `${generation} ${theme.value} ${palette.value}`
+  const currentTheme = theme.value
+  const currentPalette = palette.value
+  const frame = generation === null ? null : `${generation} ${currentTheme} ${currentPalette}`
 
   if (place === 'behind-send' || (place === 'behind' && drawnFrame !== frame)) {
     frameWent.current = true
@@ -229,7 +253,13 @@ function NearSandboxFrame({
   if (frame === null || frameWent.current) return null
 
   return (
-    <SandboxFrame key={frame} {...props} onDrawn={(drawn) => setDrawnFrame(drawn ? frame : null)} />
+    <SandboxFrame
+      key={frame}
+      {...props}
+      theme={currentTheme}
+      palette={currentPalette}
+      onDrawn={(drawn) => setDrawnFrame(drawn ? frame : null)}
+    />
   )
 }
 
@@ -288,6 +318,8 @@ function SandboxFrame({
   url,
   rendering,
   variant,
+  theme: frameTheme,
+  palette: framePalette,
   onFailure,
   onDrawn,
 }: SandboxFrameProps) {
@@ -327,6 +359,7 @@ function SandboxFrame({
     requestSvgDraw(
       {
         inscriptionId: inscription.id,
+        priority: variant === 'full',
         start: () => {
           const shown = frame.current?.contentWindow ?? null
 
@@ -379,7 +412,7 @@ function SandboxFrame({
       )}
       <iframe
         ref={frame}
-        src={sandboxPageUrl(theme.value, palette.value)}
+        src={sandboxPageUrl(frameTheme, framePalette)}
         title={inscriptionLabel(inscription)}
         sandbox="allow-scripts"
         referrerpolicy="no-referrer"

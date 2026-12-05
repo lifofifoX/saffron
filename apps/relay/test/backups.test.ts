@@ -36,7 +36,8 @@ const confirmed = new Set<string>()
 // Transactions it answers nothing about until it has been asked for both the hex and the block.
 const answeredTogether = new Map<string, (() => void)[]>()
 const esplora: Server = createServer((request, response) => {
-  const [, txid = '', form] = /^\/tx\/([0-9a-f]{64})(\/hex)?$/.exec(request.url ?? '') ?? []
+  const [, txid = '', form] =
+    /^\/tx\/([0-9a-f]{64})(\/hex|\/status)?$/.exec(request.url ?? '') ?? []
   const transactionHex = transactions.get(txid)
   const held = answeredTogether.get(txid)
 
@@ -55,7 +56,7 @@ const esplora: Server = createServer((request, response) => {
   for (const answerHeld of held) answerHeld()
 
   function answer(): void {
-    if (form) {
+    if (form === '/hex') {
       response.writeHead(200).end(transactionHex)
       return
     }
@@ -68,6 +69,11 @@ const esplora: Server = createServer((request, response) => {
           block_time: 1_700_000_000,
         }
       : { confirmed: false }
+
+    if (form === '/status') {
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(status))
+      return
+    }
 
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(
       JSON.stringify({

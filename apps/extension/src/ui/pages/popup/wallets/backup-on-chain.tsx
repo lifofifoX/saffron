@@ -1,5 +1,5 @@
 import { ArrowUpRightIcon, Badge, Button, CopyButton, groupClass, Notice } from '@saffron/ui'
-import { useEffect, useState } from 'preact/hooks'
+import { useLayoutEffect, useState } from 'preact/hooks'
 import { sharesFirstNote } from '../../../../shared/portal-sharing'
 import type { PortalOpener } from '../../../hooks/portal-opener'
 import { errorMessage, perform } from '../../../stores/app'
@@ -15,7 +15,7 @@ export type OnChainBackupState =
 export function useBackupOnChain(walletId: string): OnChainBackupState {
   const [state, setState] = useState<OnChainBackupState>({ status: 'loading' })
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     let current = true
     setState({ status: 'loading' })
 

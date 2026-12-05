@@ -12,6 +12,8 @@ import { analyzeDescriptor } from './miniscript-analysis'
 import { ensureMiniscriptEngine } from './miniscript-engine'
 import type { WalletAddresses } from './wallet-addresses'
 
+// The first block covers a fresh wallet's full gap window without deriving 100 scripts up front.
+const initialBlockSize = 32
 const blockSize = 100
 const blocks = new Map<string, DerivedScript[]>()
 
@@ -22,18 +24,23 @@ export async function miniscriptAddresses(
   if (record.network !== network.name) throw new Error(otherNetworkMessage)
 
   const analysis = await analyzeDescriptor(record.descriptor, record.network)
-  const addressAt = (chain: AddressChain, index: number) => ({
-    address: derivedAt(record.descriptor, record.network, chain, index).address,
-    role: roleAt(chain, index),
-    spend: {
-      kind: 'script' as const,
-      outputType: analysis.outputType,
-      walletId: record.id,
-      chain,
-      index,
-      path: null,
-    },
-  })
+  const addressAt = (chain: AddressChain, index: number) => {
+    const derived = derivedAt(record.descriptor, record.network, chain, index)
+
+    return {
+      address: derived.address,
+      scriptPubKey: derived.scriptPubKey,
+      role: roleAt(chain, index),
+      spend: {
+        kind: 'script' as const,
+        outputType: analysis.outputType,
+        walletId: record.id,
+        chain,
+        index,
+        path: null,
+      },
+    }
+  }
 
   return {
     layout: 'lanes',
@@ -85,18 +92,23 @@ function derivedAt(
   chain: AddressChain,
   index: number,
 ): DerivedScript {
-  const start = index - (index % blockSize)
+  const firstBlock = index < initialBlockSize
+  const length = firstBlock ? initialBlockSize : blockSize
+  const start = firstBlock
+    ? 0
+    : initialBlockSize + Math.floor((index - initialBlockSize) / blockSize) * blockSize
   const key = `${network}:${descriptor}:${chain}:${start}`
-  const block =
-    blocks.get(key) ??
-    deriveScripts({
+  let block = blocks.get(key)
+
+  if (!block) {
+    block = deriveScripts({
       descriptor,
       network,
       chain,
-      indexes: Array.from({ length: blockSize }, (_, offset) => start + offset),
+      indexes: Array.from({ length }, (_, offset) => start + offset),
     })
-
-  blocks.set(key, block)
+    blocks.set(key, block)
+  }
 
   const derived = block[index - start]
 

@@ -33,7 +33,7 @@ import { firstAddress } from './miniscript-addresses'
 import { analyzeWithoutCaching } from './miniscript-analysis'
 import { ensureMiniscriptEngine } from './miniscript-engine'
 import { withSeed } from './seed-access'
-import { walletKeyNames } from './wallet-key-names'
+import { keyNamesFromParents, seedWalletNames } from './wallet-key-names'
 import { walletName } from './wallets'
 
 export type MiniscriptImport = {
@@ -105,7 +105,12 @@ export async function addMiniscriptWallet(options: MiniscriptImport): Promise<Wa
       name: record.name,
       network: record.network,
       analysis,
-      keyNames: await walletKeyNames(record, analysis),
+      keyNames: keyNamesFromParents(
+        record.keyNames ?? [],
+        analysis,
+        parents,
+        seedWalletNames(state.wallets),
+      ),
       createdAtHeight: record.createdAtHeight,
     })
 
@@ -162,10 +167,21 @@ export async function readImport(text: string, network: WalletNetwork): Promise<
 }
 
 // The backup, opened with the first seed that holds one of its keys.
-export async function openWithSeeds(text: string, network: WalletNetwork): Promise<WalletBackup> {
+export async function openWithSeeds(
+  text: string,
+  network: WalletNetwork,
+  preferredWalletId?: string,
+): Promise<WalletBackup> {
   const paths = seedKeyPaths(text)
+  const allSeeds = await mnemonicWallets()
+  const seeds = preferredWalletId
+    ? [
+        ...allSeeds.filter((seed) => seed.id === preferredWalletId),
+        ...allSeeds.filter((seed) => seed.id !== preferredWalletId),
+      ]
+    : allSeeds
 
-  for (const seed of await mnemonicWallets()) {
+  for (const seed of seeds) {
     const backup = await withSeed(seed.id, (secret) =>
       openBackup(text, publicKeysAt(secret, paths)),
     )
@@ -185,9 +201,9 @@ export async function openWithSeeds(text: string, network: WalletNetwork): Promi
 // engine, without its cache, reads it back to this wallet.
 export async function requireBackupReadsBack(
   contents: string,
-  wallet: Pick<MiniscriptWalletRecord, 'network' | 'descriptor'>,
+  wallet: Pick<MiniscriptWalletRecord, 'network' | 'descriptor'> & { parentWalletId?: string },
 ): Promise<void> {
-  const backup = await openWithSeeds(contents, wallet.network)
+  const backup = await openWithSeeds(contents, wallet.network, wallet.parentWalletId)
 
   await ensureMiniscriptEngine()
 
@@ -238,15 +254,11 @@ function localKeysOf(
   analysis: WalletAnalysis,
   seed: Uint8Array,
   network: BitcoinNetwork,
+  claimed: number[],
 ): number[] {
-  const fingerprint = masterFingerprint(seed)
-  const local = analysis.keys.flatMap((key, position) =>
-    key.fingerprint === fingerprint ? [position] : [],
-  )
-
   // The path is checked before the seed derives anything, so what a site's descriptor names can't
   // test whether the seed holds a key at another path.
-  for (const position of local) {
+  for (const position of claimed) {
     const key = analysis.keys[position]
 
     if (!key?.originPath) throw new Error(`Key @${position} has no origin`)
@@ -266,7 +278,7 @@ function localKeysOf(
     }
   }
 
-  return local
+  return claimed
 }
 
 export type SeedsHolding = {
@@ -285,11 +297,19 @@ export async function seedsHolding(
   network: WalletNetwork,
 ): Promise<SeedsHolding> {
   const seeds = await mnemonicWallets()
+  const claimedFingerprints = new Set<string>()
+
+  for (const key of analysis.keys) {
+    if (key.fingerprint) claimedFingerprints.add(key.fingerprint)
+  }
+
   const parents: ParentSeed[] = []
   const heldKeys = new Set<number>()
   let refusal: string | null = null
 
   for (const seed of seeds) {
+    if (seed.fingerprint && !claimedFingerprints.has(seed.fingerprint)) continue
+
     const found = await withSeed(seed.id, (secret) => {
       const fingerprint = masterFingerprint(secret)
       const claimed = analysis.keys.flatMap((key, position) =>
@@ -297,7 +317,7 @@ export async function seedsHolding(
       )
 
       try {
-        return { claimed, localKeys: localKeysOf(analysis, secret, networks[network]) }
+        return { claimed, localKeys: localKeysOf(analysis, secret, networks[network], claimed) }
       } catch (error) {
         return { claimed, problem: error instanceof Error ? error.message : String(error) }
       }

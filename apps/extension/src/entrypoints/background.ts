@@ -48,8 +48,8 @@ export default defineBackground(() => {
     browser.alarms.clear(autoLockAlarm)
     showLockState()
   })
-  browser.runtime.onStartup.addListener(applyToolbarSurface)
-  browser.runtime.onInstalled.addListener(applyToolbarSurface)
+  browser.runtime.onStartup.addListener(() => applyToolbarSurface())
+  browser.runtime.onInstalled.addListener(() => applyToolbarSurface())
   // Chrome opens local storage to content scripts unless told otherwise, and so to whatever runs
   // in the renderer of a page the bridge is in: the sealed vault, and the settings in the clear.
   browser.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })

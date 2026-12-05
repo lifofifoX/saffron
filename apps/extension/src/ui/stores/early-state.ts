@@ -248,6 +248,10 @@ export function cancelAskedPopupMemory(): void {
   cancelMemoryWatch?.()
 }
 
+export function peekAskedPopupMemory(): Promise<Record<string, unknown>> | null {
+  return askedMemory
+}
+
 export function takeAskedPopupMemory(): Promise<Record<string, unknown>> | null {
   const taken = askedMemory
 

@@ -9,6 +9,7 @@ use miniscript::policy::{Liftable, Semantic};
 use miniscript::{hash256, Descriptor, ScriptContext, Terminal, ToPublicKey, TranslateErr};
 use serde::{Deserialize, Serialize};
 
+use crate::derive::Address;
 use crate::error::{Error, Result};
 use crate::keys::{is_unspendable, receive_key};
 use crate::timelocks::{is_absolute_time, is_relative_time};
@@ -94,7 +95,30 @@ pub fn spend_paths(
     keys: &[DescriptorPublicKey],
 ) -> Result<Vec<SpendPath>> {
     let receive = descriptor.clone().into_single_descriptors()?.remove(0);
-    let first = with_plain_keys(&receive.at_derivation_index(0)?, keys)?;
+    let known = keys
+        .iter()
+        .map(|key| Ok(receive_key(key)?.at_derivation_index(0)?.to_public_key()))
+        .collect::<Result<Vec<_>>>()?;
+    let first = with_plain_keys(&receive.at_derivation_index(0)?, known)?;
+
+    spend_paths_with_plain(descriptor, keys, &first)
+}
+
+pub fn spend_paths_for_first(
+    descriptor: &Descriptor<DescriptorPublicKey>,
+    keys: &[DescriptorPublicKey],
+    first: &Address,
+) -> Result<Vec<SpendPath>> {
+    let plain = with_plain_keys(&first.descriptor, first.keys.clone())?;
+
+    spend_paths_with_plain(descriptor, keys, &plain)
+}
+
+fn spend_paths_with_plain(
+    descriptor: &Descriptor<DescriptorPublicKey>,
+    keys: &[DescriptorPublicKey],
+    first: &Descriptor<DefiniteDescriptorKey>,
+) -> Result<Vec<SpendPath>> {
     let candidates = candidates(descriptor, keys)?;
     let kept: Vec<&Candidate> = candidates
         .iter()
@@ -124,7 +148,7 @@ pub fn spend_paths(
     let mut paths = Vec::new();
 
     for candidate in kept {
-        let can_sign = can_sign(&first, &candidate.branch)?;
+        let can_sign = can_sign(first, &candidate.branch)?;
         let mut input_weight = 0;
 
         for selection in
@@ -133,7 +157,7 @@ pub fn spend_paths(
             // rust-miniscript's wsh planner won't take a signature that whoever learns a secret
             // beside it could swap out, so it can't price such a path, and nothing could sign it.
             let plan =
-                plan_with(&first, &candidate.term, &selection, &can_sign).map_err(|error| {
+                plan_with(first, &candidate.term, &selection, &can_sign).map_err(|error| {
                     if hash_locked && candidate.branch == Branch::Script {
                         Error::new(UNSIGNABLE_WSH_PATH)
                     } else {
@@ -144,7 +168,7 @@ pub fn spend_paths(
             input_weight = input_weight.max(
                 INPUT_BASE_WEIGHT
                     + plan.satisfaction_weight() as u64
-                    + witness_script_weight(&first),
+                    + witness_script_weight(first),
             );
         }
 
@@ -342,13 +366,8 @@ fn lock_covers(stronger: Option<u32>, weaker: Option<u32>, is_time: fn(u32) -> b
 // as a plain public key, which also spares every plan from deriving every key again.
 fn with_plain_keys(
     descriptor: &Descriptor<DefiniteDescriptorKey>,
-    keys: &[DescriptorPublicKey],
+    known: Vec<miniscript::bitcoin::PublicKey>,
 ) -> Result<Descriptor<DefiniteDescriptorKey>> {
-    let known = keys
-        .iter()
-        .map(|key| Ok(receive_key(key)?.at_derivation_index(0)?.to_public_key()))
-        .collect::<Result<Vec<_>>>()?;
-
     descriptor
         .translate_pk(&mut plain::PlainKeys { known })
         .map_err(|error| match error {

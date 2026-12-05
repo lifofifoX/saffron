@@ -18,7 +18,7 @@ export function readBumpedTransaction(transactionHex: string): BumpedTransaction
 
   return {
     txid: transaction.id,
-    inputs: inputOutpoints(transactionHex),
+    inputs: inputOutpoints(transaction),
     outputCount: transaction.outputsLength,
     virtualSize: rawTransactionVirtualSize(transaction, transactionHex.length / 2),
   }

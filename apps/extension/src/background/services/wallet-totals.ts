@@ -24,15 +24,33 @@ export async function recordWalletTotal(
   )
 }
 
-// A total from a restored snapshot is older than any sync since, so it only fills a gap.
+// Totals from restored snapshots are older than any sync since, so they only fill gaps.
+export async function fillWalletTotals(
+  network: WalletNetwork,
+  entries: ReadonlyArray<readonly [walletId: string, total: string]>,
+): Promise<void> {
+  if (entries.length === 0) return
+
+  await updateSession<Totals>(sessionKeys.walletTotals(network), (totals) => {
+    let next: Totals | null = null
+
+    for (const [walletId, total] of entries) {
+      if (totals?.[walletId] !== undefined) continue
+
+      next ??= { ...totals }
+      next[walletId] = total
+    }
+
+    return next ?? (totals as Totals)
+  })
+}
+
 export async function fillWalletTotal(
   walletId: string,
   network: WalletNetwork,
   total: string,
 ): Promise<void> {
-  await updateSession<Totals>(sessionKeys.walletTotals(network), (totals) =>
-    totals?.[walletId] === undefined ? { ...totals, [walletId]: total } : totals,
-  )
+  await fillWalletTotals(network, [[walletId, total]])
 }
 
 export async function forgetWalletTotals(walletId: string): Promise<void> {

@@ -2,7 +2,7 @@ import { hex } from '@scure/base'
 import { Script, SigHash, Transaction } from '@scure/btc-signer'
 import { RawPSBTV2 } from '@scure/btc-signer/psbt.js'
 import { getPrevOut } from '@scure/btc-signer/transaction.js'
-import { type OutputType, parseAddress } from '../addresses/parse'
+import { decodeAddressScript, type OutputType } from '../addresses/parse'
 import { addressOfScript, type BareScript, bareScriptOf } from '../addresses/script-address'
 import type { BitcoinNetwork } from '../networks'
 import {
@@ -15,7 +15,7 @@ import {
 } from '../utxos/protection'
 import { outpointOf, type ScriptType, type WalletUtxo } from '../utxos/types'
 import { type CoinAssets, maximumInscriptionsPerCoin } from '../utxos/wallet-coin'
-import { inputUpdate } from './psbt'
+import { createInputUpdateCache, type InputUpdateCache, inputUpdate } from './psbt'
 import {
   AssetAtRiskError,
   type AssetRisk,
@@ -315,8 +315,12 @@ export function assertUnlockedSiteInputs(
 // What the window shows. A listing signature is reviewed alone: it lets anyone take the coin by
 // paying the output at its index, whatever else the PSBT holds. A whole signature fixes the
 // transaction, so its fee, its sat-flow and where every inscription lands are known.
-export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtReview {
-  const transaction = readPsbt(site.psbt)
+export function reviewSitePsbt(
+  site: SitePsbt,
+  check: SitePsbtCheck,
+  parsedTransaction?: Transaction,
+): SitePsbtReview {
+  const transaction = parsedTransaction ?? readPsbt(site.psbt)
   const signed = new Map(site.signing.map((entry) => [entry.index, entry]))
   const otherCoins = new Map(site.otherInputs.map(({ index, coin }) => [index, coin]))
   const spendContext = {
@@ -349,9 +353,11 @@ export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtRe
     if (previous) assertClaimedOutput(index, input.witnessUtxo, previous)
 
     const otherCoin = otherCoins.get(index)
-    const address = previous
-      ? addressOfScript(hex.decode(previous.scriptPubKey), check.network)
-      : (otherCoin?.address ?? null)
+    const address = coin
+      ? coin.address
+      : previous
+        ? addressOfScript(hex.decode(previous.scriptPubKey), check.network)
+        : (otherCoin?.address ?? null)
     const inscriptions = previous
       ? previous.inscriptions
       : otherCoin?.indexed
@@ -379,22 +385,25 @@ export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtRe
         0,
     }
   })
-  const scripts = range(transaction.outputsLength).map(
-    (index) => transaction.getOutput(index).script ?? new Uint8Array(),
-  )
-  const outputs = scripts.map((script, index): ReviewedOutput => {
+  const scripts: Uint8Array[] = []
+  const outputs: ReviewedOutput[] = []
+
+  for (let index = 0; index < transaction.outputsLength; index += 1) {
+    const raw = transaction.getOutput(index)
+    const script = raw.script ?? new Uint8Array()
     const address = addressOfScript(script, check.network)
 
-    return {
+    scripts.push(script)
+    outputs.push({
       index,
       address,
       script: address === null ? bareScriptOf(script) : null,
-      value: transaction.getOutput(index).amount ?? 0n,
+      value: raw.amount ?? 0n,
       own: address ? (check.ownAddress(address)?.role ?? null) : null,
       inscriptions: [],
       inscriptionCount: 0,
-    }
-  })
+    })
+  }
 
   const outputTotal = sum(outputs.map(({ value }) => value))
   const listings = site.signing
@@ -504,15 +513,20 @@ function otherWalletNotices(
   inputs: ReviewedInput[],
   otherWalletName: SitePsbtCheck['otherWalletName'],
 ): string[] {
-  const held = inputs.flatMap(({ index, address, signs }) => {
+  const byWallet = new Map<string, number[]>()
+
+  for (const { index, address, signs } of inputs) {
     const name = address && !signs ? otherWalletName(address) : null
 
-    return name === null ? [] : [{ index, name }]
-  })
-  const names = [...new Set(held.map(({ name }) => name))]
+    if (name === null) continue
 
-  return names.map((name) => {
-    const indexes = held.filter((input) => input.name === name).map(({ index }) => index)
+    const indexes = byWallet.get(name)
+
+    if (indexes) indexes.push(index)
+    else byWallet.set(name, [index])
+  }
+
+  return [...byWallet].map(([name, indexes]) => {
     const [only] = indexes
 
     if (only !== undefined && indexes.length === 1) {
@@ -798,10 +812,16 @@ function landInscriptions(
 
 // A site can spend any number of others' coins, so those at the same risk share one notice.
 function riskNotices(risks: AssetRisk[]): string[] {
-  const outcomes = [...new Set(risks.map(({ outcome }) => outcome))]
+  const byOutcome = new Map<AssetRisk['outcome'], AssetRisk[]>()
 
-  return outcomes.map((outcome) => {
-    const sharing = risks.filter((risk) => risk.outcome === outcome)
+  for (const risk of risks) {
+    const group = byOutcome.get(risk.outcome)
+
+    if (group) group.push(risk)
+    else byOutcome.set(risk.outcome, [risk])
+  }
+
+  return [...byOutcome].map(([outcome, sharing]) => {
     const [only] = sharing
 
     if (only && sharing.length === 1) return assetRiskMessage(only)
@@ -888,7 +908,7 @@ function feeRateOf(
     if (own) return own
     if (!input.address) return null
 
-    const scriptType = keyScriptTypes[parseAddress(input.address, network).outputType]
+    const scriptType = keyScriptTypes[decodeAddressScript(input.address, network).outputType]
 
     return scriptType ? { kind: 'key' as const, scriptType, publicKey: '', path: null } : null
   })
@@ -961,8 +981,10 @@ export function preparedSitePsbt(
     )
   }
 
+  const cache = createInputUpdateCache()
+
   for (const { index, coin, sighashType } of site.signing) {
-    writeOwnFields(transaction, index, coin, sighashType, network)
+    writeOwnFields(transaction, index, coin, sighashType, network, cache)
   }
 
   return transaction
@@ -1025,11 +1047,12 @@ function writeOwnFields(
   coin: WalletUtxo,
   sighashType: number,
   network: BitcoinNetwork,
+  cache: InputUpdateCache,
 ): void {
   const cleared = Object.keys(transaction.getInput(index))
     .filter((name) => !preservedFields.has(name))
     .map((name) => [name, undefined])
-  const own = Object.entries(inputUpdate(coin, network)).filter(
+  const own = Object.entries(inputUpdate(coin, network, cache)).filter(
     ([name]) => !preservedFields.has(name),
   )
 

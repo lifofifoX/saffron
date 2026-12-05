@@ -1,7 +1,8 @@
 import { hex } from '@scure/base'
-import { Address, OP, OutScript } from '@scure/btc-signer'
+import { OP, OutScript } from '@scure/btc-signer'
 import { equalBytes } from '@scure/btc-signer/utils.js'
 import type { BitcoinNetwork } from '../networks'
+import { addressCoderFor } from './parse'
 
 // The address an output script pays, or null for a script no address writes. btc-signer reads a
 // push however it is written, so 00 4c 14 <hash> decodes like 00 14 <hash>, but only the second is
@@ -13,7 +14,7 @@ export function addressOfScript(script: Uint8Array, network: BitcoinNetwork): st
 
     if (!equalBytes(OutScript.encode(decoded), script)) return null
 
-    return Address(network.addressFormat).encode(decoded)
+    return addressCoderFor(network).encode(decoded)
   } catch {
     return null
   }

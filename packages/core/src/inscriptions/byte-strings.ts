@@ -29,7 +29,7 @@ export function decodeByteStrings(data: Uint8Array): Uint8Array[] | null {
 
     if (length === null || reader.position + length > data.length) return null
 
-    items.push(data.slice(reader.position, reader.position + length))
+    items.push(data.subarray(reader.position, reader.position + length))
     reader.position += length
   }
 

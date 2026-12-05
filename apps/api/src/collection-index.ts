@@ -8,6 +8,7 @@ import {
   defaultTimeoutMilliseconds,
   fetchWithoutRedirects,
   type MemberLookup,
+  mapWithConcurrency,
   readAnswer,
 } from '@saffron/chain'
 import { hex } from '@scure/base'
@@ -28,6 +29,7 @@ import { countSalesStatement, keptSalesStatement, schema } from './schema'
 // How long a sale counts toward `sales30d`.
 const salesWindowSeconds = 30 * 24 * 3_600
 const galleriesPerRound = 25
+const floorConcurrency = 4
 const galleryPaceMilliseconds = 2_000
 // A statement's bound text is limited, and an ID is about 70 bytes, so this many are 1.4 MB.
 const galleryItemsPerStatement = 20_000
@@ -50,14 +52,20 @@ type StateKey =
 // come from one list. Until the first such step, there is nothing to answer.
 export class CollectionIndex extends DurableObject<Env> {
   private roundRunning = false
+  private alarmScheduled = false
+  private alarmGeneration = 0
+  private cachedSnapshot: { version: string; asOf: number } | null | undefined = undefined
+  private cachedCatalogJson: string | null = null
 
   constructor(context: DurableObjectState, env: Env) {
     super(context, env)
     this.sql.exec(schema)
   }
 
-  async catalog(): Promise<CollectionCatalog | null> {
+  async catalogJson(): Promise<string | null> {
     await this.start()
+
+    if (this.cachedCatalogJson !== null) return this.cachedCatalogJson
 
     const snapshot = this.snapshot()
 
@@ -66,8 +74,11 @@ export class CollectionIndex extends DurableObject<Env> {
     const collections = this.sql
       .exec<CollectionSummary>('SELECT slug, name, floor, sales30d FROM collections ORDER BY slug')
       .toArray()
+    const catalog: CollectionCatalog = { ...snapshot, collections }
 
-    return { ...snapshot, collections }
+    this.cachedCatalogJson = JSON.stringify(catalog)
+
+    return this.cachedCatalogJson
   }
 
   async members(lookups: MemberLookup[]): Promise<CollectionMembers | null> {
@@ -84,7 +95,9 @@ export class CollectionIndex extends DurableObject<Env> {
   // galleries left are read in the next round. Nothing is tried twice in a round, and no step's
   // failure fails the alarm: one that failed would run again at once.
   override async alarm(): Promise<void> {
+    this.alarmGeneration += 1
     this.roundRunning = true
+    this.alarmScheduled = false
 
     try {
       await this.round(settingsOf(this.env))
@@ -104,22 +117,30 @@ export class CollectionIndex extends DurableObject<Env> {
     const galleriesDue = galleriesLeft ? Date.now() + galleryPaceMilliseconds : marketDue
 
     await this.ctx.storage.setAlarm(Math.min(listDue, galleriesDue, marketDue))
+    this.alarmScheduled = true
   }
 
   // The first request starts the rounds, which then keep themselves going. No alarm is set while
   // one runs, and a request then writes nothing: the round sets the next.
   private async start(): Promise<void> {
-    if (this.roundRunning) return
+    if (this.roundRunning || this.alarmScheduled) return
+    const generation = this.alarmGeneration
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now())
+    if (!this.roundRunning && this.alarmGeneration === generation) this.alarmScheduled = true
   }
 
   private snapshot(): { version: string; asOf: number } | null {
+    if (this.cachedSnapshot !== undefined) return this.cachedSnapshot
+
     const appliedHash = this.textOf('appliedHash')
     const asOf = this.textOf('asOf')
 
-    if (appliedHash === null || asOf === null) return null
+    this.cachedSnapshot =
+      appliedHash === null || asOf === null
+        ? null
+        : { version: versionOf(appliedHash), asOf: Number(asOf) }
 
-    return { version: versionOf(appliedHash), asOf: Number(asOf) }
+    return this.cachedSnapshot
   }
 
   // Runs a step that is due and keeps when it is due next. A step that has nothing to do yet
@@ -175,16 +196,20 @@ export class CollectionIndex extends DurableObject<Env> {
 
     this.ctx.storage.transactionSync(() => {
       this.sql.exec('DELETE FROM staged')
-
-      for (const { slug, name, kind, ids } of list) {
-        this.sql.exec(
-          'INSERT INTO staged (slug, name, rank, ids) VALUES (?, ?, ?, ?)',
-          slug,
-          name,
-          curatedKinds.indexOf(kind),
-          JSON.stringify(ids),
-        )
-      }
+      this.sql.exec(
+        `INSERT INTO staged (slug, name, rank, ids)
+         SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'),
+                json_extract(value, '$[2]'), json_extract(value, '$[3]')
+         FROM json_each(?)`,
+        JSON.stringify(
+          list.map(({ slug, name, kind, ids }) => [
+            slug,
+            name,
+            curatedKinds.indexOf(kind),
+            JSON.stringify(ids),
+          ]),
+        ),
+      )
 
       this.put('stagedHash', hash)
     })
@@ -195,19 +220,20 @@ export class CollectionIndex extends DurableObject<Env> {
     this.put('stagedHash', null)
   }
 
-  // Reads some of the staged list's galleries that aren't indexed yet, each once and for good,
-  // since an inscription never changes. True while more are left.
+  // Reads some of the staged list's galleries that aren't indexed yet, sequentially so large
+  // answers stay within the Durable Object's memory limit, each once and for good since an
+  // inscription never changes. True while more are left.
   private async indexGalleries(settings: Settings): Promise<boolean> {
     const missing = this.missingGalleries()
 
-    try {
-      for (const galleryId of missing.slice(0, galleriesPerRound)) {
+    for (const galleryId of missing.slice(0, galleriesPerRound)) {
+      try {
         this.storeGallery(galleryId, await galleryItemsOf(settings.ordUrl, galleryId))
-      }
-    } catch (error) {
-      console.error(`Indexing a gallery failed: ${(error as Error).message}`)
+      } catch (error) {
+        console.error(`Indexing a gallery failed: ${(error as Error).message}`)
 
-      return false
+        return false
+      }
     }
 
     return missing.length > galleriesPerRound
@@ -260,11 +286,14 @@ export class CollectionIndex extends DurableObject<Env> {
       if (await this.readSales(settings)) break
     }
 
+    const floorReads = await mapWithConcurrency(
+      chunksOf(slugs, maximumFloorSlugs),
+      floorConcurrency,
+      (batch, signal) => floorsOf(settings.marketUrl, settings.marketApiKey, batch, signal),
+    )
     const floors = new Map<string, number | null>()
 
-    for (const batch of chunksOf(slugs, maximumFloorSlugs)) {
-      const read = await floorsOf(settings.marketUrl, settings.marketApiKey, batch)
-
+    for (const read of floorReads) {
       for (const [slug, floor] of read) floors.set(slug, floor)
     }
 
@@ -326,8 +355,14 @@ export class CollectionIndex extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       if (applyStaged) this.applyStaged()
 
-      for (const [slug, floor] of floors) {
-        this.sql.exec('UPDATE collections SET floor = ? WHERE slug = ?', floor, slug)
+      if (floors.size > 0) {
+        this.sql.exec(
+          `UPDATE collections
+           SET floor = json_extract(entry.value, '$[1]')
+           FROM json_each(?) AS entry
+           WHERE collections.slug = json_extract(entry.value, '$[0]')`,
+          JSON.stringify([...floors.entries()]),
+        )
       }
 
       this.sql.exec('INSERT OR IGNORE INTO sales SELECT sale_id, slug, sold_at FROM pending_sales')
@@ -336,6 +371,8 @@ export class CollectionIndex extends DurableObject<Env> {
       this.sql.exec(countSalesStatement)
       this.put('asOf', String(now))
     })
+    this.cachedSnapshot = undefined
+    this.cachedCatalogJson = null
   }
 
   private applyStaged(): void {

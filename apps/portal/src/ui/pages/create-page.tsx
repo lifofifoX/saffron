@@ -18,7 +18,6 @@ import { esploraUrl, portalNetwork } from '../../config'
 import { createWallet } from '../../events/create-wallet'
 import type { SetupEvent } from '../../events/wallet-events'
 import { newWalletSecret } from '../../events/wallet-keys'
-import { previewPolicy } from '../../setup/policy-preview'
 import { contextFor, isDescriptorText } from '../../setup/setup-text'
 import {
   buildPresetPolicy,
@@ -63,7 +62,9 @@ export function CreatePage() {
   const tipHeight = tip?.tipHeight ?? null
   const scriptType = contextFor(text, context)
   const visualProblem = mode === 'custom' ? null : presetProblem(spec)
-  const preview = usePolicyPreview(visualProblem ? null : { text, context: scriptType, network })
+  const preview = usePolicyPreview(
+    visualProblem ? null : { text, context: scriptType, network, immediate: mode !== 'custom' },
+  )
   // What the engine made of the text is what Create makes: not while it is still of a text since
   // changed.
   const previewed = preview.current && preview.shown?.kind === 'ready'
@@ -120,8 +121,6 @@ export function CreatePage() {
     setError(null)
 
     try {
-      await previewPolicy(text, scriptType, network)
-
       const secret = newWalletSecret()
       const setup: SetupEvent = {
         kind: 'setup',

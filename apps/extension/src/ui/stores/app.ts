@@ -52,6 +52,18 @@ effect(() => {
 })
 
 export const snapshot = computed(() => appState.value?.snapshot ?? null)
+export const snapshotSyncedAt = computed(() => snapshot.value?.syncedAt)
+export const activeWalletId = computed(() => appState.value?.activeWalletId ?? null)
+export const activeNetwork = computed(() => appState.value?.settings.network ?? null)
+export const isVaultUnlocked = computed(() => Boolean(appState.value?.vault.unlocked))
+export const vaultExists = computed(() => Boolean(appState.value?.vault.exists))
+export const hasWallets = computed(() => (appState.value?.wallets.length ?? 0) > 0)
+export const primaryOrdinalsAddress = computed(() => appState.value?.primaryOrdinalsAddress ?? null)
+export const inscriptionAddressesSetting = computed(
+  () => appState.value?.settings.inscriptionAddresses ?? 'primary',
+)
+export const collectionsEnabled = computed(() => Boolean(appState.value?.settings.collections))
+export const stalledInscriptionIds = computed(() => appState.value?.stalledInscriptions ?? null)
 
 export const coinLabels = computed(() => appState.value?.coinLabels ?? {})
 export const addressBook = computed(() => appState.value?.addressBook ?? [])
@@ -497,12 +509,33 @@ function applySnapshot(next: WalletSnapshot): void {
 
 // A sync's answer and its storage change carry the same snapshot, which is shown once. A read of
 // the collections API changes the snapshot of a sync already shown, and only a later read's
-// answer replaces the one on screen.
+// answer replaces the one on screen. An immediate coin-lock patch keeps the same sync time while
+// changing protection reasons or balances, so those changes are never suppressed.
 function isShown(shown: WalletSnapshot | null, next: WalletSnapshot): boolean {
-  return (
-    shown?.walletId === next.walletId &&
-    shown.network === next.network &&
-    shown.syncedAt === next.syncedAt &&
-    (next.collections?.readAt ?? 0) <= (shown.collections?.readAt ?? 0)
-  )
+  if (
+    shown?.walletId !== next.walletId ||
+    shown.network !== next.network ||
+    shown.syncedAt !== next.syncedAt ||
+    (next.collections?.readAt ?? 0) > (shown.collections?.readAt ?? 0)
+  ) {
+    return false
+  }
+
+  if (
+    shown.balances.available !== next.balances.available ||
+    shown.balances.protected !== next.balances.protected ||
+    shown.utxos.length !== next.utxos.length
+  ) {
+    return false
+  }
+
+  for (let index = 0; index < shown.utxos.length; index += 1) {
+    const left = shown.utxos[index]?.protectionReasons
+    const right = next.utxos[index]?.protectionReasons
+
+    if (left?.length !== right?.length) return false
+    if (left && right && left.some((reason, position) => reason !== right[position])) return false
+  }
+
+  return true
 }

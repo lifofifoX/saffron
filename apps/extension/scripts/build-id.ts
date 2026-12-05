@@ -4,11 +4,18 @@ import { join, relative, resolve } from 'node:path'
 
 const repositoryRoot = resolve(import.meta.dirname, '../../..')
 
+const cachedDefines = new Map<string, Record<string, string>>()
+
 // Set in the bundles and in the unit tests alike.
 export function buildDefine(mode = 'test'): Record<string, string> {
-  return {
+  const cached = cachedDefines.get(mode)
+  if (cached) return cached
+
+  const defined = {
     'import.meta.env.SAFFRON_BUILD': JSON.stringify(buildId(repositoryRoot, bundleSources(), mode)),
   }
+  cachedDefines.set(mode, defined)
+  return defined
 }
 
 // The same sources and mode give the same id, so builds stay reproducible; any change gives a new one.

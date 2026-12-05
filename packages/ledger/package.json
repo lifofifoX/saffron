@@ -2,11 +2,13 @@
   "name": "@saffron/ledger",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
     "./apps": "./src/ledger-apps.ts",
-    "./build-aliases": "./build/aliases.ts"
+    "./build-aliases": "./build/aliases.ts",
+    "./support": "./src/support.ts"
   },
   "scripts": {
     "test": "vitest run",

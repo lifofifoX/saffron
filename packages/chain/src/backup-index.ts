@@ -118,12 +118,19 @@ export async function findBackups(
 ): Promise<FoundBackup[]> {
   const filed = new Map<string, string[]>()
 
-  for (const batch of chunksOf(tags, maximumLookupTags)) {
-    const lookup = await lookUp(fetcher, indexUrl, network, batch)
+  const lookups = await mapWithConcurrency(
+    chunksOf(tags, maximumLookupTags),
+    requestConcurrency,
+    (batch, signal) => lookUp(fetcher, indexUrl, network, batch, signal),
+  )
 
+  for (const lookup of lookups) {
     for (const [tag, inscriptionIds] of Object.entries(lookup.filed)) {
       for (const inscriptionId of inscriptionIds) {
-        filed.set(inscriptionId, [...(filed.get(inscriptionId) ?? []), tag])
+        const list = filed.get(inscriptionId)
+
+        if (list) list.push(tag)
+        else filed.set(inscriptionId, [tag])
       }
     }
   }
@@ -142,9 +149,10 @@ async function lookUp(
   indexUrl: string,
   network: BuildNetwork,
   tags: readonly string[],
+  signal?: AbortSignal,
 ): Promise<BackupLookup> {
   const url = `${joinUrl(indexUrl, backupIndexPath(network))}?tags=${tags.join(',')}`
-  const answer = await indexAnswer(fetcher, indexUrl, url)
+  const answer = await indexAnswer(fetcher, indexUrl, url, signal ? { signal } : {})
 
   if (!answer.ok) throw new Error(refusalMessage(indexUrl, answer.status))
 
@@ -163,21 +171,26 @@ async function foundBackup(
   const txid = backupInscriptionTxid(inscriptionId) ?? ''
 
   try {
-    const backup = readBackupInscription(await esplora.transactionHex(txid))
+    // Pair the verified raw transaction with its compact status in parallel: the index files a
+    // reveal from the mempool, where it can still be replaced or dropped, so only one in a block
+    // holds a backup.
+    const [transaction, status] = await Promise.all([
+      esplora.decodedTransaction(txid),
+      esplora.transactionStatus(txid),
+    ])
+
+    if (!status.confirmed) return null
+
+    const backup = readBackupInscription(transaction)
 
     if (!backup) return null
 
     // Only the tags the reveal carries file it, and one filed under none of them holds no backup
     // the finder asked for.
-    const carried = filedUnder.filter((tag) => backup.tags.includes(tag))
+    const carriedTags = new Set(backup.tags)
+    const carried = filedUnder.filter((tag) => carriedTags.has(tag))
 
     if (carried.length === 0) return null
-
-    // The index files a reveal from the mempool, where it can still be replaced or dropped, so only
-    // one in a block holds a backup.
-    const transaction = await esplora.transaction(txid)
-
-    if (!transaction || transaction.blockHeight === null) return null
 
     return { inscriptionId, text: backup.text, filedUnder: carried }
   } catch (error) {

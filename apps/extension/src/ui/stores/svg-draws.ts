@@ -14,6 +14,7 @@ export const svgStallLimit = 3
 
 export type SvgDraw = {
   inscriptionId: string | null // null for the built-in SVG that checks the renderer
+  priority?: boolean // full detail view queues ahead of offscreen/grid thumbnails (behind probes)
   start: () => Window | null // tells the page to draw; the frame's window, or null once it is gone
   done?: () => void
 }
@@ -43,6 +44,7 @@ type InFlight = { draw: SvgDraw; source: Window; timer: ReturnType<typeof setTim
 // the fixed message from the frame in flight ends a draw, or that frame leaving the page.
 export function createSvgDraws(host: SvgDrawHost): SvgDraws {
   const waiting: SvgDraw[] = []
+  const detachAbort = new WeakMap<SvgDraw, () => void>()
   let inFlight: InFlight | null = null
   let departed: string | null = null // the SVG whose frame left mid-draw, while a built-in one draws
   let recovering = false
@@ -50,11 +52,33 @@ export function createSvgDraws(host: SvgDrawHost): SvgDraws {
   let stalls = 0
   let stopped = false
 
+  function finish(draw: SvgDraw): void {
+    detachAbort.get(draw)?.()
+    detachAbort.delete(draw)
+    draw.done?.()
+  }
+
+  function clearWaiting(): void {
+    for (const draw of waiting.splice(0)) {
+      detachAbort.get(draw)?.()
+      detachAbort.delete(draw)
+    }
+  }
+
   function request(draw: SvgDraw, signal: AbortSignal): void {
     if (stopped || signal.aborted) return
 
-    waiting.push(draw)
-    signal.addEventListener('abort', () => withdraw(draw), { once: true })
+    if (draw.priority) {
+      const insertAt = waiting.findIndex((queued) => queued.inscriptionId !== null)
+      if (insertAt === -1) waiting.push(draw)
+      else waiting.splice(insertAt, 0, draw)
+    } else {
+      waiting.push(draw)
+    }
+
+    const onAbort = () => withdraw(draw)
+    detachAbort.set(draw, () => signal.removeEventListener('abort', onAbort))
+    signal.addEventListener('abort', onAbort, { once: true })
     advance()
   }
 
@@ -63,6 +87,8 @@ export function createSvgDraws(host: SvgDrawHost): SvgDraws {
   // signal aborts before the frame is taken out of the page, and the built-in SVG's frame must be
   // made by then: made after, it would get a new renderer and draw whatever the old one was doing.
   function withdraw(draw: SvgDraw): void {
+    detachAbort.delete(draw)
+
     if (inFlight?.draw !== draw) {
       const index = waiting.indexOf(draw)
 
@@ -90,7 +116,7 @@ export function createSvgDraws(host: SvgDrawHost): SvgDraws {
     const source = draw.start()
 
     if (!source) {
-      draw.done?.()
+      finish(draw)
       return false
     }
 
@@ -109,7 +135,7 @@ export function createSvgDraws(host: SvgDrawHost): SvgDraws {
     clearTimeout(timer)
     inFlight = null
     departed = null
-    draw.done?.()
+    finish(draw)
 
     if (!recovering) {
       advance()
@@ -132,7 +158,7 @@ export function createSvgDraws(host: SvgDrawHost): SvgDraws {
 
     inFlight = null
     departed = null
-    draw.done?.()
+    finish(draw)
 
     if (blamed === null) missCheck()
     else recover(blamed)
@@ -142,7 +168,7 @@ export function createSvgDraws(host: SvgDrawHost): SvgDraws {
     recovering = true
     stalls += 1
     missedChecks = 0
-    waiting.length = 0
+    clearWaiting()
     await host.removeFrames()
     host.mark(blamed)
     check()
@@ -167,7 +193,7 @@ export function createSvgDraws(host: SvgDrawHost): SvgDraws {
 
   function stop(): void {
     stopped = true
-    waiting.length = 0
+    clearWaiting()
     host.stop()
   }
 

@@ -18,21 +18,28 @@ export function chunksOf<Item>(items: readonly Item[], size: number): Item[][] {
 export async function mapWithConcurrency<Item, Result>(
   items: readonly Item[],
   limit: number,
-  map: (item: Item) => Promise<Result>,
+  map: (item: Item, signal: AbortSignal) => Promise<Result>,
 ): Promise<Result[]> {
+  if (items.length === 0) return []
+
   const results = new Array<Result>(items.length)
+  const controller = new AbortController()
   let nextPosition = 0
 
-  // One failure fails the whole map, so no worker takes another item after it.
+  // One failure fails the whole map, aborting in-flight siblings and stopping further starts.
   async function worker(): Promise<void> {
     while (nextPosition < items.length) {
       const position = nextPosition
 
       nextPosition += 1
-      results[position] = await map(items[position] as Item).catch((error: unknown) => {
+
+      try {
+        results[position] = await map(items[position] as Item, controller.signal)
+      } catch (error) {
         nextPosition = items.length
+        controller.abort()
         throw error
-      })
+      }
     }
   }
 

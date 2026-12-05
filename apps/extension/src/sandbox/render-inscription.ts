@@ -55,16 +55,21 @@ function contentElement(document: Document, content: ShownContent): HTMLElement 
   return rasterElement(document, content)
 }
 
+let utf8Decoder: TextDecoder | null = null
+
 // Raster images stay an <img>, so GIF, APNG and WebP animate.
 function rasterElement(document: Document, { bytes, variant }: ByteContent) {
   const image = document.createElement('img')
   const fit = variant === 'icon' ? 'object-cover' : 'object-contain'
+  const url = URL.createObjectURL(new Blob([bytes], { type: rasterBlobType }))
+  const revoke = () => URL.revokeObjectURL(url)
 
-  image.src = URL.createObjectURL(new Blob([bytes], { type: rasterBlobType }))
+  image.decoding = 'async'
+  image.src = url
   image.alt = ''
   image.className = fit
-  image.addEventListener('load', () => URL.revokeObjectURL(image.src))
-  image.addEventListener('error', () => URL.revokeObjectURL(image.src))
+  image.addEventListener('load', revoke, { once: true })
+  image.addEventListener('error', revoke, { once: true })
 
   return image
 }
@@ -73,8 +78,9 @@ function textElement(document: Document, { bytes, variant }: ByteContent) {
   const text = document.createElement('p')
   const overflow = variant === 'full' ? 'overflow-auto' : 'overflow-hidden'
 
+  utf8Decoder ??= new TextDecoder()
   text.className = overflow
-  text.textContent = new TextDecoder().decode(bytes).slice(0, textPreviewCharacters[variant])
+  text.textContent = utf8Decoder.decode(bytes).slice(0, textPreviewCharacters[variant])
 
   return text
 }

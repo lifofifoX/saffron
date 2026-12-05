@@ -23,6 +23,7 @@ import type {
 import { requireActiveSite } from '../provider/connections'
 import { loadWalletState, updateAccountState } from '../state/state-store'
 import {
+  type AccountState,
   accountStateFor,
   addressBookFor,
   nextChangeIndex,
@@ -128,12 +129,12 @@ export async function readAheadSend(request: SendReadAhead): Promise<void> {
   if (!sync.utxos.some(planReadsPreviousTransaction)) return
 
   if (request.kind === 'bitcoin') {
-    await planBitcoinSend(sync, { ...request, preimages: null })
+    await planBitcoinSend(sync, { ...request, preimages: null }, true)
 
     return
   }
 
-  await planInscriptionSend(sync, { ...request, preimages: null }, 'user')
+  await planInscriptionSend(sync, { ...request, preimages: null }, 'user', true)
 }
 
 export async function prepareRefresh(
@@ -208,11 +209,10 @@ export async function confirmSend(
     },
   )
 
-  await Promise.allSettled([
-    cancelSend(),
-    // The popup may have closed while this ran, and must not reopen on a review that went out.
-    removeStorage('session', sessionKeys.popupMemory),
-  ])
+  // The popup may have closed while this ran, and must not reopen on a review that went out.
+  await removeStorage('session', [sessionKeys.pendingPlan, sessionKeys.popupMemory]).catch(
+    () => undefined,
+  )
 
   return { txid }
 }
@@ -230,6 +230,8 @@ export async function confirmPlan(
     origin === undefined
       ? undefined
       : () => requireActiveSite(pending.walletId, pending.network, origin)
+  const clientsPromise = chainClients(pending.network)
+  clientsPromise.catch(() => undefined)
   const signed =
     record.kind === 'miniscript'
       ? await signMiniscriptSend(record, pending, lockedSince, requireGrant)
@@ -237,7 +239,7 @@ export async function confirmPlan(
         ? ledgerSignedTransaction(pending, signatures)
         : await signWithWallet(record, pending, lockedSince, requireGrant)
 
-  const { esplora } = await chainClients(pending.network)
+  const { esplora } = await clientsPromise
   await reserveLocalPayouts(pending.network, pending.plan.outputs, lockedSince)
   if (requireGrant) await requireGrant()
   else if ((await requireActiveWallet()).id !== record.id)
@@ -282,13 +284,17 @@ export async function confirmableWallet(
   if (pending.needsRecipientCheck && !recipientChecked) throw new Error(uncheckedRecipientMessage)
   await requireFreshPlan(pending.createdAt, place)
 
-  const record = await requireActiveWallet()
+  const state = await loadWalletState()
+  const record = state.wallets.find((wallet) => wallet.id === state.activeWalletId)
 
+  if (!record) throw new Error('Add a wallet first')
   if (record.id !== pending.walletId) throw staleError('The active wallet changed.', place)
 
+  const accountState = accountStateFor(state, pending.walletId, pending.network)
+
   await requireUnspentCoins(pending, place)
-  await requireNoNewLocks(pending, place)
-  await requireNextChangeIndex(pending, place)
+  await requireNoNewLocks(pending, accountState, place)
+  await requireNextChangeIndex(pending, accountState, place)
   await requireParentWaiting(pending, place)
 
   return record
@@ -331,8 +337,11 @@ async function requireUnspentCoins(pending: PendingPlan, place: ReviewPlace): Pr
 }
 
 // Changing a lock drops the popup's review, but not one built across the change, nor a site's.
-async function requireNoNewLocks(pending: PendingPlan, place: ReviewPlace): Promise<void> {
-  const accountState = accountStateFor(await loadWalletState(), pending.walletId, pending.network)
+async function requireNoNewLocks(
+  pending: PendingPlan,
+  accountState: AccountState,
+  place: ReviewPlace,
+): Promise<void> {
   const confirmed = new Set(pending.confirmedOutpoints)
   const unconfirmed = pending.plan.inputs
     .map(outpointOf)
@@ -359,12 +368,15 @@ async function requireParentWaiting(pending: PendingPlan, place: ReviewPlace): P
 
 // A sync or another send since the review may have taken a change address.
 // Each one a plan takes must still be the next free after the last.
-async function requireNextChangeIndex(pending: PendingPlan, place: ReviewPlace): Promise<void> {
+async function requireNextChangeIndex(
+  pending: PendingPlan,
+  accountState: AccountState,
+  place: ReviewPlace,
+): Promise<void> {
   const taken = takenChangeIndexes(pending)
 
   if (taken.length === 0) return
 
-  const accountState = accountStateFor(await loadWalletState(), pending.walletId, pending.network)
   const free = taken.every(
     (index, position) => index === nextChangeIndex(accountState, taken[position - 1] ?? null),
   )
@@ -386,19 +398,28 @@ function takenChangeIndexes(pending: PendingPlan): number[] {
 // The transaction is out, so nothing recorded after it may fail the send.
 async function recordSpends(pending: PendingPlan, txid: string): Promise<void> {
   const scope = scopeOf(pending)
+  const reservedIndex = takenChangeIndexes(pending).at(-1) ?? null
 
   await Promise.allSettled([
     recordPendingSpends(scope, txid, pending.plan.inputs.map(outpointOf)),
-    reserveChangeIndex(scope, takenChangeIndexes(pending).at(-1) ?? null),
-    recordSent(scope, pending, txid),
+    recordAccountSend(scope, pending, txid, reservedIndex),
   ])
   invalidateSync()
 }
 
+// Reserves the taken change index and records the send in a single sealed wallet-state write.
 // A replaced send stays, marked, so Activity offers it no bump while Esplora still lists it.
-async function recordSent(scope: SpendScope, pending: PendingPlan, txid: string): Promise<void> {
+async function recordAccountSend(
+  scope: SpendScope,
+  pending: PendingPlan,
+  txid: string,
+  reservedIndex: number | null,
+): Promise<void> {
   await updateAccountState(scope.walletId, scope.network, (current) => ({
     ...current,
+    ...(reservedIndex !== null && {
+      reservedChangeIndex: Math.max(current.reservedChangeIndex, reservedIndex),
+    }),
     sent: [
       ...current.sent.map((sent) =>
         sent.txid === pending.replacing ? { ...sent, replaced: true } : sent,
@@ -438,24 +459,26 @@ function changeOutputOf(
   return output.address === sync.addresses.payment('change', changeIndex).address ? last : null
 }
 
-async function reserveChangeIndex(scope: SpendScope, index: number | null): Promise<void> {
-  if (index === null) return
-
-  await updateAccountState(scope.walletId, scope.network, (current) => ({
-    ...current,
-    reservedChangeIndex: Math.max(current.reservedChangeIndex, index),
-  }))
-}
-
 async function storePendingPlan(sync: SyncResult, toReview: PlanToReview): Promise<SendPreview> {
   const { pending, preview } = await pendingPlanOf(sync, toReview)
+  // `plan.psbtBase64` already carries the stripped `nonWitnessUtxo` for every non-Taproot input, so
+  // keeping raw `previousTransactionHex` on each input would double session storage writes.
+  const compact: PendingPlan = pending.plan.inputs.some((input) => input.previousTransactionHex)
+    ? {
+        ...pending,
+        plan: {
+          ...pending.plan,
+          inputs: pending.plan.inputs.map(({ previousTransactionHex: _hex, ...input }) => input),
+        },
+      }
+    : pending
 
   // A lock that holds since the reads above, or one while this is written, must not leave the
   // plan, and any secrets, behind it.
   const lockedSince = watchForLock()
 
   await requireSession()
-  await writeSession(sessionKeys.pendingPlan, encodeBigintJson(pending))
+  await writeSession(sessionKeys.pendingPlan, encodeBigintJson(compact))
 
   if (!lockedSince()) return preview
 

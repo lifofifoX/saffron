@@ -2,7 +2,7 @@ import { protectedWindowFullMessage } from '@saffron/core'
 import { Badge, Button, CheckIcon, CopyIconButton, groupClass, TrashIcon } from '@saffron/ui'
 import { useEffect, useMemo, useRef } from 'preact/hooks'
 import type { ListedOrdinalsAddress, SnapshotUtxo } from '../../../shared/wallet-types'
-import { listRowButtonClass, listRowClass } from '../../components/list-classes'
+import { deferredRowClass, listRowButtonClass, listRowClass } from '../../components/list-classes'
 import { Menu, type MenuItem } from '../../components/menu'
 import { Screen } from '../../components/screen'
 import { shortenAddress } from '../../format/address'
@@ -96,7 +96,7 @@ export function ProtectedAddressesScreen({
       <p class="text-sm text-content-muted">{primaryNote}</p>
       <ul class={`flex flex-col p-1.5 ${groupClass}`}>
         {addresses.map((entry, position) => (
-          <li key={entry.index}>
+          <li key={entry.index} class={entry.index === shown ? undefined : deferredRowClass}>
             <AddressRow
               entry={entry}
               place={position + 1}

@@ -25,9 +25,9 @@ export function activityPending(entry: ActivityEntry): boolean {
 
 // A row's line under its title: Pending, else its block's age, else its confirmations until
 // Esplora gives the block's time.
-export function activityWhen(entry: ActivityEntry): string {
+export function activityWhen(entry: ActivityEntry, nowMilliseconds = Date.now()): string {
   if (activityPending(entry)) return 'Pending'
-  if (entry.blockTime !== null) return formatRelativeTime(entry.blockTime)
+  if (entry.blockTime !== null) return formatRelativeTime(entry.blockTime, nowMilliseconds)
 
   return confirmationsLabel(entry.confirmations)
 }

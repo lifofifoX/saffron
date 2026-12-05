@@ -1,16 +1,18 @@
 import {
   type AddressChain,
   type AddressRole,
-  addressForScriptType,
   type BitcoinNetwork,
   type DerivedAddress,
   firstOrdinalsOnly,
+  type OutputType,
   type OwnAddress,
   ordinalsAddress,
   ownAddressLookup,
+  parseAddress,
   paymentAddress,
   type Spend,
   type StandardAccount,
+  scriptOutput,
   type UsedIndexes,
   type WalletLayout,
 } from '@saffron/core'
@@ -25,6 +27,7 @@ import { miniscriptAddresses } from './miniscript-addresses'
 
 export type WalletAddress = {
   address: string
+  scriptPubKey?: string
   role: AddressRole
   spend: Spend
 }
@@ -109,6 +112,39 @@ export function walletLayout(record: WalletRecord): WalletLayout {
   return record.kind === 'private-key' ? 'single-address' : 'lanes'
 }
 
+export function outputTypesOf(
+  addresses: Iterable<string>,
+  network: BitcoinNetwork,
+): Set<OutputType> {
+  const types = new Set<OutputType>()
+
+  for (const address of addresses) {
+    try {
+      types.add(parseAddress(address, network).outputType)
+    } catch {
+      // Ignore non-standard or other-network addresses.
+    }
+  }
+
+  return types
+}
+
+export function walletMatchesOutputTypes(
+  wallet: WalletRecord,
+  types: ReadonlySet<OutputType>,
+): boolean {
+  if (wallet.kind === 'miniscript') {
+    if (wallet.descriptor.startsWith('wsh(')) return types.has('p2wsh')
+    if (wallet.descriptor.startsWith('tr(')) return types.has('p2tr')
+    return types.has('p2wsh') || types.has('p2tr')
+  }
+  if (wallet.kind === 'private-key') {
+    return types.has(wallet.scriptType === 'p2sh-p2wpkh' ? 'p2sh' : wallet.scriptType)
+  }
+
+  return types.has('p2wpkh') || types.has('p2tr')
+}
+
 function standardAddresses(
   walletId: string,
   keys: AccountKeys,
@@ -134,16 +170,22 @@ export function singleAddress(
   { publicKey, scriptType }: PrivateKeyWalletRecord,
   network: BitcoinNetwork,
 ): WalletAddress {
-  return memoized(`single:${network.name}:${scriptType}:${publicKey}`, () => ({
-    address: addressForScriptType(hex.decode(publicKey), scriptType, network),
-    role: 'single',
-    spend: { kind: 'key', scriptType, publicKey, path: null },
-  }))
+  return memoized(`single:${network.name}:${scriptType}:${publicKey}`, () => {
+    const output = scriptOutput(hex.decode(publicKey), scriptType, network)
+
+    return {
+      address: output.address,
+      scriptPubKey: hex.encode(output.script),
+      role: 'single',
+      spend: { kind: 'key', scriptType, publicKey, path: null },
+    }
+  })
 }
 
 function toWalletAddress(derived: DerivedAddress, role: AddressRole): WalletAddress {
   return {
     address: derived.address,
+    scriptPubKey: derived.scriptPubKey,
     role,
     spend: {
       kind: 'key',

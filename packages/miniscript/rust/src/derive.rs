@@ -1,11 +1,11 @@
-use miniscript::bitcoin::bip32::ChildNumber;
-use miniscript::bitcoin::secp256k1::Secp256k1;
-use miniscript::bitcoin::PublicKey;
-use miniscript::descriptor::{DefiniteDescriptorKey, DescriptorPublicKey};
+use miniscript::bitcoin::bip32::{ChildNumber, DerivationPath};
+use miniscript::bitcoin::{Address as BitcoinAddress, PublicKey};
+use miniscript::descriptor::{DefiniteDescriptorKey, DescriptorPublicKey, SinglePub, SinglePubKey};
 use miniscript::{Descriptor, MiniscriptKey, ToPublicKey, TranslateErr, Translator};
 use serde::{Deserialize, Serialize};
 
-use crate::analyze::{parse_wallet, Wallet};
+use crate::analyze::Wallet;
+use crate::cache::{chain_for, secp};
 use crate::error::{Error, Result};
 use crate::network::Network;
 
@@ -26,19 +26,22 @@ pub struct DerivedScript {
 }
 
 pub fn derive(request: &DeriveRequest) -> Result<Vec<DerivedScript>> {
-    let wallet = parse_wallet(&request.descriptor, request.network)?;
-    let chain = wallet_chain(&wallet, request.chain)?;
+    let chain = chain_for(&request.descriptor, request.network, request.chain)?;
+    let network = request.network.bitcoin();
 
     request
         .indexes
         .iter()
         .map(|index| {
             let descriptor = chain.at(*index)?.descriptor;
+            let script = descriptor.script_pubkey();
+            let address = BitcoinAddress::from_script(&script, network)
+                .map_err(|error| Error::new(error.to_string()))?;
 
             Ok(DerivedScript {
                 index: *index,
-                address: descriptor.address(request.network.bitcoin())?.to_string(),
-                script_pub_key: descriptor.script_pubkey().to_hex_string(),
+                address: address.to_string(),
+                script_pub_key: script.to_hex_string(),
             })
         })
         .collect()
@@ -54,6 +57,7 @@ pub struct Chain {
 // One address: the descriptor with each key written as its public key under its own origin, so
 // scripts, key origins and satisfaction read it without deriving again, and the wallet's keys
 // there, in the wallet's order.
+#[derive(Clone)]
 pub struct Address {
     pub descriptor: Descriptor<DefiniteDescriptorKey>,
     pub keys: Vec<PublicKey>,
@@ -66,9 +70,16 @@ pub fn wallet_chain(wallet: &Wallet, chain: usize) -> Result<Chain> {
         return Err(no_chain(chain));
     }
 
-    let secp = Secp256k1::verification_only();
-    let steps = wallet
-        .keys
+    build_chain(&wallet.keys, chains.swap_remove(chain), chain)
+}
+
+fn build_chain(
+    wallet_keys: &[DescriptorPublicKey],
+    single_descriptor: Descriptor<DescriptorPublicKey>,
+    chain: usize,
+) -> Result<Chain> {
+    let context = secp();
+    let steps = wallet_keys
         .iter()
         .map(|key| {
             let single = key
@@ -77,15 +88,12 @@ pub fn wallet_chain(wallet: &Wallet, chain: usize) -> Result<Chain> {
                 .into_iter()
                 .nth(chain)
                 .ok_or_else(|| no_chain(chain))?;
-            let stepped = stepped::to_chain(&secp, &single)?;
+            let stepped = stepped::to_chain(context, &single)?;
 
             Ok((single, stepped))
         })
         .collect::<Result<Vec<_>>>()?;
-    let descriptor = translated(
-        &chains.swap_remove(chain),
-        &mut stepped::Stepped { steps: &steps },
-    )?;
+    let descriptor = translated(&single_descriptor, &mut stepped::Stepped { steps: &steps })?;
 
     Ok(Chain {
         descriptor,
@@ -95,7 +103,18 @@ pub fn wallet_chain(wallet: &Wallet, chain: usize) -> Result<Chain> {
 
 // Receive and change: every key ends in /<0;1>/*.
 pub fn wallet_chains(wallet: &Wallet) -> Result<Vec<Chain>> {
-    (0..2).map(|chain| wallet_chain(wallet, chain)).collect()
+    let mut chains = wallet
+        .descriptor
+        .clone()
+        .into_single_descriptors()?
+        .into_iter();
+    let receive = chains.next().ok_or_else(|| no_chain(0))?;
+    let change = chains.next().ok_or_else(|| no_chain(1))?;
+
+    Ok(vec![
+        build_chain(&wallet.keys, receive, 0)?,
+        build_chain(&wallet.keys, change, 1)?,
+    ])
 }
 
 pub fn no_chain(chain: usize) -> Error {
@@ -105,32 +124,74 @@ pub fn no_chain(chain: usize) -> Error {
 }
 
 impl Chain {
-    // Each key derives one step, once.
+    // Each key derives one step, once, using the shared verification context and one tree pass.
     pub fn at(&self, index: u32) -> Result<Address> {
-        if ChildNumber::from_normal_idx(index).is_err() {
-            return Err(Error::new(format!("Address index {index} is out of range")));
+        let child = ChildNumber::from_normal_idx(index)
+            .map_err(|_| Error::new(format!("Address index {index} is out of range")))?;
+        let context = secp();
+        let mut derived = Vec::with_capacity(self.keys.len());
+        let mut public_keys = Vec::with_capacity(self.keys.len());
+
+        for key in &self.keys {
+            let (single, public_key) = derive_single(context, key, child, index)?;
+
+            derived.push((key, single));
+            public_keys.push(public_key);
         }
 
-        let keys = self
-            .keys
-            .iter()
-            .map(|key| {
-                let definite = key.clone().at_derivation_index(index)?;
-                let public_key = definite.to_public_key();
-
-                Ok((definite, public_key))
-            })
-            .collect::<Result<Vec<_>>>()?;
         let descriptor = translated(
-            &self.descriptor.at_derivation_index(index)?,
-            &mut derived::DerivedKeys { keys: &keys },
+            &self.descriptor,
+            &mut derived::DerivedKeys { keys: &derived },
         )?;
 
         Ok(Address {
             descriptor,
-            keys: keys.into_iter().map(|(_, key)| key).collect(),
+            keys: public_keys,
         })
     }
+}
+
+fn derive_single(
+    context: &miniscript::bitcoin::secp256k1::Secp256k1<miniscript::bitcoin::secp256k1::VerifyOnly>,
+    key: &DescriptorPublicKey,
+    child: ChildNumber,
+    index: u32,
+) -> Result<(DefiniteDescriptorKey, PublicKey)> {
+    if let DescriptorPublicKey::XPub(xpub) = key {
+        if xpub.derivation_path.is_empty()
+            && xpub.wildcard == miniscript::descriptor::Wildcard::Unhardened
+        {
+            let derived_xkey = xpub.xkey.ckd_pub(context, child)?;
+            let public_key = PublicKey::new(derived_xkey.public_key);
+            let (fingerprint, origin_path) = match &xpub.origin {
+                Some((fingerprint, path)) => (*fingerprint, path.child(child)),
+                None => (xpub.xkey.fingerprint(), DerivationPath::from(vec![child])),
+            };
+            let single = DescriptorPublicKey::Single(SinglePub {
+                origin: Some((fingerprint, origin_path)),
+                key: SinglePubKey::FullKey(public_key),
+            });
+            let definite = DefiniteDescriptorKey::new(single)
+                .map_err(|_| Error::new("A key is not definite"))?;
+
+            return Ok((definite, public_key));
+        }
+    }
+
+    let definite = key.clone().at_derivation_index(index)?;
+    let public_key = definite.to_public_key();
+    let origin = (
+        definite.master_fingerprint(),
+        definite.full_derivation_paths().remove(0),
+    );
+    let single = DescriptorPublicKey::Single(SinglePub {
+        origin: Some(origin),
+        key: SinglePubKey::FullKey(public_key),
+    });
+    let plain =
+        DefiniteDescriptorKey::new(single).map_err(|_| Error::new("A key is not definite"))?;
+
+    Ok((plain, public_key))
 }
 
 fn translated<P, Q, T>(descriptor: &Descriptor<P>, translator: &mut T) -> Result<Descriptor<Q>>
@@ -200,40 +261,27 @@ mod stepped {
 
 // Its own module, since translate_hash_clone! expects the standard Result.
 mod derived {
-    use miniscript::bitcoin::PublicKey;
-    use miniscript::descriptor::{
-        DefiniteDescriptorKey, DescriptorPublicKey, SinglePub, SinglePubKey,
-    };
+    use miniscript::descriptor::{DefiniteDescriptorKey, DescriptorPublicKey};
     use miniscript::{translate_hash_clone, Translator};
 
     use crate::error::Error;
 
     pub struct DerivedKeys<'a> {
-        pub keys: &'a [(DefiniteDescriptorKey, PublicKey)],
+        pub keys: &'a [(&'a DescriptorPublicKey, DefiniteDescriptorKey)],
     }
 
-    impl Translator<DefiniteDescriptorKey> for DerivedKeys<'_> {
+    impl Translator<DescriptorPublicKey> for DerivedKeys<'_> {
         type TargetPk = DefiniteDescriptorKey;
         type Error = Error;
 
-        fn pk(&mut self, key: &DefiniteDescriptorKey) -> Result<DefiniteDescriptorKey, Error> {
-            let (_, public_key) = self
-                .keys
+        fn pk(&mut self, key: &DescriptorPublicKey) -> Result<DefiniteDescriptorKey, Error> {
+            self.keys
                 .iter()
-                .find(|(definite, _)| definite == key)
-                .ok_or_else(|| Error::new("A key is not in the wallet's key list"))?;
-            let origin = (
-                key.master_fingerprint(),
-                key.full_derivation_paths().remove(0),
-            );
-            let single = DescriptorPublicKey::Single(SinglePub {
-                origin: Some(origin),
-                key: SinglePubKey::FullKey(*public_key),
-            });
-
-            DefiniteDescriptorKey::new(single).map_err(|_| Error::new("A key is not definite"))
+                .find(|(stepped, _)| *stepped == key)
+                .map(|(_, definite)| definite.clone())
+                .ok_or_else(|| Error::new("A key is not in the wallet's key list"))
         }
 
-        translate_hash_clone!(DefiniteDescriptorKey);
+        translate_hash_clone!(DescriptorPublicKey);
     }
 }

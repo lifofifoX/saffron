@@ -2,7 +2,7 @@ import { hex } from '@scure/base'
 import { OutScript, type Transaction } from '@scure/btc-signer'
 import { equalBytes } from '@scure/btc-signer/utils.js'
 import { addressOfScript } from '../addresses/script-address'
-import { outpointOf } from '../utxos/types'
+import { outpointOf, type WalletUtxo } from '../utxos/types'
 import {
   type MarketPackageContext,
   type MarketTransfer,
@@ -25,6 +25,9 @@ export function readMarketTransfer(
   transaction: Transaction,
   context: MarketPackageContext,
   listing: boolean,
+  coins: ReadonlyMap<string, WalletUtxo> = new Map(
+    context.coins.map((coin) => [outpointOf(coin), coin]),
+  ),
 ): MarketTransfer {
   const count = transaction.outputsLength - 1
   const result: Pick<MarketTransfer, 'assets' | 'coins' | 'outputs'> = {
@@ -32,7 +35,6 @@ export function readMarketTransfer(
     coins: [],
     outputs: marketOutputs(transaction, context.network),
   }
-  const coins = new Map(context.coins.map((coin) => [outpointOf(coin), coin]))
   let total = 0n
 
   for (let index = 0; index < transaction.inputsLength; index += 1) {
@@ -67,6 +69,8 @@ export function readMarketTransfer(
       })
 
       if (listing) {
+        const inscriptionSet = inscriptions.length > 4 ? new Set(inscriptions) : null
+
         requireMarket(
           coin &&
             coin.role === 'ordinals' &&
@@ -75,7 +79,9 @@ export function readMarketTransfer(
             coin.scriptPubKey === root.scriptPubKey &&
             coin.value === root.value &&
             coin.inscriptionCount === inscriptions.length &&
-            coin.inscriptions.every((id) => inscriptions.includes(id)) &&
+            coin.inscriptions.every((id) =>
+              inscriptionSet ? inscriptionSet.has(id) : inscriptions.includes(id),
+            ) &&
             coin.spend.kind === 'key' &&
             coin.spend.scriptType === 'p2tr' &&
             !context.lockedOutpoints.has(outpoint),
@@ -116,7 +122,7 @@ export function readMarketTransfer(
 
   const { fee, size } = marketFee(transaction.inputsLength, total, result.outputs)
 
-  return { ...result, transaction, fee, size }
+  return { ...result, transaction, txid: transaction.id, fee, size }
 }
 
 export function requireParentInput(
@@ -126,7 +132,7 @@ export function requireParentInput(
   vout: number,
 ) {
   requireMarket(
-    marketOutpoint(transaction, index) === outpointOf({ txid: transfer.transaction.id, vout }),
+    marketOutpoint(transaction, index) === outpointOf({ txid: transfer.txid, vout }),
     'Market transaction names the wrong parent output',
   )
 

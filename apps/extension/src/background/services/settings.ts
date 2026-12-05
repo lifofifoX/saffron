@@ -25,11 +25,13 @@ const defaultSettings: Omit<Settings, 'network'> = {
 }
 const switchedOffListeners = new Set<() => void>()
 
+export function settingsFromStored(stored: Partial<Settings> | null | undefined): Settings {
+  return withBuildPortals({ ...defaultSettings, ...stored, network: buildNetwork() })
+}
+
 // The network is the build's, whatever an earlier build stored as one.
 export async function loadSettings(): Promise<Settings> {
-  const stored = await readStorage<Partial<Settings>>('local', localKeys.settings)
-
-  return withBuildPortals({ ...defaultSettings, ...stored, network: buildNetwork() })
+  return settingsFromStored(await readStorage<Partial<Settings>>('local', localKeys.settings))
 }
 
 // A portal only another build may trust, such as a local one a development build trusted, is
@@ -52,19 +54,21 @@ export async function setAutoLockMinutes(minutes: AutoLock): Promise<void> {
     throw new Error('Choose one of the offered auto-lock times')
   }
 
-  await writeStorage('local', localKeys.settings, {
-    ...(await loadSettings()),
-    autoLockMinutes: minutes,
-  })
+  const current = await loadSettings()
+
+  if (current.autoLockMinutes === minutes) return
+
+  await writeStorage('local', localKeys.settings, { ...current, autoLockMinutes: minutes })
 }
 
 export async function setToolbarOpens(surface: Surface): Promise<void> {
   if (!surfaces.includes(surface)) throw new Error('Choose the popup or the side panel')
 
-  await writeStorage('local', localKeys.settings, {
-    ...(await loadSettings()),
-    toolbarOpens: surface,
-  })
+  const current = await loadSettings()
+
+  if (current.toolbarOpens === surface) return
+
+  await writeStorage('local', localKeys.settings, { ...current, toolbarOpens: surface })
 }
 
 // A read of the collections API under way as they are switched off asks nothing more.
@@ -73,10 +77,11 @@ export function onCollectionsSwitchedOff(listener: () => void): void {
 }
 
 export async function setCollections(enabled: boolean): Promise<void> {
-  await writeStorage('local', localKeys.settings, {
-    ...(await loadSettings()),
-    collections: enabled,
-  })
+  const current = await loadSettings()
+
+  if (current.collections !== enabled) {
+    await writeStorage('local', localKeys.settings, { ...current, collections: enabled })
+  }
 
   if (!enabled) for (const listener of switchedOffListeners) listener()
 }
@@ -86,10 +91,11 @@ export async function setInscriptionAddresses(addresses: InscriptionAddresses): 
     throw new Error('Choose the primary address or all addresses')
   }
 
-  await writeStorage('local', localKeys.settings, {
-    ...(await loadSettings()),
-    inscriptionAddresses: addresses,
-  })
+  const current = await loadSettings()
+
+  if (current.inscriptionAddresses === addresses) return
+
+  await writeStorage('local', localKeys.settings, { ...current, inscriptionAddresses: addresses })
 }
 
 export async function saveEndpoints(
@@ -106,5 +112,10 @@ export async function saveEndpoints(
 }
 
 export async function changeSettings(change: (settings: Settings) => Settings): Promise<void> {
-  await writeStorage('local', localKeys.settings, change(await loadSettings()))
+  const current = await loadSettings()
+  const next = change(current)
+
+  if (next === current) return
+
+  await writeStorage('local', localKeys.settings, next)
 }

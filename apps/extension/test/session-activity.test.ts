@@ -24,7 +24,7 @@ import {
   type OperationName,
   type OperationResponse,
 } from '../src/messaging/operations'
-import { localKeys, sessionKeys } from '../src/shared/storage-keys'
+import { clearedOnLockKeys, localKeys, sessionKeys, survivesLock } from '../src/shared/storage-keys'
 import { mnemonic, startWallet, vaultPassword } from './service-setup'
 
 const sessionStart = Date.UTC(2026, 9, 30, 12)
@@ -319,5 +319,19 @@ describe('operations while Saffron is locked', () => {
         prfOutput: passkey.prfOutput,
       }),
     ).toMatchObject({ ok: true, result: { vault: { unlocked: true } } })
+  })
+
+  it('clears or explicitly keeps every session storage key on lock', () => {
+    const cleared = new Set(clearedOnLockKeys)
+
+    for (const [name, entry] of Object.entries(sessionKeys)) {
+      const sample =
+        typeof entry === 'string'
+          ? entry
+          : (entry as (first: string, second: string) => string)('wallet', 'regtest')
+
+      expect(cleared.has(sample) || survivesLock(sample), name).toBe(true)
+      expect(cleared.has(sample) && survivesLock(sample), name).toBe(false)
+    }
   })
 })

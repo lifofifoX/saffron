@@ -1,4 +1,4 @@
-import { canUseLedger } from '@saffron/ledger'
+import { canUseLedger } from '@saffron/ledger/support'
 import { Button, groupClass, Notice, TextInput } from '@saffron/ui'
 import { useState } from 'preact/hooks'
 import { signedInSession } from '../../account/session'

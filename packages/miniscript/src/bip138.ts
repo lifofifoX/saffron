@@ -45,21 +45,30 @@ const firstSecretBucket = 5
 const unspendableKey = '50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0' // BIP341's H
 const decryptionSecretTag = 'BIP138_DECRYPTION_SECRET'
 const individualSecretTag = 'BIP138_INDIVIDUAL_SECRET'
+let decryptionSecretTagHash: Uint8Array | null = null
+let individualSecretTagHash: Uint8Array | null = null
 const notBackupMessage = 'This is not a BIP138 backup'
 const noKeysMessage = 'A BIP138 backup needs at least one key that can open it'
 const zeroNonceMessage = "This BIP138 backup's nonce is all zeros"
 const unknownEncryptionMessage = 'This BIP138 backup uses an unknown encryption'
 
-export function encryptBackup(source: EncryptedBackupSource): Uint8Array {
-  const keyCount = recipientKeys(source.publicKeys).length
+export type ParsedBackup = {
+  derivationPaths: string[]
+  secrets: Uint8Array[]
+  nonce: Uint8Array
+  ciphertext: Uint8Array
+}
 
-  return sealBackup({
-    ...source,
-    decoys: Array.from({ length: secretSlots(keyCount) - keyCount }, () =>
-      randomBytes(secretLength),
-    ),
-    nonce: randomNonce(),
-  })
+export function encryptBackup(source: EncryptedBackupSource): Uint8Array {
+  const keys = recipientKeys(source.publicKeys)
+
+  return sealBackupForKeys(
+    keys,
+    source.derivationPaths ?? [],
+    source.contents,
+    Array.from({ length: secretSlots(keys.length) - keys.length }, () => randomBytes(secretLength)),
+    randomNonce(),
+  )
 }
 
 // encryptBackup with the decoy secrets and nonce given, for the BIP's vectors. The nonce must
@@ -71,7 +80,17 @@ export function sealBackup({
   decoys,
   nonce,
 }: EncryptedBackupSource & { decoys: Uint8Array[]; nonce: Uint8Array }): Uint8Array {
-  const { decryptionSecret, individualSecrets } = backupSecrets(publicKeys)
+  return sealBackupForKeys(recipientKeys(publicKeys), derivationPaths, contents, decoys, nonce)
+}
+
+function sealBackupForKeys(
+  keys: Uint8Array[],
+  derivationPaths: string[],
+  contents: BackupContent[],
+  decoys: Uint8Array[],
+  nonce: Uint8Array,
+): Uint8Array {
+  const { decryptionSecret, individualSecrets } = secretsForRecipientKeys(keys)
   const ciphertext = encryptPayload(encodePayload(contents), decryptionSecret, nonce)
 
   return concatBytes(
@@ -99,16 +118,29 @@ export function readBackupHeader(file: Uint8Array): {
 // The backup's contents, or null when this key isn't one of the backup's. Content types this
 // version doesn't know are left out.
 export function decryptBackup(file: Uint8Array, publicKey: Uint8Array): BackupContent[] | null {
-  const { secrets, nonce, ciphertext } = readBackup(file)
-  const individualSecret = taggedHash(individualSecretTag, toXOnlyPublicKey(publicKey))
+  return decryptParsedBackup(readBackup(file), publicKey)?.contents ?? null
+}
 
-  for (const secret of secrets) {
-    const payload = openPayload(ciphertext, xor(secret, individualSecret), nonce)
+export function decryptParsedBackup(
+  parsed: ParsedBackup,
+  publicKey: Uint8Array,
+): { contents: BackupContent[]; decryptionSecret: Uint8Array } | null {
+  const individualSecret = individualSecretFor(publicKey)
 
-    if (payload) return decodePayload(payload)
+  for (const secret of parsed.secrets) {
+    const decryptionSecret = xor(secret, individualSecret)
+    const payload = openPayload(parsed.ciphertext, decryptionSecret, parsed.nonce)
+
+    if (payload) return { contents: decodePayload(payload), decryptionSecret }
   }
 
   return null
+}
+
+function individualSecretFor(publicKey: Uint8Array): Uint8Array {
+  individualSecretTagHash ??= sha256(utf8ToBytes(individualSecretTag))
+
+  return taggedHash(individualSecretTagHash, toXOnlyPublicKey(publicKey))
 }
 
 export function encryptedBackupText(file: Uint8Array): string {
@@ -129,14 +161,18 @@ export function readEncryptedBackupText(text: string): Uint8Array {
 }
 
 export function backupSecrets(publicKeys: Uint8Array[]): BackupSecrets {
-  const keys = recipientKeys(publicKeys)
-  const decryptionSecret = taggedHash(decryptionSecretTag, concatBytes(...keys))
+  return secretsForRecipientKeys(recipientKeys(publicKeys))
+}
+
+function secretsForRecipientKeys(keys: Uint8Array[]): BackupSecrets {
+  decryptionSecretTagHash ??= sha256(utf8ToBytes(decryptionSecretTag))
+  individualSecretTagHash ??= sha256(utf8ToBytes(individualSecretTag))
+  const decryptionSecret = taggedHash(decryptionSecretTagHash, concatBytes(...keys))
+  const individualTagHash = individualSecretTagHash
 
   return {
     decryptionSecret,
-    individualSecrets: keys.map((key) =>
-      xor(decryptionSecret, taggedHash(individualSecretTag, key)),
-    ),
+    individualSecrets: keys.map((key) => xor(decryptionSecret, taggedHash(individualTagHash, key))),
   }
 }
 
@@ -194,7 +230,7 @@ export function secretSlots(keyCount: number): number {
   return Math.min(slots, maximumCount)
 }
 
-function readBackup(file: Uint8Array) {
+export function readBackup(file: Uint8Array): ParsedBackup {
   const reader = new ByteReader(file)
 
   if (file.length < magic.length || hex.encode(reader.take(magic.length)) !== hex.encode(magic)) {
@@ -236,10 +272,8 @@ function openPayload(
   }
 }
 
-// BIP340's tagged hash.
-function taggedHash(tag: string, message: Uint8Array): Uint8Array {
-  const tagHash = sha256(utf8ToBytes(tag))
-
+// BIP340's tagged hash with a precomputed tag digest.
+function taggedHash(tagHash: Uint8Array, message: Uint8Array): Uint8Array {
   return sha256(concatBytes(tagHash, tagHash, message))
 }
 

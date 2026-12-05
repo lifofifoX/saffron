@@ -208,6 +208,7 @@ export async function reviewSitePsbts(
 
 type ParsedSitePsbt = {
   request: SitePsbtRequest
+  transaction: ReturnType<typeof readPsbt>
   site: SitePsbt
   readOutpoints: string[]
   fundingParents: Map<string, SuppliedParentOutputs>
@@ -255,7 +256,7 @@ function parseSitePsbt(
 
   assertUnlockedSiteInputs(site, context.lockedOutpoints)
 
-  return { request, site, readOutpoints, fundingParents }
+  return { request, transaction, site, readOutpoints, fundingParents }
 }
 
 async function reviewPsbtGroup(
@@ -343,7 +344,7 @@ async function reviewPsbtGroup(
     },
   )
 
-  return parsed.map(({ request, site, readOutpoints, fundingParents }) => {
+  return parsed.map(({ request, transaction, site, readOutpoints, fundingParents }) => {
     const siteWithFunding: SitePsbt = {
       ...site,
       signing: site.signing.map((entry) => {
@@ -381,14 +382,18 @@ async function reviewPsbtGroup(
       for (const { outpoint } of siteWithFunding.otherInputs) committedInputs.push(outpoint)
     }
 
-    const review = reviewSitePsbt(siteWithFunding, {
-      previousOutputs,
-      context,
-      network: networks[network],
-      ownAddress,
-      otherWalletName: otherWallets ?? noOtherWallet,
-      forBroadcast,
-    })
+    const review = reviewSitePsbt(
+      siteWithFunding,
+      {
+        previousOutputs,
+        context,
+        network: networks[network],
+        ownAddress,
+        otherWalletName: otherWallets ?? noOtherWallet,
+        forBroadcast,
+      },
+      transaction,
+    )
     const parentCounts = new Map<number, number>()
     for (const { outpoint } of review.inputs) {
       const batch = batchOutputs.get(outpoint)
@@ -534,12 +539,13 @@ function outpointsByTransaction(outpoints: readonly string[]) {
 export async function readPreviousValues(
   outpoints: readonly string[],
   network: WalletNetwork,
+  trackRead?: TrackChainRead,
 ): Promise<Map<string, bigint>> {
   const values = new Map<string, bigint>()
   if (outpoints.length === 0) return values
 
   const groups = [...outpointsByTransaction(outpoints)].slice(0, maximumOtherTransactions)
-  const { esplora } = await chainClients(network)
+  const { esplora } = await chainClients(network, trackRead)
   await mapWithConcurrency(groups, requestConcurrency, async ([txid, inputs]) => {
     const parent = await esplora.decodedTransaction(txid).catch((error: unknown) => {
       if (error instanceof ChainRequestError && error.status === 404) return null

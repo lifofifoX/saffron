@@ -11,10 +11,9 @@ import { LockedError, onLock, watchForLock } from './session'
 import {
   type ActivityReach,
   activityReach,
-  buildActivity,
-  completeFrom,
+  buildActivityFromReach,
+  historyReach,
   type LoadedHistory,
-  listsWhole,
 } from './snapshot'
 import { lastSyncResult, otherWalletMessage, readChainPage, syncedWallet } from './sync'
 import { onWalletRemoved, requireActiveWallet } from './wallets'
@@ -87,13 +86,7 @@ async function readActivity(count: number, walletId: string): Promise<ActivityLi
     if (lockedSince()) throw new LockedError()
 
     if (behind.length === 0) {
-      return buildActivity(
-        reads.map(({ read }) => read),
-        ownAddresses,
-        sync.tipHeight,
-        bumps,
-        count,
-      )
+      return buildActivityFromReach(reach, ownAddresses, sync.tipHeight, bumps, count)
     }
 
     await mapWithConcurrency(behind, requestConcurrency, ({ history, read }) =>
@@ -158,10 +151,11 @@ function withOlderPages(history: AddressHistory): ExtendedRead {
 // stops above, and those that list none of their address's transactions in blocks, which set no
 // such block and are read from the chain's newest.
 function readsBehind(reads: readonly ExtendedRead[], reach: ActivityReach): ExtendedRead[] {
-  return reads.filter(
-    ({ read }) =>
-      !listsWhole(read) && (completeFrom(read) === reach.floor || completeFrom(read) === 0),
-  )
+  return reads.filter(({ read }) => {
+    const item = historyReach(read)
+
+    return !item.whole && (item.floor === reach.floor || item.floor === 0)
+  })
 }
 
 // The next page goes on from the last one's end, or from the last transaction in a block that the

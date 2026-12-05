@@ -87,8 +87,8 @@ export default defineConfig({
     resolve: { alias: ledgerAliases },
     define: buildDefine(env.mode),
     // Chrome preloads modules itself, so no page loads the script that does it in a browser that
-    // can't.
-    build: { modulePreload: { polyfill: false } },
+    // can't. Target Chrome 129 (already required by our CSS) to avoid downleveling modern syntax.
+    build: { target: 'chrome129', modulePreload: { polyfill: false } },
   }),
   hooks: {
     'build:before': (wxt) => requireManifestKey(wxt.config.manifest.key),

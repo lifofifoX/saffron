@@ -287,6 +287,25 @@ describe('chain request retries', () => {
     expect(fetcher.calls).toHaveLength(1)
   })
 
+  it('does not retry a read aborted by its caller', async () => {
+    const controller = new AbortController()
+    let calls = 0
+    const fetcher: Fetcher = (url, init) => {
+      calls += 1
+      queueMicrotask(() => controller.abort(new Error('cancelled')))
+
+      return stalledFetcher(url, init)
+    }
+
+    await failure(
+      createEsploraClient('http://esplora', fetcher, 1_000, [500, 1_500], (read) =>
+        read(controller.signal),
+      ).transactionHex(txid),
+    )
+
+    expect(calls).toBe(1)
+  })
+
   it("does not retry a redirect, which is the server's answer, however the fetch hands it back", async () => {
     const asItCame = () =>
       new Response(null, { status: 308, headers: { Location: 'http://elsewhere/hex' } })

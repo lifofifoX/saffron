@@ -153,35 +153,34 @@ export function CoinPicker({
     [utxos, grouped, group, sort],
   )
   const { shown, showAll } = useFirstRows(listed, group)
-  const tabs: Tab<SendGroup>[] = useMemo(
-    () =>
-      groupLooks.map((look) => {
-        let count = 0
-        let picked = false
+  const tabs: Tab<SendGroup>[] = useMemo(() => {
+    const counts: Record<SendGroup, number> = { available: 0, protected: 0 }
+    const pickedGroups: Record<SendGroup, boolean> = { available: false, protected: false }
 
-        for (const utxo of utxos) {
-          if (sendGroupOf(utxo) !== look.value) continue
+    for (const utxo of utxos) {
+      const bucket = sendGroupOf(utxo)
+      counts[bucket] += 1
+      if (!pickedGroups[bucket] && pickedSet.has(utxo.outpoint)) pickedGroups[bucket] = true
+    }
 
-          count += 1
-          if (pickedSet.has(utxo.outpoint)) picked = true
-        }
+    return groupLooks.map((look) => {
+      const picked = pickedGroups[look.value]
 
-        return {
-          value: look.value,
-          label: look.label,
-          count,
-          ...(picked ? { accessibleNote: 'with picks' } : {}),
-          icon: picked ? (
-            <span class="-mx-[3px] shrink-0 text-accent-strong" data-testid="group-picked">
-              <CheckIcon size={12} />
-            </span>
-          ) : (
-            <span class={`size-1.5 shrink-0 rounded-full ${look.dot}`} aria-hidden="true" />
-          ),
-        }
-      }),
-    [utxos, pickedSet],
-  )
+      return {
+        value: look.value,
+        label: look.label,
+        count: counts[look.value],
+        ...(picked ? { accessibleNote: 'with picks' } : {}),
+        icon: picked ? (
+          <span class="-mx-[3px] shrink-0 text-accent-strong" data-testid="group-picked">
+            <CheckIcon size={12} />
+          </span>
+        ) : (
+          <span class={`size-1.5 shrink-0 rounded-full ${look.dot}`} aria-hidden="true" />
+        ),
+      }
+    })
+  }, [utxos, pickedSet])
 
   function toggle(utxo: SnapshotUtxo) {
     const base = picks ?? emptyPicks

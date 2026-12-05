@@ -1,4 +1,4 @@
-import { traceSatFlow } from './sat-flow'
+import { rangesByInput } from './sat-flow'
 
 // A stretch of an input's SATS, from start within the input, and where it lands: the output and
 // its offset there.
@@ -53,11 +53,18 @@ export function assertPlacements(
   if (placements.length === 0) return
 
   const landed = landedSats(inputs, outputs)
+  const indexByOutpoint = new Map<string, number>()
+
+  for (let index = 0; index < inputs.length; index += 1) {
+    const outpoint = (inputs[index] as FlowInput).outpoint
+
+    if (!indexByOutpoint.has(outpoint)) indexByOutpoint.set(outpoint, index)
+  }
 
   for (const { outpoint, sats } of placements) {
-    const inputIndex = inputs.findIndex((input) => input.outpoint === outpoint)
+    const inputIndex = indexByOutpoint.get(outpoint)
 
-    if (inputIndex < 0 || !sameSats(landed[inputIndex] ?? [], sats)) {
+    if (inputIndex === undefined || !sameSats(landed[inputIndex] ?? [], sats)) {
       throw new MisplacedSatsError()
     }
   }
@@ -69,22 +76,23 @@ function landedSats(
 ): LandedSats[][] {
   const inputStarts = startsOf(inputs)
   const outputStarts = startsOf(outputs)
-  const landed: LandedSats[][] = inputs.map(() => [])
 
-  for (const range of traceSatFlow([...inputs], [...outputs])) {
-    const position = (inputStarts[range.inputIndex] ?? 0n) + range.start
-    const offset =
-      range.outputIndex === null ? 0n : position - (outputStarts[range.outputIndex] ?? 0n)
+  return rangesByInput(inputs, outputs).map((ranges, inputIndex) => {
+    const inputStart = inputStarts[inputIndex] ?? 0n
 
-    landed[range.inputIndex]?.push({
-      outputIndex: range.outputIndex,
-      offset,
-      start: range.start,
-      length: range.length,
+    return ranges.map((range) => {
+      const position = inputStart + range.start
+      const offset =
+        range.outputIndex === null ? 0n : position - (outputStarts[range.outputIndex] ?? 0n)
+
+      return {
+        outputIndex: range.outputIndex,
+        offset,
+        start: range.start,
+        length: range.length,
+      }
     })
-  }
-
-  return landed
+  })
 }
 
 function sameSats(landed: readonly LandedSats[], placed: readonly PlacedSats[]): boolean {

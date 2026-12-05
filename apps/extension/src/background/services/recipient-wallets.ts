@@ -5,7 +5,7 @@ import { ownAddressesForAccount } from './address-discovery'
 import { ordinalsIndexes } from './ordinals-addresses'
 import { listedPaymentAddresses } from './receive'
 import { matchedOwnAddresses } from './recipient-check'
-import { walletAddresses } from './wallet-addresses'
+import { outputTypesOf, walletAddresses, walletMatchesOutputTypes } from './wallet-addresses'
 
 export type WalletLookup = {
   walletName: string
@@ -14,18 +14,26 @@ export type WalletLookup = {
 }
 
 // A contact must be external, including while a local wallet still needs its backup.
-// Compare lookalikes only with addresses that wallet can already show.
+// Compare lookalikes only with addresses that wallet can already show. When checking exact matches
+// only (`exactAddresses`), skip wallets whose script types cannot produce any of those addresses
+// (avoiding unnecessary address derivation or miniscript WASM loading).
 export async function walletLookupsFor(
   state: WalletState,
   network: WalletNetwork,
+  exactAddresses?: ReadonlySet<string>,
 ): Promise<WalletLookup[]> {
+  const bitcoinNetwork = networks[network]
+  const outputTypes = exactAddresses ? outputTypesOf(exactAddresses, bitcoinNetwork) : null
+  if (outputTypes && outputTypes.size === 0) return []
+
   const eligible = state.wallets.filter(
     (wallet) =>
-      (wallet.kind !== 'ledger' && wallet.kind !== 'miniscript') || wallet.network === network,
+      ((wallet.kind !== 'ledger' && wallet.kind !== 'miniscript') || wallet.network === network) &&
+      (!outputTypes || walletMatchesOutputTypes(wallet, outputTypes)),
   )
   return Promise.all(
     eligible.map(async (wallet) => {
-      const addresses = await walletAddresses(wallet, networks[network])
+      const addresses = await walletAddresses(wallet, bitcoinNetwork)
       const account = accountStateFor(state, wallet.id, network)
       return {
         walletName: wallet.name,

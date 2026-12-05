@@ -105,6 +105,18 @@ export async function readContent(
 }
 
 function joined(chunks: Uint8Array[], length: number): ArrayBuffer {
+  if (chunks.length === 1) {
+    const [only] = chunks
+    if (
+      only &&
+      only.byteOffset === 0 &&
+      only.byteLength === only.buffer.byteLength &&
+      only.buffer instanceof ArrayBuffer
+    ) {
+      return only.buffer
+    }
+  }
+
   const bytes = new Uint8Array(length)
   let offset = 0
 

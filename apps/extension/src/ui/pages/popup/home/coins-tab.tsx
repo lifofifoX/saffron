@@ -13,7 +13,13 @@ import {
 } from '../../../format/coins-elsewhere'
 import { bumpTitles } from '../../../format/fee-bump'
 import { useFirstRows } from '../../../hooks/first-rows'
-import { activeWallet, appState, coinLabels, snapshot } from '../../../stores/app'
+import {
+  activeWallet,
+  coinLabels,
+  inscriptionAddressesSetting,
+  primaryOrdinalsAddress,
+  snapshot,
+} from '../../../stores/app'
 import { coinLane, storeCoinSort, storedCoinSort } from '../../../stores/coin-view'
 import { navigate } from '../../../stores/navigation'
 import { CoinSheet } from './coin-sheet'
@@ -34,8 +40,8 @@ export function CoinsTab() {
   const opened = useSignal<string | null>(null)
   const [sort, setSort] = useState<CoinSort>(storedCoinSort)
   const held = snapshot.value?.utxos ?? []
-  const primaryAddress = appState.value?.primaryOrdinalsAddress ?? null
-  const addresses = appState.value?.settings.inscriptionAddresses ?? 'primary'
+  const primaryAddress = primaryOrdinalsAddress.value
+  const addresses = inscriptionAddressesSetting.value
   const elsewhere = useMemo(
     () => new Set(coinsElsewhere(held, primaryAddress, addresses).map((utxo) => utxo.outpoint)),
     [held, primaryAddress, addresses],

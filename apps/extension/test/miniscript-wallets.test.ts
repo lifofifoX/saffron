@@ -46,7 +46,7 @@ import {
 import { notRefreshPathMessage } from '../src/background/services/send-plans'
 import { spendOptions } from '../src/background/services/spend-options'
 import { choosePathMessage, notSoloMessage } from '../src/background/services/spend-paths'
-import { syncActiveWallet } from '../src/background/services/sync'
+import { applyLockToSnapshot, syncActiveWallet } from '../src/background/services/sync'
 import { walletAddresses } from '../src/background/services/wallet-addresses'
 import { namedInPortalMessage, renameWalletKey } from '../src/background/services/wallet-key-names'
 import { reviewImport } from '../src/background/services/wallet-review'
@@ -60,7 +60,8 @@ import { type MiniscriptWalletRecord, summarizeWallet } from '../src/background/
 import { localPortalUrl as portalUrl } from '../src/config/portal'
 import { ownWalletAddressMessage } from '../src/shared/address-book'
 import { backupFirstMessage } from '../src/shared/miniscript-backup'
-import { localKeys } from '../src/shared/storage-keys'
+import { localKeys, sessionKeys } from '../src/shared/storage-keys'
+import type { WalletSnapshot } from '../src/shared/wallet-types'
 import { acceptedBroadcast, externalAddress, type FakeChain, medianTimeAt } from './fake-chain'
 import { type BackupDetails, sealedBackup } from './sealed-backups'
 import { activeAccountState, send, startWallet, syncedAddresses } from './service-setup'
@@ -1250,6 +1251,15 @@ describe('spending alone', () => {
     expect(snapshot.utxos.map((utxo) => utxo.opensIn)).toEqual([{ kind: 'blocks', blocks: 1 }])
     expect(snapshot.utxos.map((utxo) => utxo.openingDue)).toEqual([true])
 
+    const dueOutpoint = snapshot.utxos[0]?.outpoint as string
+    await applyLockToSnapshot(record, 'regtest', [dueOutpoint])
+    const snapshotKey = sessionKeys.snapshot(record.id, 'regtest')
+    const patched = (await fakeBrowser.storage.session.get(snapshotKey))[snapshotKey] as
+      | WalletSnapshot
+      | undefined
+    expect(patched?.refresh?.keptCount).toBe(1)
+
+    await syncActiveWallet()
     const preview = await prepareRefresh({ feeRate: 1, pathIndex: keyPath })
 
     expect(preview.outputs.map((output) => output.address)).toEqual([
