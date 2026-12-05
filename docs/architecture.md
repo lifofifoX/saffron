@@ -470,8 +470,9 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     Before broadcasting a transaction or returning signatures, Saffron reserves any local Bitcoin receive addresses the transaction or signatures pay. A marketplace listing reserves its payout even if the buyer broadcasts later. An unanswered broadcast leaves its reservations in place.
     Send, Broadcast and site signing reviews recognize wallet addresses from the current account reservations, including addresses added since the last chain sync.
     A marketplace package's payouts and change may be reserved past the window a seed restore scans (`marketReceiveWindow` in `background/provider/market-account.ts`), so a wallet lists more than 20 inscriptions at once.
-    Receive then offers only its earlier unreserved addresses until confirmed payments extend the window.
-    A seed restore can find a payout past the gap once confirmed payments extend the window to it.
+    If payouts reserve addresses through **Address 35**, Receive opens on **Address 36** with its QR code and **Copy address**.
+    The installed wallet tracks payments at those addresses.
+    A seed restore can miss them until confirmed payments extend its scan to them.
     A restore that scans further is planned.
     It reads the used indexes earlier syncs found, kept in the encrypted wallet state, and asks the chain nothing, so the address shows at once.
     Only a wallet that has never finished a sync shows that it is syncing instead, since its first addresses may already be used.
@@ -479,23 +480,23 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     After a failed sync it shows the error instead of an address.
   - Receive asks for its address again after each successful sync, which may have found the shown one used.
   - Receive and the header menu read the current addresses each time they open.
-    A new payout reservation or a change in the payment index or either lane’s confirmed window tells open pages to refresh through `sessionKeys.shownPaymentAddress`.
+    A new payout reservation or a change in the payment index or the protected address window tells open pages to refresh through `sessionKeys.shownPaymentAddress`.
   - **New address**, beside **Copy address** in Receive's footer on the **Bitcoin** tab, issues the next one, so different payers can get different addresses.
-    A full sync uses the confirmed history it already read to find how far a seed restore can scan.
-    A pending payment keeps its address used even if it drops, but only confirmed history within the 20-address gap extends the window.
-    When the next Bitcoin address is outside the window, earlier unreserved addresses inside the window and the protected lane are still available.
+    The wallet can issue up to 20 unused addresses after the last used or reserved address.
+    A pending payment keeps its address used even if it drops.
+    At the issuance ceiling (`lastIssuableIndex`), the last address can still receive until it is used or reserved.
+    When there is no next issuable address, the **Bitcoin** tab shows the address list directly.
   - Its place among them, under the address on the **Bitcoin** tab, says which one shows (**Address 5 of 5**), with the mark **Used** on one a sync has found paid, and opens **Bitcoin addresses** (`PaymentAddressesScreen` in `ui/pages/popup/payment-addresses-screen.tsx`).
     Like **Protected addresses** it is Receive's own page, so its Back returns to Receive, and a failed sync closes it.
-    It lists previously issued and paid addresses in index order, including reservations within the recovery window.
+    It lists issued, reserved and paid addresses in index order.
     A row marked **Reserved for payout** can be inspected and has no copy button or QR code.
     Older accounts recorded only the highest reserved index, so Receive marks the other rows through that index **Previously reserved range** and also withholds copy and QR.
-    Addresses outside the confirmed window stay visible for their history with QR and copy disabled.
+    Paid addresses beyond the issuance ceiling stay visible for their history with QR and copy disabled.
     Receive labels them **History only** and directs payers to addresses with a copy button in **Bitcoin addresses**.
-    When a new address is blocked, the highest-numbered row with a copy button identifies a payment address whose confirmation can extend the window.
-    If every address is unavailable, Receive asks the user to sync after a payment confirms.
+    If every address is unavailable, the list says **No Bitcoin address is available.**
     Only the address available for the next payment can be **Fresh**.
     A single-address wallet has one address, so it has no opener and no page.
-    The page says once that a used address still receives and a fresh one keeps payments apart (`usedAddressesNote`).
+    When opened from an address, the list says that a used address still receives and a fresh one keeps payments apart (`usedAddressesNote`) if a row is available to copy.
     Each row says the address's place, which is its index on the lane counted from 1, the address shortened (`shortenAddress`), and what it holds now, from the snapshot's coins (`describePaymentAddress` in `ui/format/address-holdings.ts`): how many coins, beside their sum, or **Used** or **Unused** for one with none.
     A dot before that is in the colour of which of the three it is (`PaymentAddressState`): bitcoin's gold for coins on the address, amber for **Used**, and a faint one for **Unused**.
     **Used** takes the amber itself too, as Receive's caution under a used address does, so it doesn't read as **Unused**.
@@ -506,7 +507,7 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     A picked address stays through later syncs, and Receive opens on the newest one again.
     One picked while unused stays only until a sync finds it paid: Receive then shows the newest one, as it moves on from a paid newest one, and shows no used address the user didn't pick as one.
     A press on the newest one's row picks none, so Receive still moves on once that address is paid, and **New address** shows the one it gives out in a picked one's place.
-    The header's copy menu still copies no used address: only this page does, from the row the user picked under its line on used addresses, and only it shows one again on Receive, which then says under it, in amber, that a new payment to it can be linked to the earlier ones (`usedAddressNote`).
+    The user can copy a used address from its row or select it to see it on Receive, where an amber note says a new payment to it can be linked to the earlier ones (`usedAddressNote`).
     Known low: every answer to Receive carries the whole list, about 100 bytes an address, however many the wallet has given out.
   - Home's header copy menu offers **Protected** and the current **Bitcoin** address, or **Address** for a single-address wallet.
     Opening it previews the addresses without issuing one.

@@ -2,13 +2,13 @@ import { gapLimit, networks, parseAddress, verifyBip322Simple } from '@saffron/c
 import { type MarketAccount, type ProviderUtxo, providerErrorCodes } from '@saffron/provider'
 import { base64, hex } from '@scure/base'
 import { p2tr, p2tr_ms, p2wpkh, SigHash, Transaction } from '@scure/btc-signer'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { approvalView, approve, rejectApproval } from '../src/background/provider/approvals'
 import { connectedRecord } from '../src/background/provider/connections'
 import { commitDestinations } from '../src/background/provider/market-account'
 import { setOutpointLocked } from '../src/background/services/coin-control'
 import { currentReceiveAddresses } from '../src/background/services/receive'
-import { syncActiveWallet } from '../src/background/services/sync'
+import { invalidateSync, syncActiveWallet } from '../src/background/services/sync'
 import {
   addLedgerWallet,
   addMnemonicWallet,
@@ -17,6 +17,7 @@ import {
   selectWallet,
 } from '../src/background/services/wallets'
 import { updateAccountState } from '../src/background/state/state-store'
+import { maximumSyncAgeMilliseconds } from '../src/shared/sync-age'
 import { esploraUrl, externalAddress, type FakeChain, fakeInscriptionId } from './fake-chain'
 import {
   call,
@@ -42,7 +43,10 @@ beforeEach(async () => {
   chain = await startWallet()
   watchApprovalWindows()
 })
-afterEach(stopWatching)
+afterEach(() => {
+  vi.useRealTimers()
+  stopWatching()
+})
 
 function challenge(address: string, domain = new URL(origin).host) {
   return {
@@ -60,6 +64,24 @@ function challenge(address: string, domain = new URL(origin).host) {
 const payouts = (count: number) =>
   call('getMarketDestinations', { purpose: 'payout', count }) as Promise<string[]>
 const read = () => call('getMarketAccount', {}) as Promise<MarketAccount>
+
+// The protected address at index 20, the first whose account read checks the chain.
+async function protectAtIndex20() {
+  const wallet = await requireActiveWallet()
+  const address = await ordinalsAddress(20)
+
+  chain.fund(await ordinalsAddress(0), 5_000n)
+  chain.fund(address, 5_000n)
+  await updateAccountState(wallet.id, 'regtest', (account) => ({
+    ...account,
+    usedOrdinalsIndexes: [0, 20],
+    confirmedOrdinalsIndex: 20,
+    chosenOrdinalsIndex: 20,
+  }))
+  await syncActiveWallet()
+
+  return { wallet, address }
+}
 
 describe('market account', () => {
   it('keeps both proof keys stable when an ordinary receive rotates and signs both exact challenges in one approval', async () => {
@@ -177,6 +199,32 @@ describe('market account', () => {
     expect(await call('getMarketDestinations', { purpose: 'change', count: 1 })).toEqual(pastGap)
     expect(await payouts(1)).toEqual(pastGap)
   })
+  it('quotes payouts from the account as the last sync saved it, and starts a sync it does not wait for', async () => {
+    await connect()
+    const first = await paymentAddress('receive', 0)
+    chain.fund(first, 5_000n)
+    invalidateSync()
+
+    const tip = chain.hold('/blocks')
+
+    expect(await payouts(1)).toEqual([first])
+
+    await tip.held
+    tip.release()
+    await syncActiveWallet()
+
+    expect(await payouts(1)).toEqual([await paymentAddress('receive', 1)])
+  })
+  it('quotes payouts without a chain read when the protected address is past the first twenty', async () => {
+    await connect()
+    await protectAtIndex20()
+    const first = await paymentAddress('receive', 0)
+
+    const before = chain.requests.length
+
+    expect(await payouts(1)).toEqual([first])
+    expect(chain.requests.slice(before)).toEqual([])
+  })
 })
 
 const chainNetwork = networks.regtest
@@ -185,6 +233,54 @@ const encode = (transaction: Transaction) => base64.encode(transaction.toPSBT(0)
 function input(point: string, script: Uint8Array, amount: bigint) {
   const [txid = '', vout] = point.split(':')
   return { txid, index: Number(vout), sequence: 0xfffffffd, witnessUtxo: { script, amount } }
+}
+// One listing of a 777 SAT carrier: its transfer, the seller's sale and the recovery.
+function listingPackage(seller: MarketAccount, carrier: string, anchor: string, payout: string) {
+  const anchorScript = scriptOf(externalAddress)
+  const internal = hex.decode(seller.ordinals.publicKey).slice(1)
+  const sellerOutput = p2tr(internal).tweakedPubkey
+  const cosigner = hex.decode('79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798')
+  const pass = p2tr(
+    sellerOutput,
+    { script: p2tr_ms(2, [sellerOutput, cosigner]).script },
+    chainNetwork.addressFormat,
+    true,
+  )
+  const transfer = new Transaction()
+  transfer.addInput({
+    ...input(carrier, scriptOf(seller.ordinals.address), 777n),
+    tapInternalKey: internal,
+  })
+  transfer.addInput(input(anchor, anchorScript, 500n))
+  transfer.addOutput({ script: pass.script, amount: 777n })
+  transfer.addOutput({ script: anchorScript, amount: 470n })
+  const passthrough = input(`${transfer.id}:0`, pass.script, 777n)
+  const sale = new Transaction()
+  sale.addInput({
+    ...passthrough,
+    tapLeafScript: pass.tapLeafScript ?? [],
+    sighashType: SigHash.SINGLE_ANYONECANPAY,
+  })
+  sale.addOutput({ script: scriptOf(payout), amount: 10_777n })
+  const recovery = new Transaction()
+  recovery.addInput({
+    ...passthrough,
+    tapInternalKey: sellerOutput,
+    tapMerkleRoot: pass.tapMerkleRoot,
+    sighashType: SigHash.ALL_ANYONECANPAY,
+  })
+  recovery.addOutput({ script: scriptOf(seller.ordinals.address), amount: 777n })
+
+  return {
+    transfer,
+    sale,
+    request: {
+      version: 1,
+      kind: 'listing',
+      parents: [],
+      psbts: [transfer, sale, recovery].map(encode),
+    },
+  }
 }
 async function signPackage(request: unknown) {
   const answer = call('signMarketPackage', request)
@@ -219,45 +315,11 @@ it('signs a reviewed listing and its purchase with a different recovery phrase, 
   const [payout] = await payouts(1)
 
   expect(payout).toBe(await paymentAddress('receive', gapLimit))
-  const internal = hex.decode(seller.ordinals.publicKey).slice(1)
-  const sellerOutput = p2tr(internal).tweakedPubkey
-  const cosigner = hex.decode('79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798')
-  const pass = p2tr(
-    sellerOutput,
-    { script: p2tr_ms(2, [sellerOutput, cosigner]).script },
-    chainNetwork.addressFormat,
-    true,
-  )
-  const transfer = new Transaction()
-  transfer.addInput({
-    ...input(carrier, scriptOf(seller.ordinals.address), 777n),
-    tapInternalKey: internal,
-  })
-  transfer.addInput(input(anchor, anchorScript, 500n))
-  transfer.addOutput({ script: pass.script, amount: 777n })
-  transfer.addOutput({ script: anchorScript, amount: 470n })
-  const passthrough = input(`${transfer.id}:0`, pass.script, 777n)
-  const sale = new Transaction()
-  sale.addInput({
-    ...passthrough,
-    tapLeafScript: pass.tapLeafScript ?? [],
-    sighashType: SigHash.SINGLE_ANYONECANPAY,
-  })
-  sale.addOutput({ script: scriptOf(payout ?? ''), amount: 10_777n })
-  const recovery = new Transaction()
-  recovery.addInput({
-    ...passthrough,
-    tapInternalKey: sellerOutput,
-    tapMerkleRoot: pass.tapMerkleRoot,
-    sighashType: SigHash.ALL_ANYONECANPAY,
-  })
-  recovery.addOutput({ script: scriptOf(seller.ordinals.address), amount: 777n })
-  const listingRequest = {
-    version: 1,
-    kind: 'listing',
-    parents: [],
-    psbts: [transfer, sale, recovery].map(encode),
-  }
+  const {
+    transfer,
+    sale,
+    request: listingRequest,
+  } = listingPackage(seller, carrier, anchor, payout ?? '')
   const beforeRunes = failureOf(call('signMarketPackage', listingRequest))
   const pending = await waitingRequest(page.requests.length + 1)
   expect(await approvalView(pending)).toMatchObject({ kind: 'market-package', warnings: [] })
@@ -376,19 +438,78 @@ it('signs a reviewed listing and its purchase with a different recovery phrase, 
   expect(await stale).toMatchObject({ code: providerErrorCodes.invalidParams })
 })
 
+it('reviews a listing against the sync its quote started', async () => {
+  await connect()
+  const seller = await read()
+  const carrier = chain.fund(seller.ordinals.address, 777n)
+  chain.inscribe(carrier, fakeInscriptionId('early sync asset'))
+  const anchor = chain.fund(externalAddress, 500n)
+  invalidateSync()
+
+  const tip = chain.hold('/blocks')
+  const [payout] = await payouts(1)
+  if (!payout) throw new Error('Expected a payout address')
+
+  await tip.held
+
+  const tipRequests = () => chain.requests.filter((url) => url.endsWith('/blocks')).length
+  const syncs = tipRequests()
+  const rejected = failureOf(
+    call('signMarketPackage', listingPackage(seller, carrier, anchor, payout).request),
+  )
+  const pending = await waitingRequest(page.requests.length + 1)
+  const view = approvalView(pending)
+
+  tip.release()
+
+  expect(await view).toMatchObject({ kind: 'market-package', payouts: [{ address: payout }] })
+  expect(tipRequests()).toBe(syncs)
+  await rejectApproval(pending)
+  await rejected
+})
+
+it('reviews a quoted payout against a sync under fifteen seconds old, and refuses one paid since once it syncs again', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  await connect()
+  const seller = await read()
+  const carrier = chain.fund(seller.ordinals.address, 777n)
+  chain.inscribe(carrier, fakeInscriptionId('stale quote asset'))
+  const anchor = chain.fund(externalAddress, 500n)
+  await syncActiveWallet()
+
+  const [payout] = await payouts(1)
+  if (!payout) throw new Error('Expected a payout address')
+
+  chain.fund(payout, 5_000n)
+
+  const { request } = listingPackage(seller, carrier, anchor, payout)
+  const reviewed = failureOf(call('signMarketPackage', request))
+  const early = await waitingRequest(page.requests.length + 1)
+
+  expect(await approvalView(early)).toMatchObject({
+    kind: 'market-package',
+    payouts: [{ address: payout }],
+  })
+  await rejectApproval(early)
+  await reviewed
+
+  vi.setSystemTime(Date.now() + maximumSyncAgeMilliseconds)
+
+  const refused = failureOf(call('signMarketPackage', request))
+  const late = await waitingRequest(page.requests.length + 1)
+
+  expect(await approvalView(late)).toMatchObject({
+    kind: 'refused',
+    problem: expect.stringContaining('must pay a fresh wallet address'),
+  })
+  await rejectApproval(late)
+  await refused
+  expect(await payouts(1)).toEqual([await paymentAddress('receive', 1)])
+})
+
 it('avoids full tx JSON and skips confirmed root hex downloads and duplicate protected-window checks on listing approval', async () => {
   await connect()
-  const wallet = await requireActiveWallet()
-  chain.fund(await ordinalsAddress(0), 5_000n)
-  const confirmed20 = await ordinalsAddress(20)
-  chain.fund(confirmed20, 5_000n)
-  await updateAccountState(wallet.id, 'regtest', (account) => ({
-    ...account,
-    usedOrdinalsIndexes: [0, 20],
-    confirmedOrdinalsIndex: 20,
-    chosenOrdinalsIndex: 20,
-  }))
-  await syncActiveWallet()
+  const { wallet, address: confirmed20 } = await protectAtIndex20()
 
   const seller = await read()
   expect(seller.ordinals.address).toBe(confirmed20)

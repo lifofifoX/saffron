@@ -273,7 +273,7 @@ export type ListedPaymentAddress = {
   index: number // where it sits on the payment lane, which Show on Ledger asks the device for
   address: string
   used: boolean // a sync has found a transaction that pays it
-  unavailable?: true | 'payout' | 'legacy-reservation' // true for an address outside the confirmed window.
+  unavailable?: true | 'payout' | 'legacy-reservation' // true beyond the last issuable index.
 }
 
 export type ReceiveAddresses = {
@@ -281,7 +281,7 @@ export type ReceiveAddresses = {
   ordinalsIndex: number // the primary's
   ordinalsAddresses: ListedOrdinalsAddress[] // every one Receive's page of them lists, in order
   ordinalsChain: boolean // the wallet can add one
-  payment: string | null // Null until a confirmed payment brings the next index inside the gap.
+  payment: string | null // Null past the issuance limit (the confirmed recovery window for sites).
   paymentIndex: number
   paymentAddresses: ListedPaymentAddress[] // Empty for a single-address wallet or when skipped.
 }
@@ -295,7 +295,6 @@ export type ShownPaymentAddress = {
   walletId: string
   network: WalletNetwork
   paymentIndex: number | null
-  lastRecoverableIndex?: number // Included when confirmed history changes the window.
   reservedReceiveCount?: number // An earlier address can be reserved without moving the shown one.
   lastRecoverableOrdinalsIndex?: number
   primaryChanged?: true

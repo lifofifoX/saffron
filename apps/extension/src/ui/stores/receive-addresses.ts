@@ -64,12 +64,7 @@ export function toldPaymentAddress(target = activeSyncTarget.value ?? ''): ToldA
 export function namesShownAddress(answer: ReceiveAnswer): boolean {
   const told = toldPaymentAddress()
   if (!told || told.paymentIndex === null) return true
-  if (!answer || answer.paymentIndex < told.paymentIndex) return false
-  if (answer.paymentIndex > told.paymentIndex || told.lastRecoverableIndex === undefined)
-    return true
-
-  // Confirmation can make the current address available without moving its index.
-  return (answer.payment !== null) === answer.paymentIndex <= told.lastRecoverableIndex
+  return Boolean(answer && answer.paymentIndex >= told.paymentIndex)
 }
 
 function sameWallet(left: ReceiveContext, right: ReceiveContext): boolean {

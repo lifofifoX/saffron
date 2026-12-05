@@ -1,4 +1,3 @@
-import { receiveWindowFullMessage } from '@saffron/core'
 import { AddressText, Badge, Button, CopyButton, Notice, QrCode, Tabs } from '@saffron/ui'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type { ListedPaymentAddress, ReceiveAnswer } from '../../../shared/wallet-types'
@@ -26,7 +25,7 @@ import {
 } from '../../stores/receive-addresses'
 import { AddressPlace } from './address-place'
 import { LedgerCheck } from './ledger-check'
-import { PaymentAddressesScreen } from './payment-addresses-screen'
+import { PaymentAddressesScreen, PaymentAddressList } from './payment-addresses-screen'
 import { ProtectedAddressesScreen } from './protected-addresses-screen'
 import { BackupPrompt } from './wallets/backup-prompt'
 
@@ -241,11 +240,7 @@ export function ReceiveScreen() {
     lane === 'payment' ? (shownPayment?.index ?? addresses?.paymentIndex) : shown?.index
   const walletId = activeWallet.value?.id
   const gapReached = addresses?.payment === null
-  const limit = toldPayment?.lastRecoverableIndex
-  const historicalOnly =
-    lane === 'payment' &&
-    (shownPayment?.unavailable ||
-      (limit !== undefined && addressIndex !== undefined && addressIndex > limit))
+  const historicalOnly = lane === 'payment' && shownPayment?.unavailable
   const payoutLabel = shownPayment && payoutAddressLabel(shownPayment)
   const offersNew = !singleAddress && lane === 'payment' && !gapReached
   const lists = lane === 'ordinals' && addresses?.ordinalsChain === true
@@ -284,7 +279,6 @@ export function ReceiveScreen() {
         addresses={payments}
         shown={shownPayment?.index ?? null}
         fresh={fresh}
-        limit={limit}
         utxos={snapshot.value?.utxos}
         onShow={showPayment}
         onBack={() => closeList('opener')}
@@ -294,26 +288,23 @@ export function ReceiveScreen() {
 
   const contents = (
     <>
-      <p class="text-center text-sm text-content-muted">
-        {laneDescription(singleAddress ? null : lane, activeWallet.value?.kind === 'miniscript')}
-      </p>
+      {!(lane === 'payment' && gapReached) && (
+        <p class="text-center text-sm text-content-muted">
+          {laneDescription(singleAddress ? null : lane, activeWallet.value?.kind === 'miniscript')}
+        </p>
+      )}
 
       <SyncErrorCard />
       {!failed && addresses === null && <ReceivePlaceholder />}
 
-      {!failed && lane === 'payment' && gapReached && !shownPayment && (
-        <>
-          <Notice tone="info">
-            {payments.some((entry) => !entry.unavailable)
-              ? receiveWindowFullMessage
-              : 'There is no available Bitcoin address in the recovery window. Sync after a payment confirms.'}
-          </Notice>
-          {payments.length > 0 && (
-            <Button variant="secondary" onClick={openList} ref={opener}>
-              Bitcoin addresses
-            </Button>
-          )}
-        </>
+      {!failed && !movedOn && listsPayments && gapReached && !shownPayment && (
+        <PaymentAddressList
+          addresses={payments}
+          shown={null}
+          fresh={null}
+          utxos={snapshot.value?.utxos}
+          onShow={showPayment}
+        />
       )}
       {!failed && address && (
         <div class="flex flex-col items-center gap-3">

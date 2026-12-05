@@ -199,7 +199,7 @@ It covers the philosophy every change follows, where each piece of knowledge liv
 | When the popup's first paint is marked, and the screens still loading their code that hold it back | `markOnce` in `ui/performance-marks.ts`, called by `PopupApp`; `loadingScreens` in `ui/components/lazy-screen.tsx` |
 | Cancelling the send under review and going back a step | `cancelSend` in `ui/stores/send-cancel.ts`, for Review's Back and Cancel and for Back on a Review that failed to load |
 | Which payment address Receive shows and when open pages refresh | `shownPaymentIndex` / `updateAddresses` in `services/shown-address.ts`, and `watchShownAddress` in `ui/stores/receive-addresses.ts` |
-| The confirmed limit for issuing Bitcoin receive and protected addresses | `lastConfirmedIndex` in `services/address-discovery.ts` and `lastRecoverableIndex` in core |
+| The confirmed limit for ordinary Bitcoin addresses requested by sites and for protected addresses | `lastConfirmedIndex` in `services/address-discovery.ts` and `lastRecoverableIndex` in core |
 | Reserving local Bitcoin receive addresses before a broadcast or signature leaves Saffron | `reserveLocalPayouts` in `services/local-payouts.ts` |
 | How often each screen syncs, how old a sync a send accepts, and how old one a site's read accepts | `syncIntervals` in `ui/hooks/periodic-sync.ts`, from `maximumSyncAgeMilliseconds` / `browsingSyncMilliseconds` in `shared/sync-age.ts` |
 | How long after the read made beside it began a sync's scan may end before every address is read again | `scanLagMilliseconds` in `shared/sync-age.ts`, used by `readCoins` in `services/sync.ts` |

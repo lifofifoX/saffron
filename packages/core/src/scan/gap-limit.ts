@@ -22,7 +22,7 @@ export const protectedWindowFullMessage =
   'Use the highest-numbered protected address with a copy button. Sync after its payment confirms.'
 
 export const receiveWindowFullMessage =
-  'If you’re expecting a payment, sync after it confirms. To reuse an address, choose the highest-numbered address with a copy button in the receiving wallet’s Bitcoin addresses and sync after payment confirms.'
+  'The next Bitcoin address is outside the recovery window for site requests. Sync after an earlier payment confirms.'
 
 // The highest address index a scan reaches on one lane before it stops with an error.
 export const maximumAddressIndex = 20_000

@@ -1,4 +1,4 @@
-import { highestIndex, lastRecoverableIndex } from '@saffron/core'
+import { highestIndex } from '@saffron/core'
 import { sessionKeys } from '../../shared/storage-keys'
 import type { ShownPaymentAddress, WalletNetwork } from '../../shared/wallet-types'
 import { announceSyncedPrimary } from '../provider/site-events'
@@ -94,15 +94,12 @@ export async function updateAddresses(
       if (verifiedIndex !== undefined && verifiedIndex !== next.confirmedOrdinalsIndex)
         next = { ...next, confirmedOrdinalsIndex: verifiedIndex }
       const paymentIndex = shownOf(next)
-      const windowChanged = next.confirmedReceiveIndex !== current.confirmedReceiveIndex
       const ordinalsChanged = next.confirmedOrdinalsIndex !== current.confirmedOrdinalsIndex
       const reservedReceiveCount = next.reservedReceiveIndexes.length
       const payoutsChanged = reservedReceiveCount !== current.reservedReceiveIndexes.length
-      if (windowChanged || ordinalsChanged || payoutsChanged || paymentIndex !== shownOf(current)) {
+      if (ordinalsChanged || payoutsChanged || paymentIndex !== shownOf(current)) {
         told = { walletId, network, paymentIndex }
         if (payoutsChanged) told.reservedReceiveCount = reservedReceiveCount
-        if (windowChanged)
-          told.lastRecoverableIndex = lastRecoverableIndex(next.confirmedReceiveIndex)
         if (ordinalsChanged) {
           told.lastRecoverableOrdinalsIndex = lastRecoverableOrdinalsIndex(next)
           if (primaryOrdinalsIndex(next) !== primaryOrdinalsIndex(current))

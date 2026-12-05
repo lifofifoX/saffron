@@ -1,8 +1,4 @@
-import {
-  gapLimit,
-  receiveWindowFullMessage as gapRefusal,
-  unusedAddressesMessage,
-} from '@saffron/core'
+import { gapLimit, unusedAddressesMessage } from '@saffron/core'
 import { h } from 'preact'
 import { act } from 'preact/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -445,7 +441,7 @@ describe('Receive screen', () => {
     expect(usedNote()).toBeNull()
   })
 
-  it('offers earlier Bitcoin addresses and the protected lane when no fresh address is in the gap', async () => {
+  it('lists Bitcoin addresses directly on Receive when no fresh address can be issued', async () => {
     appState.value = walletState({
       utxos: [snapshotUtxo({ address: 'bcrt1qpayment22', value: '150000' })],
     })
@@ -454,7 +450,7 @@ describe('Receive screen', () => {
       result: receiveAddresses({
         payment: null,
         paymentIndex: 20,
-        // An older wallet already issued the address at the now-blocked index.
+        // Include a previously issued row and a paid row that are now history only.
         paymentAddresses: [
           ...paymentsUpTo(19, 0),
           { index: 20, address: 'bcrt1qpayment20', used: false, unavailable: true },
@@ -465,17 +461,22 @@ describe('Receive screen', () => {
     await show(h(ReceiveScreen, {}))
     await settle()
 
-    expect(screen().textContent).toContain('highest-numbered address with a copy button')
+    expect(title()).toBe('Receive')
+    expect(paymentRows()).toHaveLength(22)
+    expect(screen().textContent).not.toContain('Use a fresh address each time.')
     expect(shownAddress()).toBeNull()
     expect(buttonNamed('New address')).toBeUndefined()
-    await click(buttonNamed('Bitcoin addresses'))
-    expect(paymentRows()).toHaveLength(22)
     expect(paymentRows().at(-1)?.textContent).toContain('1 coin0.0015')
     expect(screen().textContent).not.toContain('Fresh')
     expect(copyMarks()).toContain('Copy address 20')
     expect(copyMarks()).not.toContain('Copy address 21')
-    await click(buttonLabelled('Back'))
-    await click(buttonNamed('Bitcoin addresses'))
+    await click(buttonNamed('Protected'))
+    expect(shownAddress()).toBe('bcrt1pordinals')
+    await click(buttonNamed('Bitcoin'))
+    await click(paymentRows()[19])
+    expect(shownAddress()).toBe('bcrt1qpayment19')
+    expect(buttonNamed('Copy address')).toBeDefined()
+    await click(paymentPlace())
     await click(paymentRows()[20])
     expect(shownAddress()).toBe('bcrt1qpayment20')
     expect(screen().textContent).toContain('History only.')
@@ -490,35 +491,6 @@ describe('Receive screen', () => {
     expect(buttonNamed('Copy address')).toBeUndefined()
     await click(buttonNamed('Protected'))
     expect(shownAddress()).toBe('bcrt1pordinals')
-  })
-
-  it('withdraws a historical Bitcoin QR as soon as its recovery window narrows', async () => {
-    appState.value = walletState()
-    const paymentIndex = gapLimit + 1
-    const address = `bcrt1qpayment${gapLimit}`
-    const answer = receiveAddresses({
-      payment: null,
-      paymentIndex,
-      paymentAddresses: paymentsUpTo(gapLimit),
-    })
-    let refreshing = false
-    holdSyncs(() => (refreshing ? 'hold' : { ok: true, result: answer }))
-
-    watchShownAddress()
-    await show(h(ReceiveScreen, {}))
-    await settle()
-    await click(buttonNamed('Bitcoin addresses'))
-    await click(paymentRows()[gapLimit])
-    await settle()
-    const qr = () => screen().querySelector(`[aria-label="QR code for ${address}"]`)
-    expect(qr()).not.toBeNull()
-    expect(buttonNamed('Copy address')).toBeDefined()
-
-    refreshing = true
-    await hearShown(paymentIndex, { lastRecoverableIndex: gapLimit - 1 })
-    expect(shownAddress()).toBe(address)
-    expect(qr()).toBeNull()
-    expect(buttonNamed('Copy address')).toBeUndefined()
   })
 
   it('marks no bitcoin address as the fresh one while the newest has been paid', async () => {
@@ -1058,7 +1030,7 @@ describe('Receive screen', () => {
 
     const { held } = holdSyncs((request) =>
       request.operation === 'wallet.newReceiveAddress'
-        ? { ok: false, error: gapRefusal }
+        ? { ok: false, error: unusedAddressesMessage }
         : receiveAnswer('bcrt1qshown'),
     )
 
@@ -1069,7 +1041,7 @@ describe('Receive screen', () => {
     await settle()
 
     expect(shownAddress()).toBe('bcrt1qshown')
-    expect(screen().querySelector('[role="alert"]')?.textContent).toBe(gapRefusal)
+    expect(screen().querySelector('[role="alert"]')?.textContent).toBe(unusedAddressesMessage)
   })
 
   it('asks on opening and once per successful sync, even when its snapshot arrives first', async () => {
@@ -1121,15 +1093,11 @@ describe('Receive screen', () => {
   })
 
   // The service worker says which payment address Receive shows whenever it moves.
-  async function hearShown(
-    paymentIndex: number,
-    limits: Pick<ShownPaymentAddress, 'lastRecoverableIndex'> = {},
-  ): Promise<void> {
+  async function hearShown(paymentIndex: number): Promise<void> {
     const told: ShownPaymentAddress = {
       walletId: 'first',
       network: 'regtest',
       paymentIndex,
-      ...limits,
     }
 
     await act(() => fakeBrowser.storage.session.set({ [sessionKeys.shownPaymentAddress]: told }))
@@ -1277,10 +1245,10 @@ describe('Receive screen', () => {
 
     held
       .find(({ request }) => request.operation === 'wallet.newReceiveAddress')
-      ?.respond({ ok: false, error: gapRefusal })
+      ?.respond({ ok: false, error: unusedAddressesMessage })
     await settle()
 
-    expect(screen().querySelector('[role="alert"]')?.textContent).toBe(gapRefusal)
+    expect(screen().querySelector('[role="alert"]')?.textContent).toBe(unusedAddressesMessage)
   })
 
   it('tells Home of a new primary address though a sync landed while the wallet was asked', async () => {
@@ -1464,7 +1432,7 @@ describe('Receive screen with a real background', () => {
     ])
   })
 
-  it('keeps reserved marketplace payouts out of the copy and QR flows when the gap fills', async () => {
+  it('opens on address 36 after payouts reserve addresses through 35', async () => {
     await currentReceiveAddresses() // Address 1 was issued for an ordinary payment.
     const wallet = {
       record: await requireActiveWallet(),
@@ -1474,7 +1442,7 @@ describe('Receive screen with a real background', () => {
     const origin = 'https://market.example'
     const seller = await ordinalsAddress()
     await connectSite(wallet, origin, seller)
-    for (const count of [gapLimit - 2, 1]) {
+    for (const count of [gapLimit, 34 - gapLimit]) {
       const payouts = await previewDestinations(wallet, origin, 'payout', count)
       const coins = payouts.map(() => chain.fund(seller, 1_000n))
       await commitDestinations(wallet, origin, seller, payouts, coins)
@@ -1485,9 +1453,15 @@ describe('Receive screen with a real background', () => {
     watchShownAddress()
     await show(h(ReceiveScreen, {}))
     await settle()
-    expect(shownAddress()).toBeNull()
-    await click(buttonNamed('Bitcoin addresses'))
-    expect(copyMarks()).toEqual(['Copy address 1'])
+    const next = await paymentAddress('receive', 35)
+    expect(shownAddress()).toBe(next)
+    expect(paymentPlace()?.textContent).toBe('Address 36 of 36')
+    expect(screen().querySelector(`[aria-label="QR code for ${next}"]`)).not.toBeNull()
+    const clipboard = stubClipboard()
+    await click(buttonNamed('Copy address'))
+    expect(clipboard.copied).toEqual([next])
+    await click(paymentPlace())
+    expect(copyMarks()).toEqual(['Copy address 1', 'Copy address 36'])
     const firstPayout = paymentRows()[1]
     expect(firstPayout?.textContent).toContain('Reserved for payout')
     await click(firstPayout)
@@ -1512,7 +1486,7 @@ describe('Receive screen with a real background', () => {
     expect(qr()).toBeNull()
     expect(buttonNamed('Copy address')).toBeUndefined()
     await click(paymentPlace())
-    expect(copyMarks()).toEqual([])
+    expect(copyMarks()).toEqual(['Copy address 36'])
   })
 
   it('adds a protected address, makes it the primary, and removes it again', async () => {
