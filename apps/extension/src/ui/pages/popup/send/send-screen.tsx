@@ -22,6 +22,7 @@ import { SyncErrorCard } from '../../../components/sync-error-card'
 import { useMaximumAmount } from '../../../hooks/maximum-amount'
 import { usePeriodicSync } from '../../../hooks/periodic-sync'
 import { usePortalOpener } from '../../../hooks/portal-opener'
+import { useReadAhead } from '../../../hooks/read-ahead'
 import { activeWallet, errorMessage, perform, snapshot, syncError } from '../../../stores/app'
 import { currentScreen, navigateFrom } from '../../../stores/navigation'
 import {
@@ -109,6 +110,18 @@ export function SendScreen() {
   )
 
   usePeriodicSync('sending')
+  useReadAhead(
+    cosignedPath === null && ready && feeRate !== null
+      ? {
+          kind: 'bitcoin',
+          recipient: recipient.trim(),
+          amount: sendMax ? 'max' : String(sats),
+          feeRate,
+          pathIndex: spendOption?.pathIndex ?? null,
+          coins: picks,
+        }
+      : null,
+  )
 
   async function review(event: Event) {
     event.preventDefault()

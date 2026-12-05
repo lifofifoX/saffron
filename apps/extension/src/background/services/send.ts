@@ -17,6 +17,7 @@ import type {
   ConsolidationRequest,
   LedgerSigningRequest,
   SendPreview,
+  SendReadAhead,
   WalletNetwork,
 } from '../../shared/wallet-types'
 import { requireActiveSite } from '../provider/connections'
@@ -114,6 +115,21 @@ export async function maximumBitcoin(
   const amount = await maximumBitcoinSend(sync, options)
 
   return { amount: amount === null ? null : amount.toString() }
+}
+
+// Builds the send Review of the form would, and keeps nothing of it, so the funding transactions
+// Review reads are read already (`fetchPreviousTransactions`). A form's secrets stay with it:
+// Review checks them.
+export async function readAheadSend(request: SendReadAhead): Promise<void> {
+  const sync = await recentSyncResult(maximumSyncAgeMilliseconds)
+
+  if (request.kind === 'bitcoin') {
+    await planBitcoinSend(sync, { ...request, preimages: null })
+
+    return
+  }
+
+  await planInscriptionSend(sync, { ...request, preimages: null }, 'user')
 }
 
 export async function prepareRefresh(

@@ -85,6 +85,7 @@ describe('auto-lock activity', () => {
     'fees.estimate',
     'inscription.setStalled',
     'send.maximumBitcoin',
+    'send.readAhead',
   ])('does not keep the wallet unlocked for %s', async (operation) => {
     vi.setSystemTime(autoLockDeadline - 60_000)
     await recordOperationActivity(operation)

@@ -27,6 +27,7 @@ import type {
   RecoveryPhrase,
   RemoteAppState,
   SendPreview,
+  SendReadAhead,
   SpendChoices,
   WalletNetwork,
   WalletSnapshot,
@@ -141,6 +142,8 @@ export type OperationMap = {
     { recipient: string; feeRate: number; pathIndex: number | null; coins: CoinPicks | null },
     { amount: string | null }
   >
+  // Reads what Review of the send would read from a server, and keeps nothing else of it.
+  'send.readAhead': Operation<SendReadAhead, null>
   'send.prepareRefresh': Operation<{ feeRate: number; pathIndex: number }, SendPreview>
   'send.prepareSpeedUp': Operation<BumpRequest, SendPreview>
   'send.prepareCancel': Operation<BumpRequest, SendPreview>
@@ -220,6 +223,7 @@ export const passiveOperations: ReadonlySet<OperationName> = new Set([
   'fees.estimate',
   'inscription.setStalled',
   'send.maximumBitcoin',
+  'send.readAhead',
   'send.spendOptions',
   'sites.list',
   'wallet.cachedTotals',
@@ -243,6 +247,7 @@ export const activeWalletOperations: ReadonlySet<OperationName> = new Set([
   'send.prepareCancel',
   'send.prepareChild',
   'send.prepareConsolidation',
+  'send.readAhead',
   'send.spendOptions',
   'sites.disconnect',
   'sites.list',

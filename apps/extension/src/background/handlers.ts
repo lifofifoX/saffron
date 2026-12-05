@@ -37,6 +37,7 @@ import {
   prepareLedgerSigning,
   prepareRefresh,
   prepareSpeedUp,
+  readAheadSend,
 } from './services/send'
 import {
   addPasskey,
@@ -160,6 +161,7 @@ export const handlers: OperationHandlers = {
   'fees.estimate': estimateFees,
   'send.spendOptions': ({ listsCosigned }) => spendOptions(listsCosigned),
   'send.maximumBitcoin': maximumBitcoin,
+  'send.readAhead': withoutResult(readAheadSend),
   'send.prepareBitcoin': prepareBitcoinSend,
   'send.prepareRefresh': prepareRefresh,
   'send.prepareSpeedUp': prepareSpeedUp,

@@ -212,7 +212,7 @@ describe('a send on a page of its own', () => {
     expect(syncs()).toBe(2)
   })
 
-  it('has no way back from a send that is out, only Done, to a Home that syncs', async () => {
+  it('has no way back from a send that is out, only Done, and syncs as it opens', async () => {
     restoreStack([
       { name: 'home' },
       { name: 'send' },
@@ -222,13 +222,45 @@ describe('a send on a page of its own', () => {
 
     await vi.waitFor(() => expect(title()).toBe('Bitcoin sent'))
     expect(backButton()).toBeUndefined()
-    expect(requestsFor(requests, 'wallet.sync')).toBe(0)
+    expect(requestsFor(requests, 'wallet.sync')).toBe(1)
+  })
+
+  it('opens Home on the sync the sent page made, and syncs again from Done', async () => {
+    restoreStack([{ name: 'home' }, { name: 'sent', txid: 'f'.repeat(64), title: 'Bitcoin sent' }])
+    const { requests } = await showPopup((request) =>
+      request.operation === 'wallet.sync'
+        ? { ok: true, result: walletSnapshot({ syncedAt: 2 }) }
+        : undefined,
+    )
+
+    await vi.waitFor(() => expect(title()).toBe('Bitcoin sent'))
+    await settle()
+
+    expect(appState.value?.snapshot?.syncedAt).toBe(2)
+    expect(requestsFor(requests, 'wallet.sync')).toBe(1)
 
     await click(buttonNamed('Done'))
     await settle()
 
     expect(screenStack.value).toEqual([{ name: 'home' }])
+    expect(requestsFor(requests, 'wallet.sync')).toBe(2)
+  })
+
+  it('syncs again once a sync still under way at Done has ended', async () => {
+    restoreStack([{ name: 'home' }, { name: 'sent', txid: 'f'.repeat(64), title: 'Bitcoin sent' }])
+    const { requests, held } = await showPopup()
+
+    await vi.waitFor(() => expect(title()).toBe('Bitcoin sent'))
+    await click(buttonNamed('Done'))
+    await settle()
+
+    expect(screenStack.value).toEqual([{ name: 'home' }])
     expect(requestsFor(requests, 'wallet.sync')).toBe(1)
+
+    held[0]?.respond({ ok: true, result: walletSnapshot({ syncedAt: 2 }) })
+    await settle()
+
+    expect(requestsFor(requests, 'wallet.sync')).toBe(2)
   })
 })
 

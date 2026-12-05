@@ -1,4 +1,5 @@
 import {
+  type EsploraClient,
   mapWithConcurrency,
   requestConcurrency,
   type TrackChainRead,
@@ -17,6 +18,7 @@ import {
   type WalletUtxo,
 } from '@saffron/core'
 import type { WalletNetwork } from '../../shared/wallet-types'
+import { boundedTexts } from './bounded-texts'
 import { type ChainClients, chainClients } from './chain-clients'
 import { onEndpointsChanged } from './endpoints'
 import { onLock } from './session'
@@ -27,14 +29,24 @@ const verifiedOutputs = new Map<string, VerifiedPreviousOutput>()
 let cachedCharacters = 0
 let cacheGeneration = 0
 
-function clearVerifiedOutputs(): void {
+// A funding transaction in a block reads the same whenever it is asked for, and each read is
+// checked against its txid, so a send's plan keeps the ones it read, up to this many characters of
+// hex, and shares a read under way: Send reads them ahead of Review (`readAheadSend`). An
+// unconfirmed coin's is read each time, as the mempool may have dropped it since.
+const maximumKeptCharacters = 2_000_000
+const keptTransactions = boundedTexts(maximumKeptCharacters)
+const transactionReads = new Map<string, Promise<string>>()
+
+function clearReads(): void {
   cacheGeneration += 1
   verifiedOutputs.clear()
   cachedCharacters = 0
+  keptTransactions.clear()
+  transactionReads.clear()
 }
 
-onLock(clearVerifiedOutputs)
-onEndpointsChanged(clearVerifiedOutputs)
+onLock(clearReads)
+onEndpointsChanged(clearReads)
 
 export function verifiedOutputsGeneration(): number {
   return cacheGeneration
@@ -190,10 +202,49 @@ async function fetchPreviousTransactions(
 ): Promise<Map<string, string>> {
   if (utxos.length === 0) return new Map()
 
+  const startedGeneration = cacheGeneration
   const { esplora } = await chainClients(network)
+  const unconfirmed = new Set(
+    utxos.filter((utxo) => utxo.confirmations === 0).map((utxo) => utxo.txid),
+  )
 
   return transactionHexes(
-    esplora,
+    {
+      transactionHex: (txid) =>
+        unconfirmed.has(txid)
+          ? esplora.transactionHex(txid)
+          : keptTransactionHex(txid, esplora, startedGeneration),
+    },
     utxos.map((utxo) => utxo.txid),
   )
+}
+
+function keptTransactionHex(
+  txid: string,
+  esplora: EsploraClient,
+  startedGeneration: number,
+): Promise<string> {
+  const kept = keptTransactions.get(txid)
+
+  if (kept !== undefined) return Promise.resolve(kept)
+
+  const underWay = transactionReads.get(txid)
+
+  if (underWay) return underWay
+
+  const read = esplora
+    .transactionHex(txid)
+    .then((hex) => {
+      // A read that began before a lock or a change of servers is not kept after it.
+      if (startedGeneration === cacheGeneration) keptTransactions.keep(txid, hex)
+
+      return hex
+    })
+    .finally(() => {
+      if (transactionReads.get(txid) === read) transactionReads.delete(txid)
+    })
+
+  if (startedGeneration === cacheGeneration) transactionReads.set(txid, read)
+
+  return read
 }

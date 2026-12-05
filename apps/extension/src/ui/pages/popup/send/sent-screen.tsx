@@ -7,15 +7,28 @@ import {
   groupClass,
   transactionUrl,
 } from '@saffron/ui'
+import { useLayoutEffect, useRef } from 'preact/hooks'
 import { Screen } from '../../../components/screen'
-import { appState } from '../../../stores/app'
+import { appState, syncWallet } from '../../../stores/app'
 import { resetTo } from '../../../stores/navigation'
 
-// A send's last step: it is out. There is no way back into it, only Done, to Home, which syncs as
-// it opens.
+// A send's last step: it is out. There is no way back into it, only Done, to Home. The wallet syncs
+// as this opens, so Home most often opens on the send. Right after a broadcast one of several
+// servers behind Esplora's name may not list it yet, so a sync this started that is still under
+// way at Done is followed by another, as Home's own follows one that has ended.
 export function SentScreen({ txid, title }: { txid: string; title: string }) {
   const network = appState.value?.settings.network
   const explorerUrl = network ? transactionUrl(network, txid) : null
+  const firstSync = useRef<Promise<void> | null>(null)
+
+  useLayoutEffect(() => {
+    firstSync.current = syncWallet()
+  }, [])
+
+  const done = () => {
+    firstSync.current?.then(syncWallet)
+    resetTo({ name: 'home' })
+  }
 
   return (
     <Screen
@@ -23,7 +36,7 @@ export function SentScreen({ txid, title }: { txid: string; title: string }) {
       walletHeader="minimal"
       showBack={false}
       footer={
-        <Button fullWidth onClick={() => resetTo({ name: 'home' })}>
+        <Button fullWidth onClick={done}>
           Done
         </Button>
       }
