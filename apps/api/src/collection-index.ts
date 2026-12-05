@@ -53,6 +53,7 @@ type StateKey =
 export class CollectionIndex extends DurableObject<Env> {
   private roundRunning = false
   private alarmScheduled = false
+  private alarmGeneration = 0
   private cachedSnapshot: { version: string; asOf: number } | null | undefined = undefined
   private cachedCatalogJson: string | null = null
 
@@ -94,6 +95,7 @@ export class CollectionIndex extends DurableObject<Env> {
   // galleries left are read in the next round. Nothing is tried twice in a round, and no step's
   // failure fails the alarm: one that failed would run again at once.
   override async alarm(): Promise<void> {
+    this.alarmGeneration += 1
     this.roundRunning = true
     this.alarmScheduled = false
 
@@ -122,8 +124,9 @@ export class CollectionIndex extends DurableObject<Env> {
   // one runs, and a request then writes nothing: the round sets the next.
   private async start(): Promise<void> {
     if (this.roundRunning || this.alarmScheduled) return
+    const generation = this.alarmGeneration
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now())
-    if (!this.roundRunning) this.alarmScheduled = true
+    if (!this.roundRunning && this.alarmGeneration === generation) this.alarmScheduled = true
   }
 
   private snapshot(): { version: string; asOf: number } | null {

@@ -107,8 +107,7 @@ export function storeSnapshot(
       }
     }
 
-    await keep(stored, serialized, slot, session)
-    notifyChanged(slot)
+    await keep(stored, serialized, slot, session, true)
 
     return stored
   })
@@ -181,23 +180,32 @@ async function keep(
   serialized: SerializedSnapshot,
   slot: Slot,
   session: UnlockedSession,
+  notify = false,
 ): Promise<void> {
+  // Invalidate listeners both before and immediately after the session write so a page reacting to
+  // `storage.session.onChanged` while local sealing runs never observes a stale `notDueUntil`, and
+  // a concurrent read of the previous snapshot cannot re-cache it.
+  const writeToSession = () => {
+    if (notify) notifyChanged(slot)
+
+    return writeSession(sessionKey(slot), snapshot).then(() => {
+      if (notify) notifyChanged(slot)
+    })
+  }
+
   if (
     serialized.normalizedJson === null ||
     serialized.snapshotJson === null ||
     serialized.characters > keptSnapshotCharacters
   ) {
-    await writeSession(sessionKey(slot), snapshot)
+    await writeToSession()
     sealedDigests.delete(sealedKey(slot))
     await removeStorage('local', sealedKey(slot))
     return
   }
 
   // A sync that found nothing new changes only the sync time, not worth sealing megabytes for.
-  const [, digest] = await Promise.all([
-    writeSession(sessionKey(slot), snapshot),
-    contentDigest(serialized.normalizedJson),
-  ])
+  const [, digest] = await Promise.all([writeToSession(), contentDigest(serialized.normalizedJson)])
 
   if (sealedDigests.get(sealedKey(slot)) === digest) return
 
@@ -231,7 +239,7 @@ async function restore(
   knownSession: UnlockedSession | undefined,
   lockedSince: () => boolean,
 ): Promise<void> {
-  if (knownSession) requireSameSession(lockedSince)
+  requireSameSession(lockedSince)
 
   const session = knownSession ?? (await requireSession())
   const slots = slotsOf(walletIds)
@@ -280,6 +288,7 @@ async function restore(
         if (entries) entries.push([slot.walletId, opened.snapshot.balances.total])
         else totalsByNetwork.set(slot.network, [[slot.walletId, opened.snapshot.balances.total]])
 
+        notifyChanged(slot)
         await updateSession<WalletSnapshot>(sessionKey(slot), (current) =>
           current && current.syncedAt >= opened.snapshot.syncedAt ? current : opened.snapshot,
         )
@@ -347,14 +356,17 @@ function keptAlongside(others: StoredSnapshot[], characters: number): StoredSnap
 async function forgetSlots(slots: Slot[]): Promise<void> {
   if (slots.length === 0) return
 
-  for (const slot of slots) sealedDigests.delete(sealedKey(slot))
+  for (const slot of slots) {
+    sealedDigests.delete(sealedKey(slot))
+    notifyChanged(slot)
+  }
 
   await Promise.all([
-    removeStorage('session', slots.map(sessionKey)),
+    removeStorage('session', slots.map(sessionKey)).then(() => {
+      for (const slot of slots) notifyChanged(slot)
+    }),
     removeStorage('local', slots.map(sealedKey)),
   ])
-
-  for (const slot of slots) notifyChanged(slot)
 }
 
 function slotsOf(walletIds: string[]): Slot[] {

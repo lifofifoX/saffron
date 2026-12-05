@@ -371,6 +371,49 @@ describe('a read that fails', () => {
     await refreshCollections()
     expect(await keptCollections()).toMatchObject({ failure: null, total: '150000' })
   })
+
+  it('refreshes newly synced inscriptions while sealing the snapshot to local storage is still running', async () => {
+    await inscribe('first wizard', [wizardsParent])
+    await syncAndRefresh()
+
+    const { id } = await requireActiveWallet()
+    const sealedKey = localKeys.sealedSnapshot(id, 'regtest')
+    const originalLocalSet = fakeBrowser.storage.local.set.bind(fakeBrowser.storage.local)
+    let sealingStarted = () => {}
+    const waitForSealing = new Promise<void>((resolve) => {
+      sealingStarted = resolve
+    })
+    let releaseSealing = () => {}
+    const waitForRelease = new Promise<void>((resolve) => {
+      releaseSealing = resolve
+    })
+    const localSetSpy = vi
+      .spyOn(fakeBrowser.storage.local, 'set')
+      .mockImplementation(async (items) => {
+        if (Object.hasOwn(items, sealedKey)) {
+          sealingStarted()
+          await waitForRelease
+        }
+        return originalLocalSet(items)
+      })
+
+    await inscribe('second wizard', [wizardsParent])
+    const syncing = syncActiveWallet()
+
+    await waitForSealing
+    const refreshing = refreshCollections()
+
+    await vi.waitFor(() => expect(api.askedIds()).toHaveLength(2))
+    releaseSealing()
+    localSetSpy.mockRestore()
+    await Promise.all([syncing, refreshing])
+
+    expect(await keptCollections()).toMatchObject({
+      failure: null,
+      total: '300000',
+      groups: [{ count: 2 }],
+    })
+  })
 })
 
 describe('a read under way', () => {

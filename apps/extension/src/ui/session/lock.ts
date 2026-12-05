@@ -64,11 +64,11 @@ export async function lockNow(): Promise<void> {
 }
 
 function cleanupOnLock(): void {
+  resetToStart()
   clearDraft()
   clearSendDrafts()
   forgetFeeEstimates()
   resetSyncTracking()
-  resetToStart()
 }
 
 // Follows a lock or an unlock done in another of Saffron's windows.

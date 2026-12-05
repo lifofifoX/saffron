@@ -6,10 +6,12 @@ const encodeChunkSize = 0x8000
 
 function hasCanonicalPadding(encoded: string): boolean {
   if (encoded.endsWith('==')) {
-    return doublePadCharacters.includes(encoded[encoded.length - 3] ?? '')
+    const preceding = encoded[encoded.length - 3]
+    return preceding !== undefined && doublePadCharacters.includes(preceding)
   }
   if (encoded.endsWith('=')) {
-    return singlePadCharacters.includes(encoded[encoded.length - 2] ?? '')
+    const preceding = encoded[encoded.length - 2]
+    return preceding !== undefined && singlePadCharacters.includes(preceding)
   }
 
   return true

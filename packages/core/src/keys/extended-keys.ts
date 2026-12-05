@@ -1,7 +1,7 @@
 import { HDKey } from '@scure/bip32'
 import type { BitcoinNetwork, ExtendedKeyVersions } from '../networks'
+import { hardenedOffset } from './paths'
 
-const hardenedOffset = 0x80000000
 const digitsPattern = /^\d+$/
 
 export function extendedPublicKeyAt(seed: Uint8Array, path: string): string {

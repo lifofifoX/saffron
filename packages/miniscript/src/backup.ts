@@ -161,10 +161,7 @@ export function keptBackup(
 
         return (
           openedByKey !== null &&
-          openedByKey.decryptionSecret.length === decrypted.decryptionSecret.length &&
-          openedByKey.decryptionSecret.every(
-            (byte, position) => byte === decrypted.decryptionSecret[position],
-          )
+          sameBytes(openedByKey.decryptionSecret, decrypted.decryptionSecret)
         )
       })
     } catch {

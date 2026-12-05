@@ -670,7 +670,9 @@ async function readWalletInscriptionDetails(
   startedEndpoint: number,
 ): Promise<ReadonlyMap<string, InscriptionDetails>> {
   if (ids.length === 0) return new Map()
-  if (ids.every((id) => knownInscriptionDetails.has(id))) return knownInscriptionDetails
+  if (ids.every((id) => knownInscriptionDetails.has(id))) {
+    return new Map(ids.map((id) => [id, knownInscriptionDetails.get(id) as InscriptionDetails]))
+  }
 
   const previous = await readStorage<WalletSnapshot>(
     'session',

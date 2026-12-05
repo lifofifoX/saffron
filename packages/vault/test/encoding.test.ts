@@ -45,7 +45,8 @@ describe('base64', () => {
       proto.toBase64 = function toBase64() {
         return btoa(String.fromCharCode(...this))
       }
-      ctor.fromBase64 = (encoded) => {
+      ctor.fromBase64 = (encoded, options) => {
+        expect(options?.lastChunkHandling).toBe('strict')
         const cleaned = encoded.replace(/\s+/g, '')
         const binary = atob(cleaned)
         const bytes = new Uint8Array(binary.length)

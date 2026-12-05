@@ -109,7 +109,7 @@ function ratesNoOlderThan(milliseconds: number): FeeOptions | null {
 }
 
 function currentSource(): string | null {
-  const settings = appState.value?.settings
+  const settings = appState.peek()?.settings
 
   if (!settings) return null
 
