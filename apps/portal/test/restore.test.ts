@@ -32,6 +32,7 @@ import { extendedKeyOf } from '../src/setup/key-expression'
 import { openWithKey } from '../src/setup/open-backup'
 import { restoredWallet, restoreWallet, setUpAgain, setUpAtNewLink } from '../src/setup/restore'
 import { compileTextOf } from '../src/setup/setup-text'
+import { compileOnce } from '../src/setup/wallet-setup'
 import { loadEngine } from './engine'
 import { foldWallet } from './posted-events'
 import { addressSession, saffronSession } from './session-fixture'
@@ -199,9 +200,11 @@ describe('restoring a wallet from a backup', () => {
 
     expect(unchecked).not.toBe(backup.descriptor)
     expect(kept).toEqual(backup)
-    expect(setup?.kind === 'setup' && kept && (await isKeptWallet(kept, setup, slotKeys))).toBe(
-      true,
-    )
+    expect(
+      setup?.kind === 'setup' &&
+        kept &&
+        (await isKeptWallet(kept, setup, slotKeys, compileOnce(setup, slotKeys))),
+    ).toBe(true)
   })
 
   // A set-up started under one account can end after another signed in, in the same tab.

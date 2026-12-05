@@ -34,6 +34,7 @@ export const sessionKeys = {
   popupMemory: 'popup-memory',
   portalHandoffs: 'portal-handoffs',
   shownPaymentAddress: 'shown-payment-address',
+  shownLockState: 'shown-lock-state',
   walletTotals: (network: WalletNetwork) => `${walletTotalsPrefix}${network}`,
   snapshot: (walletId: string, network: WalletNetwork) => `${snapshotPrefix}${walletId}:${network}`,
 }

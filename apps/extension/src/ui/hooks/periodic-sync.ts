@@ -1,13 +1,16 @@
-import { useEffect } from 'preact/hooks'
+import { useLayoutEffect } from 'preact/hooks'
 import { browsingSyncMilliseconds, maximumSyncAgeMilliseconds } from '../../shared/sync-age'
 import { activeWallet, appState, syncWallet } from '../stores/app'
 
-// Screens that build a send sync well within the age a send accepts, so Review never waits. A page
-// out of sight, such as a Ledger tab left open, skips its turns, and syncs when it's back if it
-// skipped one.
+const sendingSyncMilliseconds = (maximumSyncAgeMilliseconds * 2) / 3
+
+// Screens that build a send sync well within the age a send accepts, so Review never waits, and
+// Receive syncs as often, so a payment shows soon after it is sent. A page out of sight, such as a
+// Ledger tab left open, skips its turns, and syncs when it's back if it skipped one.
 export const syncIntervals = {
   browsing: browsingSyncMilliseconds,
-  sending: (maximumSyncAgeMilliseconds * 2) / 3,
+  sending: sendingSyncMilliseconds,
+  receiving: sendingSyncMilliseconds,
 }
 
 // A screen kept on the page behind another takes no turns, and syncs as it comes back in front.
@@ -16,7 +19,8 @@ export function usePeriodicSync(purpose: keyof typeof syncIntervals, inFront = t
   const network = appState.value?.settings.network
   const intervalMilliseconds = syncIntervals[purpose]
 
-  useEffect(() => {
+  // The first sync starts as the screen mounts, not a paint later, which an effect waits for.
+  useLayoutEffect(() => {
     if (!inFront) return
 
     let skippedTurn = false

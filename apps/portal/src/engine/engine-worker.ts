@@ -12,11 +12,12 @@ import type { EngineCall, EngineMessage, EngineRequest } from './engine-messages
 
 const post = (message: EngineMessage) => self.postMessage(message)
 
+// The module compiles as it arrives, which needs whatever serves it to call it application/wasm.
 fetch(moduleUrl)
   .then(async (response) => {
     if (!response.ok) throw new Error(`Could not load the miniscript engine: ${response.status}`)
 
-    loadMiniscript(await response.arrayBuffer())
+    loadMiniscript(await WebAssembly.compileStreaming(response))
     post({ kind: 'loaded' })
   })
   .catch((error: unknown) => {

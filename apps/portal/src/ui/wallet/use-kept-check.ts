@@ -3,6 +3,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { keptWallet, sameWallet } from '../../account/wallet-list'
 import type { SetupEvent } from '../../events/wallet-events'
 import { isKeptWallet } from '../../setup/kept-wallet'
+import type { SetupCompile } from '../../setup/wallet-setup'
 import { errorMessage } from '../error-message'
 
 // none: the list keeps no copy under this link, so there is nothing to tell apart.
@@ -16,12 +17,15 @@ type Answer = { complete: boolean; same: boolean } | { failed: string }
 // wallet is read or shown. While a new key is checked it keeps its last answer, but not across the
 // last key: one that completes a wallet may make it another. A wallet this page built before the
 // list kept its copy, as one just completed here is, needs no second look. The engine failing is
-// shown as that, to try again, never as another wallet.
+// shown as that, to try again, never as another wallet. compiled: the compile the page builds the
+// wallet from, shared with this check and made again by compileAgain.
 export function useKeptCheck(
   secret: string,
   setup: SetupEvent,
   slotKeys: readonly (string | null)[],
   built: WalletBackup | null,
+  compiled: SetupCompile | null,
+  compileAgain: () => void,
 ): KeptCheck {
   const kept = keptWallet(secret)
   const [answer, setAnswer] = useState<Answer | null>(null)
@@ -41,7 +45,7 @@ export function useKeptCheck(
 
     let current = true
 
-    isKeptWallet(kept, setup, slotKeys).then(
+    isKeptWallet(kept, setup, slotKeys, compiled).then(
       (same) => {
         if (current) setAnswer({ complete, same })
       },
@@ -53,7 +57,7 @@ export function useKeptCheck(
     return () => {
       current = false
     }
-  }, [subject, attempt])
+  }, [subject, compiled, attempt])
 
   if (!kept) return { kind: 'none' }
 
@@ -62,6 +66,7 @@ export function useKeptCheck(
     const retry = () => {
       setAnswer(null)
       setAttempt((count) => count + 1)
+      compileAgain()
     }
 
     return { kind: 'failed', message: answer.failed, retry }

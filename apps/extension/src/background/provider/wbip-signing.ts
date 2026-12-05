@@ -12,8 +12,8 @@ import type {
   WbipSignedMessage,
 } from '@saffron/provider'
 import { hex } from '@scure/base'
+import { buildNetwork } from '../../config/network'
 import type { MessageToSign } from '../services/message-signing'
-import { loadSettings } from '../services/settings'
 import { requireKeyWalletUnlessLocked } from './connections'
 import { maximumMessages, messageOf, signMessagesForSite } from './message-handlers'
 import { addressOf, invalidParams, optionsOf, type ProviderHandler } from './provider-params'
@@ -49,7 +49,7 @@ export const wbipSigningHandlers: Record<SigningMethod, ProviderHandler> = {
 
     if (typeof broadcast !== 'boolean') throw invalidParams('broadcast must be true or false')
 
-    const { network } = await loadSettings()
+    const network = buildNetwork()
     const readCalls = () => [
       sitePsbtOf(
         psbt,
@@ -91,7 +91,7 @@ async function signForSite(
   // Before an address is read, so a site hears about its connection first, as without a protocol.
   await requireKeyWalletUnlessLocked(origin)
 
-  const { network } = await loadSettings()
+  const network = buildNetwork()
   const messages = values.map((value) => toSignOf(value, networks[network], origin))
   const signatures = await signMessagesForSite(origin, messages, requesterGone)
 

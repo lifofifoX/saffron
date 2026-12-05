@@ -2,7 +2,6 @@ import { buildNetwork } from '../../config/network'
 import { sessionKeys } from '../../shared/storage-keys'
 import type { WalletNetwork } from '../../shared/wallet-types'
 import { readStorage, updateSession } from '../storage/extension-storage'
-import { loadSettings } from './settings'
 
 type Totals = Record<string, string>
 
@@ -10,7 +9,7 @@ type Totals = Record<string, string>
 // kept snapshot's from an earlier one. Kept apart from the snapshots, which go once they no longer
 // fit together.
 export async function cachedWalletTotals(): Promise<Totals> {
-  const { network } = await loadSettings()
+  const network = buildNetwork()
 
   return (await readStorage<Totals>('session', sessionKeys.walletTotals(network))) ?? {}
 }

@@ -393,12 +393,18 @@ describe('Home, behind a screen opened from it', () => {
   })
 
   it('reads the fee rates ahead as it opens and again as it comes back, not while it is behind', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+
     const { requests } = await showPopup()
+    const syncs = requestsFor(requests, 'wallet.sync')
 
     expect(requestsFor(requests, 'fees.estimate')).toBe(1)
 
+    // The rates are old enough to be read again after a sync, and Receive's own sync lands one.
+    vi.advanceTimersByTime(syncIntervals.browsing)
     await open(receive)
 
+    expect(requestsFor(requests, 'wallet.sync')).toBe(syncs + 1)
     expect(requestsFor(requests, 'fees.estimate')).toBe(1)
 
     await back()

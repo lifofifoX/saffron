@@ -1,3 +1,4 @@
+import { highestIndex } from '@saffron/core'
 import type { AccountState } from './wallet-state'
 
 export function lastReservedReceiveIndex(account: AccountState): number {
@@ -26,4 +27,17 @@ export function storedUsedIndexes(accountState: AccountState) {
       lastReservedReceiveIndex(accountState),
     ),
   }
+}
+
+// The change indexes a broadcast took that no sync has found used yet: those past the last one a
+// sync found used, up to the last one reserved.
+export function awaitedChangeIndexes(accountState: AccountState): number[] {
+  const indexes: number[] = []
+  const firstIndex = highestIndex(accountState.usedChangeIndexes) + 1
+
+  for (let index = firstIndex; index <= accountState.reservedChangeIndex; index += 1) {
+    indexes.push(index)
+  }
+
+  return indexes
 }

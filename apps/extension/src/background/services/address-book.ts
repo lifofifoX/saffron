@@ -1,4 +1,5 @@
 import { isLookalike, networks, parseAddress } from '@saffron/core'
+import { buildNetwork } from '../../config/network'
 import {
   addressBookFullMessage,
   contactAddressRequiredMessage,
@@ -20,7 +21,6 @@ import { loadWalletState, updateWalletState } from '../state/state-store'
 import { addressBookFor, type WalletState } from '../state/wallet-state'
 import { contactRecipient, needsRecipientCheck } from './recipient-check'
 import { type WalletLookup, walletLookupsFor } from './recipient-wallets'
-import { loadSettings } from './settings'
 
 export const unknownContactMessage = 'This contact is no longer in your address book.'
 
@@ -30,7 +30,8 @@ export async function checkAddressBookAddress(
   address: string,
   excludeContactId: string | null = null,
 ): Promise<AddressBookCheck> {
-  const [{ network }, state] = await Promise.all([loadSettings(), loadWalletState()])
+  const network = buildNetwork()
+  const state = await loadWalletState()
   const canonical = parseAddress(address, networks[network]).address
 
   const lookups = await walletLookupsFor(state, network)
@@ -40,7 +41,7 @@ export async function checkAddressBookAddress(
 }
 
 export async function saveContact(input: AddressBookSave): Promise<AddressBookEntry> {
-  const { network } = await loadSettings()
+  const network = buildNetwork()
   const name = normalizeContactName(input.name)
   const bitcoinAddress = normalizedAddress(input.bitcoinAddress, network)
   const ordinalsAddress = normalizedAddress(input.ordinalsAddress, network)
@@ -96,7 +97,7 @@ export async function saveContact(input: AddressBookSave): Promise<AddressBookEn
 }
 
 export async function removeContact(id: string): Promise<void> {
-  const { network } = await loadSettings()
+  const network = buildNetwork()
 
   await updateWalletState((state) => {
     const contacts = addressBookFor(state, network)

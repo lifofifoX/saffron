@@ -378,17 +378,15 @@ export async function lockIfIdle(): Promise<void> {
 // last activity has no deadline to keep, so it is past it. So is one whose stored auto-lock time
 // is neither a number nor never.
 async function sessionClock(): Promise<'locked' | 'running' | 'expired'> {
-  const kept = await readStorageEntries<unknown>('session', [
-    sessionKeys.dataKey,
-    sessionKeys.lastActivityAt,
+  // Read together, since every operation waits for this.
+  const [kept, { autoLockMinutes }] = await Promise.all([
+    readStorageEntries<unknown>('session', [sessionKeys.dataKey, sessionKeys.lastActivityAt]),
+    loadSettings(),
   ])
   const lastActivityAt = kept[sessionKeys.lastActivityAt]
 
   if (kept[sessionKeys.dataKey] === undefined) return 'locked'
   if (typeof lastActivityAt !== 'number') return 'expired'
-
-  const { autoLockMinutes } = await loadSettings()
-
   if (autoLockMinutes === 'never') return 'running'
 
   return Date.now() - lastActivityAt < autoLockMinutes * 60_000 ? 'running' : 'expired'

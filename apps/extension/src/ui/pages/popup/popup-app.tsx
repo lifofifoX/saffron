@@ -1,7 +1,7 @@
 import { useSignal } from '@preact/signals'
 import { Notice } from '@saffron/ui'
-import { useEffect, useRef } from 'preact/hooks'
-import { lazyScreen, loadingScreens } from '../../components/lazy-screen'
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks'
+import { lazyScreen, loadingScreens, loadWhenIdle } from '../../components/lazy-screen'
 import { ScreenPlaceContext } from '../../hooks/screen-place'
 import { markOnce } from '../../performance-marks'
 import { watchFocus } from '../../session/focus'
@@ -104,13 +104,28 @@ const WalletsScreen = lazyScreen(() =>
   import('./wallets/wallets-screen').then((module) => module.WalletsScreen),
 )
 
+// The screens one click from Home, whose code loads once the page is idle.
+const screensFromHome = [
+  ReceiveScreen,
+  SendScreen,
+  InscriptionScreen,
+  CollectionScreen,
+  WalletsScreen,
+  WalletDetailsScreen,
+  SettingsScreen,
+  ConsolidateScreen,
+  RefreshScreen,
+]
+
 // A page that opens on a screen of its own, such as the Ledger tab, keeps no popup memory: the popup
 // keeps its own.
 export function PopupApp({ remembers = true }: { remembers?: boolean }) {
   const loadError = useSignal<string | null>(null)
   const restored = useSignal(false)
 
-  useEffect(() => {
+  // As the page mounts, not after its first paint, which an effect waits for: the answer asked for
+  // as the page opened is usually there by now, so the first paint draws the screen.
+  useLayoutEffect(() => {
     watchSnapshots()
     watchShownAddress()
     watchLock()
@@ -145,6 +160,8 @@ export function PopupApp({ remembers = true }: { remembers?: boolean }) {
   useEffect(() => {
     if (state && loadingScreens.peek() === 0) markOnce('saffron:first-render')
   }, [Boolean(state), loading])
+
+  useEffect(() => (state ? loadWhenIdle(screensFromHome) : undefined), [Boolean(state)])
 
   useEffect(() => {
     lockFailure.value = null

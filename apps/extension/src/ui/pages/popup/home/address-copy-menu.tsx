@@ -6,7 +6,7 @@ import {
   placeholderClass,
   ShieldIcon,
 } from '@saffron/ui'
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type { ReceiveAnswer } from '../../../../shared/wallet-types'
 import { MarkTile, tileSizes } from '../../../components/mark-tile'
 import { MenuShell } from '../../../components/menu'
@@ -68,11 +68,11 @@ function WalletCopyMenu() {
   const problem = readProblem ?? refusal
   const inFront = useScreenPlace() === 'front'
 
-  // Asked for when the menu opens, again after each sync while it is open, which may have found
+  // Asked for as the menu opens, again after each sync while it is open, which may have found
   // the Bitcoin address used, and again after the wallet refuses a copy, whose rows are old. The
   // keyboard can leave the menu open as it opens another screen: kept behind that screen, it asks
   // for nothing, and asks again as Home comes back in front.
-  useEffect(() => {
+  useLayoutEffect(() => {
     let current = true
 
     if (!open || !inFront) return

@@ -30,6 +30,7 @@ import {
   serve,
   settle,
   show,
+  showBeforeAFrame,
   snapshotInscription,
   snapshotUtxo,
   walletSnapshot,
@@ -44,6 +45,7 @@ const vector = snapshotInscription({ contentType: 'image/svg+xml' })
 const otherVector = snapshotInscription({ id: `${'c'.repeat(64)}i0`, contentType: 'image/svg+xml' })
 
 afterEach(async () => {
+  vi.useRealTimers()
   await show(null)
   vi.unstubAllGlobals()
 })
@@ -82,6 +84,17 @@ async function answerFromSandbox(): Promise<void> {
 }
 
 describe('inscription media', () => {
+  it('is framed and fetched as it is put on the page in view, before a frame is drawn', async () => {
+    const fetches = vi.fn(async () => new Response(new Uint8Array([137, 80, 78, 71])))
+
+    vi.stubGlobal('fetch', fetches)
+    vi.useFakeTimers()
+    await showBeforeAFrame(h(InscriptionMedia, { inscription: picture, variant: 'thumbnail' }))
+
+    expect(screen().querySelector('iframe')).not.toBeNull()
+    expect(fetches).toHaveBeenCalledWith(picture.contentUrl, expect.anything())
+  })
+
   it('renders in the sandbox page, which gets the bytes the popup fetched', async () => {
     const bytes = new Uint8Array([137, 80, 78, 71])
     const fetches = vi.fn(async () => new Response(bytes))

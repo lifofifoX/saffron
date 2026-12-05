@@ -2,6 +2,7 @@ import { Button, Notice } from '@saffron/ui'
 import { useEffect } from 'preact/hooks'
 import { currentSession, type PortalSession } from '../account/session'
 import { loadWalletList, walletListState } from '../account/wallet-list'
+import { startEngine } from '../engine/engine-client'
 import { currentRoute } from './navigation'
 import { CreatePage } from './pages/create-page'
 import { HomePage } from './pages/home-page'
@@ -28,6 +29,9 @@ function SignedIn({ session, route }: { session: PortalSession; route: Route }) 
   useEffect(() => {
     loadWalletList(session)
   }, [session])
+
+  // The engine loads while the list is read, ahead of the first page that calls it.
+  useEffect(startEngine, [])
 
   return (
     <AppShell session={session} route={route}>

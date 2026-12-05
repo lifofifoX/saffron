@@ -4,7 +4,9 @@ import {
   type BuiltWallet,
   buildWallet,
   type CompiledWallet,
+  compileOnce,
   namedWallet,
+  type SetupCompile,
 } from '../setup/wallet-setup'
 import { errorMessage } from './error-message'
 
@@ -21,19 +23,25 @@ type Compile =
   | { kind: 'failed'; message: string }
 
 // Every member builds the wallet on their own copy of the events once each slot has a key. A key's
-// new name changes only what the wallet is called by, so it builds nothing again.
+// new name changes only what the wallet is called by, so it builds nothing again. compiled: these
+// keys' compile, null while a slot has none, for the check against the list's copy to share. It is
+// made anew for each retry, since a compile that failed stays failed.
 export function useBuiltWallet(
   setup: SetupEvent,
   keys: string[] | null,
   names: readonly string[],
-): { build: WalletBuild; retry: () => void } {
+): { build: WalletBuild; retry: () => void; compiled: SetupCompile | null } {
   const [compile, setCompile] = useState<Compile>({ kind: 'waiting' })
   const [attempt, setAttempt] = useState(0)
   const keyList = keys?.join('\n') ?? null
   const nameList = names.join('\n')
+  const compiled = useMemo(
+    () => (keyList === null ? null : compileOnce(setup, keyList.split('\n'))),
+    [setup, keyList, attempt],
+  )
 
   useEffect(() => {
-    if (keyList === null) {
+    if (!compiled) {
       setCompile({ kind: 'waiting' })
       return
     }
@@ -41,7 +49,7 @@ export function useBuiltWallet(
     let current = true
 
     setCompile({ kind: 'building' })
-    buildWallet(setup, keyList.split('\n')).then(
+    buildWallet(setup, compiled).then(
       (wallet) => {
         if (current) setCompile({ kind: 'built', wallet })
       },
@@ -53,7 +61,7 @@ export function useBuiltWallet(
     return () => {
       current = false
     }
-  }, [setup, keyList, attempt])
+  }, [setup, compiled])
 
   const build = useMemo<WalletBuild>(() => {
     if (compile.kind !== 'built') return compile
@@ -65,5 +73,5 @@ export function useBuiltWallet(
     }
   }, [compile, setup, keyList, nameList])
 
-  return { build, retry: () => setAttempt((count) => count + 1) }
+  return { build, retry: () => setAttempt((count) => count + 1), compiled }
 }

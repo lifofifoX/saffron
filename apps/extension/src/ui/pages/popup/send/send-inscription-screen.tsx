@@ -15,6 +15,7 @@ import { SyncErrorCard } from '../../../components/sync-error-card'
 import { shortInscriptionLabel } from '../../../format/inscriptions'
 import { usePeriodicSync } from '../../../hooks/periodic-sync'
 import { usePortalOpener } from '../../../hooks/portal-opener'
+import { useReadAhead } from '../../../hooks/read-ahead'
 import { activeWallet, errorMessage, perform, snapshot, syncError } from '../../../stores/app'
 import { currentScreen, navigateFrom, type SendPreset } from '../../../stores/navigation'
 import {
@@ -70,6 +71,17 @@ export function SendInscriptionScreen({
     (recipient.trim() === '' || recipientInput.valid)
 
   usePeriodicSync('sending')
+  useReadAhead(
+    cosignedPath === null && ready && feeRate !== null
+      ? {
+          kind: 'inscription',
+          inscriptionId,
+          recipient: recipient.trim(),
+          feeRate,
+          pathIndex: spendOption?.pathIndex ?? null,
+        }
+      : null,
+  )
 
   async function review(event: Event) {
     event.preventDefault()

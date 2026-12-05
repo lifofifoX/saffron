@@ -26,8 +26,13 @@ export async function readStuckTransaction(
   network: WalletNetwork,
   txid: string,
 ): Promise<StuckTransaction> {
+  // Its raw form is read meanwhile, and a transaction that is gone or in a block says so first.
+  const rawForm = readTransactionHex(network, txid)
+
+  rawForm.catch(() => undefined)
+
   const transaction = await unconfirmedTransaction(network, txid)
-  const hex = await readTransactionHex(network, txid)
+  const hex = await rawForm
   const bumped = readBumpedTransaction(hex)
 
   return { ...bumped, hex, paid: { fee: feeOf(transaction), virtualSize: bumped.virtualSize } }

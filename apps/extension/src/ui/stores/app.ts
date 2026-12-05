@@ -24,6 +24,7 @@ type SyncFailure = { target: string; message: string }
 export const appState = signal<AppState | null>(null)
 
 const syncsInFlight = signal<ReadonlySet<string>>(new Set())
+const syncsUnderWay = new Map<string, Promise<void>>()
 const syncFailure = signal<SyncFailure | null>(null)
 export const syncResetCount = signal(0)
 let syncGeneration = 0
@@ -353,15 +354,33 @@ export async function perform<Name extends OperationName>(
   }
 }
 
-export async function syncWallet(): Promise<void> {
+// One sync at a time for a wallet and network: a call while one is under way gets that one, so
+// what follows it can wait for it.
+export function syncWallet(): Promise<void> {
   const state = appState.value
   const target = activeSyncTarget.value
+
+  if (!target || !state?.activeWalletId) return Promise.resolve()
+
+  const underWay = syncsUnderWay.get(target)
+
+  if (underWay) return underWay
+
+  const sync = runSync(target, state.activeWalletId, state.settings.network).finally(() => {
+    if (syncsUnderWay.get(target) === sync) syncsUnderWay.delete(target)
+  })
+
+  syncsUnderWay.set(target, sync)
+
+  return sync
+}
+
+async function runSync(
+  target: string,
+  startedWalletId: string,
+  startedNetwork: WalletNetwork,
+): Promise<void> {
   const startedGeneration = syncGeneration
-
-  if (!target || !state?.activeWalletId || syncsInFlight.value.has(target)) return
-
-  const startedWalletId = state.activeWalletId
-  const startedNetwork = state.settings.network
   const tracker: ActiveSync = {
     key: sessionKeys.snapshot(startedWalletId, startedNetwork),
     invalidated: false,
@@ -403,6 +422,7 @@ export function resetSyncTracking(): void {
   syncGeneration += 1
   syncResetCount.value += 1
   syncsInFlight.value = new Set()
+  syncsUnderWay.clear()
   syncFailure.value = null
   activeSyncs.clear()
 }

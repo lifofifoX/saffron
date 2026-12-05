@@ -17,6 +17,7 @@ import type {
   ConsolidationRequest,
   LedgerSigningRequest,
   SendPreview,
+  SendReadAhead,
   WalletNetwork,
 } from '../../shared/wallet-types'
 import { requireActiveSite } from '../provider/connections'
@@ -41,6 +42,7 @@ import { reserveLocalPayouts } from './local-payouts'
 import { signMiniscriptSend } from './miniscript-signing'
 import { ordinalsIndexes } from './ordinals-addresses'
 import { recordPendingSpends, type SpendScope, spentElsewhere } from './pending-spends'
+import { planReadsPreviousTransaction } from './previous-transactions'
 import {
   checkRecipient,
   contactRecipient,
@@ -114,6 +116,24 @@ export async function maximumBitcoin(
   const amount = await maximumBitcoinSend(sync, options)
 
   return { amount: amount === null ? null : amount.toString() }
+}
+
+// Builds the send Review of the form would, and keeps nothing of it, so the funding transactions
+// Review reads are read already (`fetchPreviousTransactions`). It builds nothing for a wallet
+// without a coin whose funding transaction a plan reads, as one of Taproot or miniscript coins
+// alone. A form's secrets stay with it: Review checks them.
+export async function readAheadSend(request: SendReadAhead): Promise<void> {
+  const sync = await recentSyncResult(maximumSyncAgeMilliseconds)
+
+  if (!sync.utxos.some(planReadsPreviousTransaction)) return
+
+  if (request.kind === 'bitcoin') {
+    await planBitcoinSend(sync, { ...request, preimages: null })
+
+    return
+  }
+
+  await planInscriptionSend(sync, { ...request, preimages: null }, 'user')
 }
 
 export async function prepareRefresh(

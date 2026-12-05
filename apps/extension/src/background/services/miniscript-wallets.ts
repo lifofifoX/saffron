@@ -33,7 +33,6 @@ import { firstAddress } from './miniscript-addresses'
 import { analyzeWithoutCaching } from './miniscript-analysis'
 import { ensureMiniscriptEngine } from './miniscript-engine'
 import { withSeed } from './seed-access'
-import { loadSettings } from './settings'
 import { walletKeyNames } from './wallet-key-names'
 import { walletName } from './wallets'
 
@@ -55,7 +54,7 @@ export type ImportSource = {
 // The key a seed offers for its next miniscript wallet, to share with cosigners.
 export async function miniscriptKey(parentWalletId: string): Promise<{ key: string }> {
   const parent = await requireParent(parentWalletId)
-  const network = networks[(await loadSettings()).network]
+  const network = networks[buildNetwork()]
   const path = miniscriptAccountPath(network, parent.nextMiniscriptAccount ?? 0)
 
   return { key: await withSeed(parent.id, (seed) => keyExpressionAt(seed, path, network)) }
@@ -67,7 +66,7 @@ export async function addMiniscriptWallet(options: MiniscriptImport): Promise<Wa
   }
 
   const parent = await requireParent(options.parentWalletId)
-  const networkName = (await loadSettings()).network
+  const networkName = buildNetwork()
   const network = networks[networkName]
   const source = await readImport(options.text, networkName)
   const analysis = await analyzeWithoutCaching(source.descriptor, networkName)

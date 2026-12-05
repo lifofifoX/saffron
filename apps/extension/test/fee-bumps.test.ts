@@ -33,6 +33,7 @@ import {
   ancestorsMessage,
   confirmedMessage,
   descendantsMessage,
+  goneMessage,
 } from '../src/background/services/stuck-transactions'
 import { syncActiveWallet } from '../src/background/services/sync'
 import {
@@ -210,6 +211,51 @@ describe('speeding up a send', () => {
 
     chain.mine()
     await expect(prepareCancel(bump(txid))).rejects.toThrow(confirmedMessage)
+  })
+
+  it('reads the send and its raw form together, and its coins while its outputs are checked', async () => {
+    const coin = chain.fund(await paymentAddress('receive', 0), 100_000n)
+
+    await syncActiveWallet()
+
+    const txid = await sentBitcoin()
+    const asked = (path: string) => chain.requests.some((url) => url.endsWith(path))
+    const transaction = chain.hold(`tx/${txid}`)
+    const outputs = chain.hold(`txs/outspends?txids=${txid}`)
+    const prepared = prepareSpeedUp(bump(txid))
+
+    await transaction.held
+    await vi.waitFor(() => expect(asked(`tx/${txid}/hex`)).toBe(true))
+    transaction.release()
+
+    await outputs.held
+    await vi.waitFor(() => expect(asked(`txs/outspends?txids=${coin.split(':')[0]}`)).toBe(true))
+    outputs.release()
+
+    await expect(prepared).resolves.toBeDefined()
+  })
+
+  it('says a send is gone, or its outputs spent, whatever the read beside that came to', async () => {
+    chain.fund(await paymentAddress('receive', 0), 100_000n)
+    await syncActiveWallet()
+
+    const txid = await sentBitcoin()
+    const outputs = chain.hold(`txs/outspends?txids=${txid}`)
+
+    chain.spendInMempool(`${txid}:0`)
+    chain.setOrdDown(true)
+
+    const spent = prepareSpeedUp(bump(txid))
+
+    spent.catch(() => undefined)
+    await outputs.held
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    outputs.release()
+    await expect(spent).rejects.toThrow(descendantsMessage)
+
+    chain.setOrdDown(false)
+    chain.drop(txid)
+    await expect(prepareSpeedUp(bump(txid))).rejects.toThrow(goneMessage)
   })
 
   it('adds plain bitcoin to a send of everything, never a coin carrying an inscription', async () => {

@@ -11,6 +11,7 @@ import {
   type OutputSpender,
   readCoinAssets,
   TooManyUtxosError,
+  transactionCountOf,
 } from '@saffron/chain'
 import {
   type ChainTip,
@@ -29,7 +30,7 @@ import {
   walletCoin,
 } from '@saffron/core'
 import { needsLockStartTimes } from '@saffron/miniscript'
-import { canFramePreviews } from '../../config/network'
+import { buildNetwork, canFramePreviews } from '../../config/network'
 import { sessionKeys } from '../../shared/storage-keys'
 import { scanLagMilliseconds } from '../../shared/sync-age'
 import type {
@@ -37,7 +38,7 @@ import type {
   WalletNetwork,
   WalletSnapshot,
 } from '../../shared/wallet-types'
-import { storedUsedIndexes } from '../state/address-indexes'
+import { awaitedChangeIndexes, storedUsedIndexes } from '../state/address-indexes'
 import { storeSnapshot } from '../state/snapshot-store'
 import { loadWalletState } from '../state/state-store'
 import {
@@ -75,7 +76,6 @@ import { policySummaryOf } from './policy-summary'
 import { pastRecipients } from './recipient-check'
 import { readOpenings } from './refresh'
 import { onLock, requireSameSession } from './session'
-import { loadSettings } from './settings'
 import { type ProtectedWindowRead, updateAddresses, withProtectedWindowRead } from './shown-address'
 import {
   type BumpContext,
@@ -157,7 +157,7 @@ onEndpointsChanged(() => {
 // that started before an invalidation is never returned, cached or stored.
 export async function syncActiveWallet(): Promise<SyncResult> {
   const record = await requireActiveWallet()
-  const { network } = await loadSettings()
+  const network = buildNetwork()
   const key = accountStateKey(record.id, network)
   const running = inFlight.get(key)
   const current = running?.generation === generation ? running : startSync(key, record, network)
@@ -190,7 +190,7 @@ export function lastSyncResult(): Promise<SyncResult> {
 
 export async function recentSyncResult(maximumAgeMilliseconds: number): Promise<SyncResult> {
   const record = await requireActiveWallet()
-  const { network } = await loadSettings()
+  const network = buildNetwork()
   const cached = results.get(accountStateKey(record.id, network))
 
   if (cached && Date.now() - cached.syncedAt < maximumAgeMilliseconds) return cached
@@ -617,7 +617,16 @@ async function readCoins(
     walletAddresses(record, network),
   ])
   const storedUsed = storedUsedIndexes(accountState)
-  const knownAddresses = usedWalletAddresses(addresses, storedUsed)
+  // The change a broadcast of the wallet's own paid is read with the addresses known used, so the
+  // sync after a send reads once.
+  const awaitedChange = awaitedChangeIndexes(accountState).map((index) => ({
+    index,
+    walletAddress: addresses.payment('change', index),
+  }))
+  const knownAddresses = [
+    ...usedWalletAddresses(addresses, storedUsed),
+    ...awaitedChange.map(({ walletAddress }) => walletAddress),
+  ]
   const readStartedAt = performance.now()
   const [earlyRead, scan] = await Promise.all([
     loadHistories(cache, knownAddresses, esplora),
@@ -628,14 +637,28 @@ async function readCoins(
   ])
   const { used } = scan
   const walletAddressList = usedWalletAddresses(addresses, used)
+  const paidEarly = new Set(
+    earlyRead
+      .filter(({ stats }) => transactionCountOf(stats) > 0)
+      .map(({ walletAddress }) => walletAddress.address),
+  )
+  const readUsed = {
+    ...storedUsed,
+    change: [
+      ...storedUsed.change,
+      ...awaitedChange
+        .filter(({ walletAddress }) => paidEarly.has(walletAddress.address))
+        .map(({ index }) => index),
+    ],
+  }
   // The addresses already known used are read while the scan runs, and a sync shows that read
-  // unless the scan makes it wrong or old. A scan that found another address saw the chain after
-  // the read did: a coin the read lists may since be spent into the new address, and both would
-  // count. A scan that ended long after the read began leaves it older than the sync's end says:
-  // an address answers as it stood when asked, however long another takes to. Every address is
-  // read after the scan then.
+  // unless the scan makes it wrong or old. A scan that found an address the read didn't show used
+  // saw the chain after the read did: a coin the read lists may since be spent into the new
+  // address, and both would count. A scan that ended long after the read began leaves it older
+  // than the sync's end says: an address answers as it stood when asked, however long another
+  // takes to. Every address is read after the scan then.
   const readBesideScan =
-    foundNewlyUsed(storedUsed, used) || scan.endedAt - readStartedAt > scanLagMilliseconds
+    foundNewlyUsed(readUsed, used) || scan.endedAt - readStartedAt > scanLagMilliseconds
       ? await loadHistories(cache, walletAddressList, esplora)
       : earlyRead
   const scope = { walletId: record.id, network: networkName }

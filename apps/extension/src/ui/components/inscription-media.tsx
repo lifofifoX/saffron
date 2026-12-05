@@ -328,7 +328,7 @@ function SandboxFrame({
     )
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     fetchSandboxContent(url, rendering, variant, delivery.request.signal)
       .then((content) => {
         if (delivery.request.signal.aborted) return

@@ -1,9 +1,9 @@
 import type { WalletBackup } from '@saffron/miniscript'
 import { sameWallet } from '../account/wallet-list'
-import { compilePolicy, EngineUnavailableError } from '../engine/engine-client'
+import { EngineUnavailableError } from '../engine/engine-client'
 import type { SetupEvent } from '../events/wallet-events'
 import { restoredCopy } from './restore'
-import { compileTextOf } from './setup-text'
+import type { SetupCompile } from './wallet-setup'
 
 // Whether what a link's events hold is the wallet the account's list keeps a copy of under it. On
 // a relay that lost a wallet's events, whoever holds the link can set up another wallet there, and
@@ -12,18 +12,20 @@ import { compileTextOf } from './setup-text'
 // descriptor, with no chain read that could fail. Still missing keys, only the copy being set up
 // again looks like it: that setup, and the copy's own key in each slot filled so far. Anything
 // else is another wallet, one the engine refuses to compile included. The engine failing itself is
-// no answer, and is thrown on.
+// no answer, and is thrown on. compiled: the setup with these keys (compileOnce), which whoever
+// builds the wallet next compiles no second time.
 export async function isKeptWallet(
   kept: WalletBackup,
   setup: SetupEvent,
   slotKeys: readonly (string | null)[],
+  compiled: SetupCompile | null,
 ): Promise<boolean> {
   try {
-    const keys = slotKeys.flatMap((key) => (key === null ? [] : [key]))
+    if (!compiled) return await isBeingSetUpAgain(kept, setup, slotKeys)
 
-    return keys.length === slotKeys.length
-      ? await buildsKeptWallet(kept, setup, keys)
-      : await isBeingSetUpAgain(kept, setup, slotKeys)
+    const { descriptor } = await compiled()
+
+    return sameWallet(kept, { network: setup.network, descriptor })
   } catch (error) {
     if (error instanceof EngineUnavailableError) throw error
 
@@ -36,21 +38,6 @@ export async function isKeptWallet(
 // taken, like one that holds another wallet. skipped: events the portal couldn't read.
 export function isTakenWithoutSetup(readable: number, skipped: number): boolean {
   return readable + skipped > 0
-}
-
-async function buildsKeptWallet(
-  kept: WalletBackup,
-  setup: SetupEvent,
-  keys: string[],
-): Promise<boolean> {
-  const { descriptor } = await compilePolicy({
-    text: compileTextOf(setup.text),
-    keys,
-    context: setup.context,
-    network: setup.network,
-  })
-
-  return sameWallet(kept, { network: setup.network, descriptor })
 }
 
 async function isBeingSetUpAgain(

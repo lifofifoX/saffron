@@ -1,7 +1,7 @@
 import { signal } from '@preact/signals'
 import { Notice } from '@saffron/ui'
 import type { ComponentType } from 'preact'
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { errorMessage } from '../stores/app'
 import { Screen } from './screen'
 
@@ -60,7 +60,8 @@ export function lazyScreen<Props extends object>(
       }
     }, [loadingCode])
 
-    useEffect(() => {
+    // The code is asked for as the screen is put on the page, not a paint later.
+    useLayoutEffect(() => {
       if (loaded) {
         if (Component !== loaded) setComponent(() => loaded)
         return
@@ -91,6 +92,17 @@ export function lazyScreen<Props extends object>(
       await loadOnce()
     },
   })
+}
+
+// Loads screens' code while the page has nothing else to do, so each shows as it is opened, with
+// no empty page before it. A load that fails here says so when its screen is shown, which loads it
+// again.
+export function loadWhenIdle(screens: readonly Loadable[]): () => void {
+  const idle = requestIdleCallback(() => {
+    for (const screen of screens) screen.load().catch(() => undefined)
+  })
+
+  return () => cancelIdleCallback(idle)
 }
 
 function FailedLoad({ message, leave }: { message: string; leave: (() => Promise<void>) | null }) {
