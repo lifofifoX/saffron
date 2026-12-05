@@ -2,6 +2,9 @@
 
 COMPOSE_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/compose.yaml"
 SYNC_TIMEOUT_SECONDS="${SYNC_TIMEOUT_SECONDS:-180}"
+ORD_WALLET_TIMEOUT_SECONDS="${ORD_WALLET_TIMEOUT_SECONDS:-180}"
+# One file for each compose project, under /tmp so that every checkout of the repo shares it.
+ORD_WALLET_LOCK="/tmp/saffron-regtest-ord-wallet${COMPOSE_PROJECT_NAME:+-$COMPOSE_PROJECT_NAME}.lock"
 
 compose() {
   docker compose -f "$COMPOSE_FILE" "$@"
@@ -70,14 +73,33 @@ mine_blocks() {
   miner_cli generatetoaddress "$1" "$address" >/dev/null
 }
 
-# Usage: wait_for_sync esplora ord — blocks until each indexer reports bitcoind's height.
+# ord's wallet opens its database for one command at a time, and an inscribe's change is a coin it
+# can spend again only once a block confirms it, so the scripts that use the wallet take turns.
+# A script holds the lock until it exits, however it ends, and a script it runs shares its turn.
+lock_ord_wallet() {
+  if [ -n "${ORD_WALLET_LOCKED:-}" ]; then
+    return
+  fi
+
+  exec 9>>"$ORD_WALLET_LOCK"
+
+  if ! perl -MFcntl=:flock -e '$SIG{ALRM} = sub { exit 1 }; alarm shift; open(LOCK, ">&=", 9) && flock(LOCK, LOCK_EX) or exit 1' "$ORD_WALLET_TIMEOUT_SECONDS"; then
+    echo "timed out waiting for the ord wallet, which another script holds ($ORD_WALLET_LOCK)" >&2
+    return 1
+  fi
+
+  export ORD_WALLET_LOCKED=1
+}
+
+# Usage: wait_for_sync esplora ord — blocks until each indexer has reached the height bitcoind had
+# at the call. A block another run mines meanwhile takes an indexer past it, which counts too.
 wait_for_sync() {
   local target deadline service height
   target="$(bitcoind_height)"
   deadline=$((SECONDS + SYNC_TIMEOUT_SECONDS))
 
   for service in "$@"; do
-    until height="$("${service}_height" 2>/dev/null)" && [ "$height" = "$target" ]; do
+    until height="$("${service}_height" 2>/dev/null)" && [ "$height" -ge "$target" ] 2>/dev/null; do
       if [ "$SECONDS" -ge "$deadline" ]; then
         echo "timed out waiting for $service to reach height $target (at ${height:-unknown})" >&2
         return 1

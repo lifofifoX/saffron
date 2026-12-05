@@ -14,6 +14,8 @@ scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 source "$scripts/lib.sh"
 
+lock_ord_wallet
+
 if [ "$#" -eq 3 ]; then
   parent_id="$3"
 else

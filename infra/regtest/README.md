@@ -28,9 +28,16 @@ scripts/status.sh                     # bitcoind, esplora and ord heights
 scripts/cli.sh <command> [args...]    # bitcoin-cli against the node, e.g. -rpcwallet=miner getbalance
 ```
 
-`mine.sh` and `fund.sh` return only once Esplora and ord have caught up to bitcoind's tip, and `inscribe.sh` once ord has (override the wait with `SYNC_TIMEOUT_SECONDS`, default 180).
+`mine.sh` and `fund.sh` return only once Esplora and ord have reached the height bitcoind had after their block, and `inscribe.sh` once ord has (override the wait with `SYNC_TIMEOUT_SECONDS`, default 180).
 `inscribe.sh` creates the `ord` wallet and tops it up from the miner when needed.
 ord picks the content type from the file extension.
+
+Several test runs can use the stack at once.
+A block that another run mines takes the indexers past the height a script waits for, and that ends its wait too.
+ord's wallet opens its database for one command at a time, and it can spend an inscribe's change again only once a block confirms it.
+So `inscribe.sh`, `inscribe-child.sh` and `transfer-inscription.sh` take turns: each holds a lock on `/tmp/saffron-regtest-ord-wallet.lock` until it exits, and waits for it for up to `ORD_WALLET_TIMEOUT_SECONDS` (default 180).
+A stack under a `COMPOSE_PROJECT_NAME` of its own has a lock of its own, with that name before `.lock`.
+The lock is the file's `flock`, taken with `perl`, so it goes when its script does, however that ends.
 
 The ord container takes its settings from `ORD_*` env vars, so ad-hoc commands work directly from the repo root:
 
