@@ -130,7 +130,11 @@ function builtWallet(): BuiltWallet {
 
   const { analysis } = testWallet('pk(@0)', [accountKey(0)])
 
-  return { analysis, backup: { contents: 'QklQMTM4AQ' } } as BuiltWallet
+  return {
+    analysis,
+    backup: { contents: 'QklQMTM4AQ' },
+    record: { createdAtHeight: 100 },
+  } as BuiltWallet
 }
 
 // Esplora's answer to a broadcast its node took: the transaction's ID.
@@ -719,13 +723,13 @@ describe('looking a backup up on chain', () => {
     inscribed(writtenBackup(analysis, [first as Uint8Array]), tags)
     serveFiled(tags)
 
-    expect(await walletBackupOnChain(analysis, 'regtest')).toBeNull()
+    expect(await walletBackupOnChain(analysis, 'regtest', 100)).toBeNull()
 
     const kept = inscribed(backupOf(analysis), tags)
 
     serveFiled(tags)
 
-    expect(await walletBackupOnChain(analysis, 'regtest')).toBe(kept)
+    expect(await walletBackupOnChain(analysis, 'regtest', 100)).toBe(kept)
   })
 
   // The index files a reveal as soon as it is broadcast, and one in the mempool can still be
@@ -737,12 +741,12 @@ describe('looking a backup up on chain', () => {
 
     serveFiled(tags)
 
-    expect(await walletBackupOnChain(analysis, 'regtest')).toBeNull()
+    expect(await walletBackupOnChain(analysis, 'regtest', 100)).toBeNull()
 
     inBlocks.add(backupInscriptionTxid(waiting) ?? '')
     serveFiled(tags)
 
-    expect(await walletBackupOnChain(analysis, 'regtest')).toBe(waiting)
+    expect(await walletBackupOnChain(analysis, 'regtest', 100)).toBe(waiting)
   })
 })
 

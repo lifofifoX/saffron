@@ -40,15 +40,17 @@ const saffronNetworks = { mainnet: 'livenet', regtest: 'regtest' } as const
 const commitWaitMilliseconds = 30_000
 const commitPollMilliseconds = 1_000
 
-// The inscription that keeps this wallet's backup on chain, in a block, or null.
+// The inscription that keeps this wallet's backup on chain, in a block, or null. createdAtHeight
+// is the wallet's own, which the backup this page inscribes names too.
 export async function walletBackupOnChain(
   analysis: WalletAnalysis,
   network: MiniscriptNetwork,
+  createdAtHeight: number,
 ): Promise<string | null> {
   const tags = backupLookupTags(analysis, network)
   const found = await findBackups(relayOrigin(), network, tags, esploraOf(network))
 
-  return keptBackup(found, analysis, network)
+  return keptBackup(found, analysis, network, createdAtHeight)
 }
 
 // What this browser knows of a backup that isn't in a block yet: its reveal is out, Saffron

@@ -97,16 +97,20 @@ export function backupLookupTags(analysis: WalletAnalysis, network: MiniscriptNe
 }
 
 // Of the backups found on chain, the one that keeps this wallet for every member: each of its keys
-// restores the wallet from it. Anyone who knows the keys can write a backup and file it under
-// their tags, so whatever else is filed there is another wallet's, or a backup written for some of
-// its keys alone, which leaves the others without one.
+// restores the wallet from it, made no later than this copy of the wallet says. Anyone who knows
+// the keys can write a backup and file it under their tags, so whatever else is filed there is
+// another wallet's, a backup written for some of its keys alone, which leaves the others without
+// one, or one naming a later block, from which a rescan misses the wallet's earlier coins.
 export function keptBackup(
   found: readonly FoundBackup[],
   analysis: WalletAnalysis,
   network: MiniscriptNetwork,
+  createdAtHeight: number,
 ): string | null {
   const kept = found.find((backup) =>
-    analysis.keys.every((key) => key.unspendable || restoresFrom(backup, key, analysis, network)),
+    analysis.keys.every(
+      (key) => key.unspendable || restoresFrom(backup, key, analysis, network, createdAtHeight),
+    ),
   )
 
   return kept?.inscriptionId ?? null
@@ -115,12 +119,16 @@ export function keptBackup(
 // Whether a key of the wallet finds this backup and restores the wallet from it as Saffron restores
 // one from a backup: the index files it under the key's tag, the key alone opens it to this wallet
 // on this network with a name for each key, and it names the key's path unless BIP138 leaves that
-// out as a common one.
+// out as a common one. For a wallet already held, the backup also names no later block than the
+// copy held does, createdAtHeight. An earlier one only makes a rescan longer, and copies of one
+// wallet differ: one added from its descriptor says 0. Null for a wallet Saffron is yet to restore,
+// which has no block to hold the backup's to.
 export function restoresFrom(
   { text, filedUnder }: FoundBackup,
   key: WalletKey,
   analysis: WalletAnalysis,
   network: MiniscriptNetwork,
+  createdAtHeight: number | null,
 ): boolean {
   try {
     const publicKey = extendedKeyPublicKey(key.extendedKey, networks[network])
@@ -130,6 +138,7 @@ export function restoresFrom(
     const opened = openBackup(text, [publicKey])
 
     if (opened?.descriptor !== analysis.descriptor || opened.network !== network) return false
+    if (createdAtHeight !== null && opened.createdAtHeight > createdAtHeight) return false
 
     checkKeyNames(opened.keyNames, analysis)
 

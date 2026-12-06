@@ -268,8 +268,8 @@ describe('backups on chain', () => {
       { inscriptionId: 'own', text: backupOf(analysis), filedUnder },
     ]
 
-    expect(keptBackup(found, analysis, 'regtest')).toBe('own')
-    expect(keptBackup(found.slice(0, 2), analysis, 'regtest')).toBeNull()
+    expect(keptBackup(found, analysis, 'regtest', 120)).toBe('own')
+    expect(keptBackup(found.slice(0, 2), analysis, 'regtest', 120)).toBeNull()
     expect(openFoundBackup('QklQMTM4not a backup', [])).toBeNull()
   })
 
@@ -283,13 +283,36 @@ describe('backups on chain', () => {
       { inscriptionId: 'written', text: writtenBackup(analysis, { publicKeys }), filedUnder },
     ]
 
-    expect(keptBackup(openedBy([first as Uint8Array]), analysis, 'regtest')).toBeNull()
+    expect(keptBackup(openedBy([first as Uint8Array]), analysis, 'regtest', 120)).toBeNull()
     expect(
-      keptBackup(openedBy([first as Uint8Array, second as Uint8Array]), analysis, 'regtest'),
+      keptBackup(openedBy([first as Uint8Array, second as Uint8Array]), analysis, 'regtest', 120),
     ).toBeNull()
-    expect(keptBackup(openedBy(openingPublicKeys(analysis, 'regtest')), analysis, 'regtest')).toBe(
-      'written',
-    )
+    expect(
+      keptBackup(openedBy(openingPublicKeys(analysis, 'regtest')), analysis, 'regtest', 120),
+    ).toBe('written')
+  })
+
+  // A rescan from a later block than the wallet was made at misses the coins before it. An earlier
+  // one finds them all, and a copy of the wallet added from its descriptor says 0.
+  it('keeps no backup naming a later block than the wallet was made at', () => {
+    const analysis = wallet()
+    const publicKeys = openingPublicKeys(analysis, 'regtest')
+    const filedUnder = backupLookupTags(analysis, 'regtest')
+    const naming = (createdAtHeight: number) => {
+      const details = { ...detailsOf(analysis), createdAtHeight }
+
+      return [
+        {
+          inscriptionId: 'written',
+          text: writtenBackup(analysis, { publicKeys, details }),
+          filedUnder,
+        },
+      ]
+    }
+
+    expect(keptBackup(naming(121), analysis, 'regtest', 120)).toBeNull()
+    expect(keptBackup(naming(120), analysis, 'regtest', 120)).toBe('written')
+    expect(keptBackup(naming(0), analysis, 'regtest', 120)).toBe('written')
   })
 
   it("keeps no backup the index files under only some of the wallet's keys' tags", () => {
@@ -299,8 +322,8 @@ describe('backups on chain', () => {
       { inscriptionId: 'own', text: backupOf(analysis), filedUnder },
     ]
 
-    expect(keptBackup(filed(tags.slice(1)), analysis, 'regtest')).toBeNull()
-    expect(keptBackup(filed([...tags].reverse()), analysis, 'regtest')).toBe('own')
+    expect(keptBackup(filed(tags.slice(1)), analysis, 'regtest', 120)).toBeNull()
+    expect(keptBackup(filed([...tags].reverse()), analysis, 'regtest', 120)).toBe('own')
   })
 
   // A lookup never fails on what it found, whatever a wallet's keys are: a key no key derives from,
@@ -320,7 +343,7 @@ describe('backups on chain', () => {
     const filedUnder = backupLookupTags(wallet(), 'regtest')
     const found = [{ inscriptionId: 'filed', text: backupOf(wallet()), filedUnder }]
 
-    expect(keptBackup(found, analysis, 'regtest')).toBeNull()
+    expect(keptBackup(found, analysis, 'regtest', 120)).toBeNull()
   })
 
   // Saffron's Restore refuses each of these, so the member whose phrase finds one is stuck.
@@ -333,7 +356,7 @@ describe('backups on chain', () => {
     const publicKeys = openingPublicKeys(analysis, 'regtest')
     const filedUnder = backupLookupTags(analysis, 'regtest')
     const kept = (text: string) =>
-      keptBackup([{ inscriptionId: 'written', text, filedUnder }], analysis, 'regtest')
+      keptBackup([{ inscriptionId: 'written', text, filedUnder }], analysis, 'regtest', 120)
     const details = detailsOf(analysis)
     const derivationPaths = ["m/87'/1'/12'"]
 

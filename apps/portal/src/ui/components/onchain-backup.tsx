@@ -44,7 +44,7 @@ export function OnChainBackup({
   async function lookUp(): Promise<string | null> {
     const finished = await finishBackup(analysis.checksum, network, 0)
 
-    return finished ?? (await walletBackupOnChain(analysis, network))
+    return finished ?? (await walletBackupOnChain(analysis, network, wallet.record.createdAtHeight))
   }
 
   useEffect(() => {

@@ -45,7 +45,9 @@ export async function walletBackupOnChain(
   const portal = record.inviteLink ? portalOf(record.inviteLink) : await defaultPortal()
   const found = await findBackups(portal, record.network, tags, esplora)
 
-  return { inscriptionId: keptBackup(found, analysis, record.network) }
+  return {
+    inscriptionId: keptBackup(found, analysis, record.network, record.createdAtHeight),
+  }
 }
 
 // The miniscript wallets Saffron lacks that a key of this seed restores from a backup on chain: its
@@ -96,14 +98,15 @@ export async function seedBackupsOnChain(
 }
 
 // The backup was found under the seed's tags alone, so a key that restores the wallet from it is
-// one of the seed's.
+// one of the seed's. Saffron lacks the wallet, so it has no block of its own to hold the backup's
+// to.
 function restoredBySeed(
   backup: FoundBackup,
   analysis: WalletAnalysis,
   network: WalletNetwork,
 ): boolean {
   return analysis.keys.some(
-    (key) => !key.unspendable && restoresFrom(backup, key, analysis, network),
+    (key) => !key.unspendable && restoresFrom(backup, key, analysis, network, null),
   )
 }
 
