@@ -82,16 +82,14 @@ export function backupCommit(
   return { address: commitment.address, amount: feeForVirtualSize(vsize, feeRate) + burnAmount }
 }
 
-let utf8Encoder: TextEncoder | null = null
-
 // The reveal spends the commit's coin whole: what the burned coin doesn't keep is its fee.
 export function backupReveal(
   source: BackupSource,
   commit: CommitCoin,
 ): { hex: string; inscriptionId: string } {
   const commitment = commitmentOf(source)
-  const transaction = revealTransaction(commitment, commit, new Uint8Array(schnorrSignatureLength))
-  const sighash = transaction.preimageWitnessV1(
+  const unsigned = revealTransaction(commitment, commit, new Uint8Array(schnorrSignatureLength))
+  const sighash = unsigned.preimageWitnessV1(
     0,
     [commitment.script],
     SigHash.DEFAULT,
@@ -100,16 +98,9 @@ export function backupReveal(
     commitment.leaf,
     commitment.leafVersion,
   )
+  const signed = revealTransaction(commitment, commit, schnorr.sign(sighash, source.revealKey))
 
-  transaction.updateInput(0, {
-    finalScriptWitness: [
-      schnorr.sign(sighash, source.revealKey),
-      commitment.leaf,
-      commitment.controlBlock,
-    ],
-  })
-
-  return { hex: hex.encode(transaction.extract()), inscriptionId: `${transaction.id}i0` }
+  return { hex: hex.encode(signed.extract()), inscriptionId: `${signed.id}i0` }
 }
 
 // The backup a reveal inscribed and burned, or null for any other transaction.
@@ -129,15 +120,11 @@ export function readBackupInscription(source: string | Transaction): BackupInscr
   if (!envelope) return null
 
   const { contentType, metaprotocol, metadata, body } = envelope.inscription
-
-  if (contentType !== backupContentType || metaprotocol !== saffronMetaprotocol) return null
-
   const tags = decodeByteStrings(metadata)
-
-  if (!tags || tags.length === 0 || tags.some((tag) => tag.length !== tagLength)) return null
-
   const text = utf8Text(body)
 
+  if (contentType !== backupContentType || metaprotocol !== saffronMetaprotocol) return null
+  if (!tags || tags.length === 0 || tags.some((tag) => tag.length !== tagLength)) return null
   if (text === null) return null
 
   return { text, tags: tags.map((tag) => hex.encode(tag)) }
@@ -157,13 +144,12 @@ type Commitment = {
 }
 
 function commitmentOf({ revealKey, text, tags, network }: BackupSource): Commitment {
-  utf8Encoder ??= new TextEncoder()
   const publicKey = schnorr.getPublicKey(revealKey)
   const leaf = envelopeScript(publicKey, {
     contentType: backupContentType,
     metaprotocol: saffronMetaprotocol,
     metadata: encodeByteStrings(tags.map((tag) => hex.decode(tag))),
-    body: utf8Encoder.encode(text),
+    body: new TextEncoder().encode(text),
   })
   const payment = p2tr(publicKey, { script: leaf }, network.addressFormat, true)
   const [controlBlock, scriptWithVersion] = payment.tapLeafScript?.[0] ?? []

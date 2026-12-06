@@ -28,16 +28,13 @@ export async function coinsSpentInMempool(
   outpoints: readonly string[],
   { addresses, tipHeight, readsLockStarts, network, spender: only }: SpentCoinOptions,
 ): Promise<WalletUtxo[]> {
+  const own = new Map(addresses.map((address) => [address.address, address]))
   const spenders = await esplora.outputSpenders([...new Set(outpoints)])
   const spentInMempool = [...spenders].flatMap(([outpoint, spender]) =>
     spender !== null && spender.blockHeight === null && (!only || spender.txid === only)
       ? [outpoint]
       : [],
   )
-
-  if (spentInMempool.length === 0) return []
-
-  const own = new Map(addresses.map((address) => [address.address, address]))
   const fundingTxids = [...new Set(spentInMempool.map((outpoint) => outpoint.split(':')[0] ?? ''))]
   const fundings = new Map(
     await mapWithConcurrency(

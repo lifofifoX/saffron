@@ -1,6 +1,6 @@
 import { hex } from '@scure/base'
 import { Transaction } from '@scure/btc-signer'
-import { decodeAddressScript } from '../addresses/parse'
+import { parseAddress } from '../addresses/parse'
 import { addressOfScript } from '../addresses/script-address'
 import type { BitcoinNetwork } from '../networks'
 import {
@@ -61,7 +61,7 @@ export function planFromTransaction(check: TransactionCheck): CheckedTransaction
   const virtualSize = estimateVirtualSize({
     inputs: inputs.map((input) => input.spend),
     outputTypes: outputs.planned.map(
-      (output) => decodeAddressScript(output.address, check.network).outputType,
+      (output) => parseAddress(output.address, check.network).outputType,
     ),
   })
 

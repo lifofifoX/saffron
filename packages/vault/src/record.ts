@@ -4,11 +4,10 @@ import { base64ByteLength, isBase64Url } from './encoding'
 import { TamperedVaultError } from './errors'
 import { isObject } from './guards'
 import { isKdfParameters } from './kdf'
-import { prfSaltLength } from './rules'
 import type { PasskeyEnvelope, PasswordEnvelope, VaultRecord } from './types'
 
-export { prfSaltLength }
 export const vaultIdLength = 16
+export const prfSaltLength = 32
 
 const vaultIdPattern = new RegExp(`^[0-9a-f]{${vaultIdLength * 2}}$`)
 

@@ -116,25 +116,6 @@ describe('protection in single-address wallets', () => {
   })
 })
 
-describe('isProtected', () => {
-  it('holds exactly when a reason does, for every role, spend, cargo and lock', () => {
-    const roles = ['ordinals', 'receive', 'change', 'single'] as const
-    const spends = [keySpend(keys.receive), scriptSpend]
-
-    for (const role of roles) {
-      for (const spend of spends) {
-        for (const inscriptions of [[], [inscriptionId(9)]]) {
-          const utxo = walletUtxo(1, keys.receive, 10_000n, { role, spend, inscriptions })
-
-          for (const context of [noLocks, { lockedOutpoints: new Set([outpointOf(utxo)]) }]) {
-            expect(isProtected(utxo, context)).toBe(protectionReasons(utxo, context).length > 0)
-          }
-        }
-      }
-    }
-  })
-})
-
 describe('isSpendable', () => {
   it('admits a confirmed unprotected UTXO', () => {
     expect(isSpendable(walletUtxo(1, keys.receive, 10_000n), atTip, 5)).toBe(true)

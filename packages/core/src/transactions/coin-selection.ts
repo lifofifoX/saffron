@@ -1,4 +1,4 @@
-import { decodeAddressScript } from '../addresses/parse'
+import { parseAddress } from '../addresses/parse'
 import type { BitcoinNetwork } from '../networks'
 import { outpointOf, uniqueByOutpoint, type WalletUtxo } from '../utxos/types'
 import { dustLimitFor, sumValues } from './amounts'
@@ -54,10 +54,10 @@ export function selectCoins(options: CoinSelectionOptions): CoinSelection {
   let outputsWeight = 0
 
   for (const output of options.outputs) {
-    outputsWeight += outputWeights[decodeAddressScript(output.address, options.network).outputType]
+    outputsWeight += outputWeights[parseAddress(output.address, options.network).outputType]
   }
 
-  const changeType = decodeAddressScript(options.changeAddress, options.network).outputType
+  const changeType = parseAddress(options.changeAddress, options.network).outputType
   const target: SelectionTarget = {
     amount: sumValues(options.outputs),
     outputCount: options.outputs.length,
@@ -100,10 +100,7 @@ export function selectCoins(options: CoinSelectionOptions): CoinSelection {
 
     if (total < target.amount + lastFee) continue
 
-    const inputs =
-      candidateCount === 0
-        ? [...options.requiredInputs]
-        : [...options.requiredInputs, ...pool.slice(0, candidateCount)]
+    const inputs = [...options.requiredInputs, ...pool.slice(0, candidateCount)]
     const withChangeSize = virtualSizeOf(
       weightFromTotals(
         inputCount,
@@ -139,8 +136,11 @@ function fundingPool(requiredInputs: WalletUtxo[], candidates: WalletUtxo[]): Wa
 
 export function largestFirst(first: WalletUtxo, second: WalletUtxo): number {
   if (first.value !== second.value) return first.value > second.value ? -1 : 1
-  if (first.txid !== second.txid) return first.txid < second.txid ? -1 : 1
-  if (first.vout === second.vout) return 0
 
-  return String(first.vout) < String(second.vout) ? -1 : 1
+  const firstOutpoint = outpointOf(first)
+  const secondOutpoint = outpointOf(second)
+
+  if (firstOutpoint === secondOutpoint) return 0
+
+  return firstOutpoint < secondOutpoint ? -1 : 1
 }

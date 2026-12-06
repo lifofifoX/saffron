@@ -105,17 +105,10 @@ export function parseCollectionCatalog(text: string): CollectionCatalog | null {
   if (!isVersion(version) || !isCount(asOf)) return null
   if (!Array.isArray(collections) || collections.length > maximumCollections) return null
 
-  const summaries: CollectionSummary[] = []
-  const slugs = new Set<string>()
+  const summaries = collections.flatMap((collection) => summaryOf(collection) ?? [])
+  const slugs = new Set(summaries.map((summary) => summary.slug))
 
-  for (const collection of collections) {
-    const summary = summaryOf(collection)
-
-    if (!summary || slugs.has(summary.slug)) return null
-
-    slugs.add(summary.slug)
-    summaries.push(summary)
-  }
+  if (summaries.length !== collections.length || slugs.size !== summaries.length) return null
 
   return { version, asOf, collections: summaries }
 }
@@ -139,17 +132,9 @@ export function parseMembersRequest(text: string): MemberLookup[] | null {
   if (!Array.isArray(inscriptions)) return null
   if (inscriptions.length === 0 || inscriptions.length > maximumMemberLookups) return null
 
-  const lookups: MemberLookup[] = []
+  const lookups = inscriptions.flatMap((inscription) => lookupOf(inscription) ?? [])
 
-  for (const inscription of inscriptions) {
-    const lookup = lookupOf(inscription)
-
-    if (!lookup) return null
-
-    lookups.push(lookup)
-  }
-
-  return lookups
+  return lookups.length === inscriptions.length ? lookups : null
 }
 
 // The catalog, as long as its floors are current. The API's own words never reach the screen.

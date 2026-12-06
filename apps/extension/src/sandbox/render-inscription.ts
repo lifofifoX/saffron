@@ -55,8 +55,6 @@ function contentElement(document: Document, content: ShownContent): HTMLElement 
   return rasterElement(document, content)
 }
 
-let utf8Decoder: TextDecoder | null = null
-
 // Raster images stay an <img>, so GIF, APNG and WebP animate.
 function rasterElement(document: Document, { bytes, variant }: ByteContent) {
   const image = document.createElement('img')
@@ -78,9 +76,8 @@ function textElement(document: Document, { bytes, variant }: ByteContent) {
   const text = document.createElement('p')
   const overflow = variant === 'full' ? 'overflow-auto' : 'overflow-hidden'
 
-  utf8Decoder ??= new TextDecoder()
   text.className = overflow
-  text.textContent = utf8Decoder.decode(bytes).slice(0, textPreviewCharacters[variant])
+  text.textContent = new TextDecoder().decode(bytes).slice(0, textPreviewCharacters[variant])
 
   return text
 }

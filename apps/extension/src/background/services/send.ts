@@ -230,8 +230,6 @@ export async function confirmPlan(
     origin === undefined
       ? undefined
       : () => requireActiveSite(pending.walletId, pending.network, origin)
-  const clientsPromise = chainClients(pending.network)
-  clientsPromise.catch(() => undefined)
   const signed =
     record.kind === 'miniscript'
       ? await signMiniscriptSend(record, pending, lockedSince, requireGrant)
@@ -239,7 +237,7 @@ export async function confirmPlan(
         ? ledgerSignedTransaction(pending, signatures)
         : await signWithWallet(record, pending, lockedSince, requireGrant)
 
-  const { esplora } = await clientsPromise
+  const { esplora } = await chainClients(pending.network)
   await reserveLocalPayouts(pending.network, pending.plan.outputs, lockedSince)
   if (requireGrant) await requireGrant()
   else if ((await requireActiveWallet()).id !== record.id)

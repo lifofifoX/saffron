@@ -29,15 +29,8 @@ export type AddressHistory = CachedHistory & { walletAddress: WalletAddress }
 
 type HistoryCache = Map<string, CachedHistory>
 
-// `unsaved` says the cache holds a read that session storage doesn't. `encodedReads` holds each
-// address's serialized `[address, history]` JSON pair so updating one address doesn't re-encode
-// every unchanged read.
-type LiveCache = {
-  scope: string
-  histories: Promise<HistoryCache>
-  encodedReads: Map<string, string>
-  unsaved: boolean
-}
+// `unsaved` says the cache holds a read that session storage doesn't.
+type LiveCache = { scope: string; histories: Promise<HistoryCache>; unsaved: boolean }
 
 export type TakenCache = { live: LiveCache; histories: HistoryCache; lockedSince: () => boolean }
 
@@ -173,29 +166,6 @@ export function loadHistories(
   })
 }
 
-// Single pass over every listed transaction's inputs: the outpoints any listed transaction spends,
-// and the txids of any pair that spends the same coin.
-export function listedInputSpenders(listed: ReadonlyMap<string, EsploraTransaction>): {
-  spenders: Map<string, string>
-  rivals: Set<string>
-} {
-  const spenders = new Map<string, string>()
-  const rivals = new Set<string>()
-
-  for (const { txid, inputs } of listed.values()) {
-    for (const { outpoint } of inputs) {
-      if (outpoint === null) continue
-
-      const other = spenders.get(outpoint)
-
-      if (other === undefined) spenders.set(outpoint, txid)
-      else rivals.add(other).add(txid)
-    }
-  }
-
-  return { spenders, rivals }
-}
-
 // The coins the reads count that are spent, by outpoint. Each address is read at its own moment,
 // so a coin that moved between two of the wallet's addresses meanwhile can be in the read of the
 // address it left, made before, while what it paid is in the read of the address it reached, made
@@ -207,8 +177,15 @@ export async function countedSpentCoins(
   coins: readonly EsploraUtxo[],
   esplora: EsploraClient,
   listed: ReadonlyMap<string, EsploraTransaction> = listedTransactionMap(histories),
-  spentByListed: { has(outpoint: string): boolean } = listedInputSpenders(listed).spenders,
 ): Promise<Set<string>> {
+  const spentByListed = new Set<string>()
+
+  for (const { inputs } of listed.values()) {
+    for (const { outpoint } of inputs) {
+      if (outpoint !== null) spentByListed.add(outpoint)
+    }
+  }
+
   const counted: string[] = []
   const spent = new Set<string>()
 
@@ -240,7 +217,21 @@ export function rivalTransactions(
   histories: readonly AddressHistory[],
   listed: ReadonlyMap<string, EsploraTransaction> = listedTransactionMap(histories),
 ): Set<string> {
-  return listedInputSpenders(listed).rivals
+  const spenders = new Map<string, string>()
+  const rivals = new Set<string>()
+
+  for (const { txid, inputs } of listed.values()) {
+    for (const { outpoint } of inputs) {
+      if (outpoint === null) continue
+
+      const other = spenders.get(outpoint)
+
+      if (other === undefined) spenders.set(outpoint, txid)
+      else rivals.add(other).add(txid)
+    }
+  }
+
+  return rivals
 }
 
 // The transactions the reads list, each once by txid: one that spends from several of the wallet's
@@ -276,10 +267,7 @@ export function forgetReads(
         rivals.has(txid) || inputs.some(({ outpoint }) => outpoint !== null && spent.has(outpoint)),
     )
 
-    if (listsSpent || listsDisputed) {
-      cache.histories.delete(walletAddress.address)
-      cache.live.encodedReads.delete(walletAddress.address)
-    }
+    if (listsSpent || listsDisputed) cache.histories.delete(walletAddress.address)
   }
 }
 
@@ -292,7 +280,6 @@ export function acceptCoins(cache: TakenCache, histories: readonly AddressHistor
     if (newCoins.length === 0 || cached?.utxos !== utxos) continue
 
     cache.histories.set(walletAddress.address, { ...cached, newCoins: [] })
-    cache.live.encodedReads.delete(walletAddress.address)
     cache.live.unsaved = true
   }
 }
@@ -316,12 +303,7 @@ export async function saveReads(cache: TakenCache): Promise<void> {
 
 // A failed read of storage isn't kept, so the next sync reads it again.
 function takeKeptReads(scope: string): LiveCache {
-  const taken: LiveCache = {
-    scope,
-    histories: readKeptReads(scope),
-    encodedReads: new Map(),
-    unsaved: false,
-  }
+  const taken: LiveCache = { scope, histories: readKeptReads(scope), unsaved: false }
 
   taken.histories.catch(() => {
     if (live === taken) live = null
@@ -352,13 +334,7 @@ async function keepReads(cache: TakenCache): Promise<void> {
   let totalLength = header.length + 2
 
   for (const [address, history] of cache.histories) {
-    let pair = cache.live.encodedReads.get(address)
-
-    const cached = pair !== undefined
-
-    if (pair === undefined) {
-      pair = `[${JSON.stringify(address)},${JSON.stringify(serializeHistory(history))}]`
-    }
+    const pair = `[${JSON.stringify(address)},${JSON.stringify(serializeHistory(history))}]`
 
     totalLength += pair.length + (pairs.length > 0 ? 1 : 0)
 
@@ -367,7 +343,6 @@ async function keepReads(cache: TakenCache): Promise<void> {
       return
     }
 
-    if (!cached) cache.live.encodedReads.set(address, pair)
     pairs.push(pair)
   }
 
@@ -446,7 +421,6 @@ async function loadHistory(
   }
 
   cache.histories.set(address, history)
-  cache.live.encodedReads.delete(address)
   cache.live.unsaved = true
 
   return history

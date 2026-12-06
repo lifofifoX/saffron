@@ -55,8 +55,11 @@ export async function readWallet(
   { esplora, ord }: ChainReaders,
 ): Promise<WalletRead> {
   const lanes = derivedLanes(analysis.descriptor, network)
+
+  await lanes.derive('receive', [ordinalsIndex])
+
   const [receive, change] = await Promise.all([
-    usedOnLane(esplora, lanes, 'receive', [ordinalsIndex]),
+    usedOnLane(esplora, lanes, 'receive'),
     usedOnLane(esplora, lanes, 'change'),
   ])
   const used: UsedIndexes = { receive, change, ordinals: [] }
@@ -80,17 +83,14 @@ export async function readWallet(
 
     return { address, utxos, transactions }
   })
-  const coinbases = new Set<string>()
-  const unspent: { address: CoinAddress; utxo: (typeof histories)[number]['utxos'][number] }[] = []
-
-  for (const { address, utxos, transactions } of histories) {
-    for (const transaction of transactions) {
-      if (transaction.isCoinbase) coinbases.add(transaction.txid)
-    }
-
-    for (const utxo of utxos) unspent.push({ address, utxo })
-  }
-
+  const coinbases = new Set(
+    histories.flatMap(({ transactions }) =>
+      transactions.filter((transaction) => transaction.isCoinbase).map(({ txid }) => txid),
+    ),
+  )
+  const unspent = histories.flatMap(({ address, utxos }) =>
+    utxos.map((utxo) => ({ address, utxo })),
+  )
   // Read tip after the histories, so no block they list is above it; asset and lock-start lookups
   // depend only on those histories and run beside it.
   const [tip, answers, lockStarts] = await Promise.all([
@@ -201,20 +201,15 @@ async function usedOnLane(
   esplora: EsploraClient,
   lanes: Lanes,
   chain: AddressChain,
-  extraFirst: readonly number[] = [],
 ): Promise<number[]> {
-  let pendingExtra = extraFirst
-
   return scanAddressChain({
     gapLimit,
     maximumAddressIndex,
     usedIndexes: [],
     addressesAt: async (indexes) => {
       const onChain = indexes.map((index) => paymentIndexOnChain(chain, index))
-      const toDerive = pendingExtra.length > 0 ? [...pendingExtra, ...onChain] : onChain
 
-      pendingExtra = []
-      await lanes.derive(chain, toDerive)
+      await lanes.derive(chain, onChain)
 
       return onChain.map((index) => lanes.at(chain, index).address)
     },

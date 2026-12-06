@@ -247,10 +247,7 @@ export async function removePassword(proof: IdentityProof): Promise<void> {
   await writeStorage('local', localKeys.vault, removePasswordEnvelope(record))
 }
 
-export async function unlockWithPasskey(
-  credentialId: string,
-  prfOutput: string,
-): Promise<VaultRecord> {
+export async function unlockWithPasskey(credentialId: string, prfOutput: string): Promise<void> {
   const locked = watchForLock()
   const record = await loadVaultRecord()
 
@@ -261,11 +258,9 @@ export async function unlockWithPasskey(
   )
 
   await publishSession(dataKey, locked)
-
-  return record
 }
 
-export async function unlock(password: string): Promise<VaultRecord> {
+export async function unlock(password: string): Promise<void> {
   const locked = watchForLock()
   const record = await loadVaultRecord()
 
@@ -274,8 +269,6 @@ export async function unlock(password: string): Promise<VaultRecord> {
   const dataKey = await unlockWithPassword(record, password)
 
   await publishSession(dataKey, locked)
-
-  return record
 }
 
 async function publishSession(dataKey: Uint8Array, locked: () => boolean): Promise<void> {

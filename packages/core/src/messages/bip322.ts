@@ -2,7 +2,7 @@ import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js'
 import { concatBytes } from '@noble/hashes/utils.js'
 import { base64 } from '@scure/base'
 import { OutScript, RawTx, RawWitness, Script, SigHash, Transaction } from '@scure/btc-signer'
-import { equalBytes, hash160, sha256x2, taprootTweakPrivKey } from '@scure/btc-signer/utils.js'
+import { equalBytes, sha256x2, taprootTweakPrivKey } from '@scure/btc-signer/utils.js'
 import { parseAddress } from '../addresses/parse'
 import { scriptOutput } from '../addresses/script-output'
 import type { BitcoinNetwork } from '../networks'
@@ -77,7 +77,7 @@ export function verifyBip322Simple({
 
   if (outputType === 'p2tr') return verifiesTaproot(toSign, scriptPubKey, witness)
 
-  return verifiesSegwit(toSign, scriptPubKey, witness)
+  return verifiesSegwit(toSign, scriptPubKey, witness, network)
 }
 
 export function bip322MessageHash(message: string): Uint8Array {
@@ -187,20 +187,20 @@ function verifiesSegwit(
   toSign: Transaction,
   scriptPubKey: Uint8Array,
   witness: Uint8Array[],
+  network: BitcoinNetwork,
 ): boolean {
   const [signature, publicKey] = witness
 
   if (witness.length !== 2 || !signature || !publicKey) return false
   if (publicKey.length !== compressedKeyLength || signature.at(-1) !== SigHash.ALL) return false
-  if (publicKey[0] !== 0x02 && publicKey[0] !== 0x03) return false
-  if (!equalBytes(hash160(publicKey), scriptPubKey.subarray(2))) return false
 
   const sighash = toSign.preimageWitnessV0(0, segwitScriptCode(scriptPubKey), SigHash.ALL, 0n)
-
-  return secp256k1.verify(signature.subarray(0, -1), sighash, publicKey, {
+  const verifies = secp256k1.verify(signature.subarray(0, -1), sighash, publicKey, {
     prehash: false,
     format: 'der',
   })
+
+  return verifies && equalBytes(scriptOutput(publicKey, 'p2wpkh', network).script, scriptPubKey)
 }
 
 // The key path's signature alone, by the output key: 64 bytes with SIGHASH_DEFAULT, or 65 ending

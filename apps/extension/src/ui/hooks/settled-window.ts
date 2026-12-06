@@ -9,6 +9,10 @@ export type SettledWindow = {
 
 const pressKeys = new Set(['Enter', ' '])
 
+function windowPlacement(): string {
+  return [window.screenX, window.screenY, window.outerWidth, window.outerHeight].join(' ')
+}
+
 // The window opens at a spot a page can predict, at a moment the page picks, so a click or key
 // meant for the page can land on Approve: the second click of a double-click, a long press, or
 // typing that Tabs onto it and presses Enter. And any other extension, with no permission, can
@@ -28,55 +32,14 @@ export function useSettledWindow(): SettledWindow {
   useLayoutEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined // set from a wait's start until it unsettles
     let frame = 0
-    let lastScreenX = window.screenX
-    let lastScreenY = window.screenY
-    let lastOuterWidth = window.outerWidth
-    let lastOuterHeight = window.outerHeight
+    let placement = windowPlacement()
     const held = new Set<string>() // presses under way: pointers by id, Enter and Space by key
-
-    const recordPlacement = () => {
-      lastScreenX = window.screenX
-      lastScreenY = window.screenY
-      lastOuterWidth = window.outerWidth
-      lastOuterHeight = window.outerHeight
-    }
-
-    const moved = () => {
-      if (
-        window.screenX === lastScreenX &&
-        window.screenY === lastScreenY &&
-        window.outerWidth === lastOuterWidth &&
-        window.outerHeight === lastOuterHeight
-      ) {
-        return false
-      }
-
-      recordPlacement()
-      return true
-    }
 
     const unsettle = () => {
       clearTimeout(timer)
       timer = undefined
-      if (frame !== 0) {
-        cancelAnimationFrame(frame)
-        frame = 0
-      }
       settledNow.current = false
       setSettled(false)
-    }
-
-    // Read at every frame while waiting or settled, since a window moved away and back within the
-    // wait still moved. One that lost focus or went out of view pauses polling until back in view.
-    const watchPlacement = () => {
-      if (timer === undefined) {
-        frame = 0
-        return
-      }
-
-      frame = requestAnimationFrame(watchPlacement)
-
-      if (moved()) settleAgain()
     }
 
     const settleAgain = () => {
@@ -84,12 +47,27 @@ export function useSettledWindow(): SettledWindow {
 
       if (document.hidden) return
 
-      recordPlacement()
       timer = setTimeout(() => {
         settledNow.current = true
         setSettled(true)
       }, settleMilliseconds)
+    }
+
+    const moved = () => {
+      const now = windowPlacement()
+
+      if (now === placement) return false
+
+      placement = now
+      return true
+    }
+
+    // Read at every frame the user sees, since a window moved away and back within the wait still
+    // moved. One that lost focus or went out of view waits to be back, wherever it moves meanwhile.
+    const watchPlacement = () => {
       frame = requestAnimationFrame(watchPlacement)
+
+      if (moved() && timer !== undefined) settleAgain()
     }
 
     // Read again as a press begins, since a move can land after the last frame.
@@ -147,6 +125,7 @@ export function useSettledWindow(): SettledWindow {
     }
 
     settleAgain()
+    frame = requestAnimationFrame(watchPlacement)
     window.addEventListener('blur', blur)
     window.addEventListener('focus', settleAgain)
     window.addEventListener('pointerdown', pointerDown, true)

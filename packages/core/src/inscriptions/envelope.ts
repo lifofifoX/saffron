@@ -14,18 +14,14 @@ export type Inscription = {
 type ScriptItem = string | number | Uint8Array
 
 const maximumPushLength = 520
-const protocolId = /* @__PURE__ */ Uint8Array.of(0x6f, 0x72, 0x64)
-const contentTypeTag = /* @__PURE__ */ Uint8Array.of(1)
-const metadataTag = /* @__PURE__ */ Uint8Array.of(5)
-const metaprotocolTag = /* @__PURE__ */ Uint8Array.of(7)
+const protocolId = new TextEncoder().encode('ord')
+const contentTypeTag = Uint8Array.of(1)
+const metadataTag = Uint8Array.of(5)
+const metaprotocolTag = Uint8Array.of(7)
 const bodySeparator = 0
 
-let utf8Encoder: TextEncoder | null = null
-let utf8Decoder: TextDecoder | null = null
-
 export function envelopeScript(revealKey: Uint8Array, inscription: Inscription): Uint8Array {
-  utf8Encoder ??= new TextEncoder()
-  const encoder = utf8Encoder
+  const encoder = new TextEncoder()
 
   return Script.encode([
     revealKey,
@@ -130,8 +126,7 @@ function decodedScript(script: Uint8Array): ScriptItem[] | null {
 
 export function utf8Text(bytes: Uint8Array): string | null {
   try {
-    utf8Decoder ??= new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-    return utf8Decoder.decode(bytes)
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   } catch {
     return null
   }

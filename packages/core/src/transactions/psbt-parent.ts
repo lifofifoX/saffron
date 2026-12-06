@@ -1,13 +1,14 @@
 import { hex } from '@scure/base'
 import { OutScript, Script, type Transaction } from '@scure/btc-signer'
 import { RawOldTx } from '@scure/btc-signer/script.js'
-import { equalBytes, hash160, sha256x2 } from '@scure/btc-signer/utils.js'
-import { decodeAddressScript } from '../addresses/parse'
+import { equalBytes, hash160 } from '@scure/btc-signer/utils.js'
+import { parseAddress } from '../addresses/parse'
 import type { BitcoinNetwork } from '../networks'
 import type { WalletUtxo } from '../utxos/types'
 import { inputUpdate } from './psbt'
 import { traceSatFlow } from './sat-flow'
 import type { SitePsbtReview } from './site-psbt'
+import { transactionIdOf } from './transaction-id'
 
 export type PsbtParent = {
   txid: string
@@ -39,10 +40,8 @@ export function psbtParent(
     }
     if (redeem) entry.finalScriptSig = Script.encode([redeem])
   }
-  const rawBytes = RawOldTx.encode(raw)
-  const txid = hex.encode(sha256x2(rawBytes).reverse())
-
-  return { txid, rawHex: hex.encode(rawBytes), inputs: raw.inputs, outputs: raw.outputs }
+  const rawHex = hex.encode(RawOldTx.encode(raw))
+  return { txid: transactionIdOf(rawHex), rawHex, inputs: raw.inputs, outputs: raw.outputs }
 }
 
 export function psbtParentProblem(
@@ -52,7 +51,7 @@ export function psbtParentProblem(
 ): string | null {
   for (const input of review.inputs) {
     const scriptSig = parent.inputs[input.index]?.finalScriptSig
-    const prevout = input.address && decodeAddressScript(input.address, network)
+    const prevout = input.address && parseAddress(input.address, network)
     if (prevout && scriptSig) {
       if (
         (prevout.outputType === 'p2tr' ||

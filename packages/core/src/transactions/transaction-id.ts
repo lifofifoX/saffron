@@ -35,11 +35,9 @@ export function hasFinalizedInputs(psbtBase64: string): boolean {
     allowUnknownOutputs: true,
   })
 
-  for (let position = 0; position < transaction.inputsLength; position += 1) {
-    if (hasFinalScript(transaction.getInput(position))) return true
-  }
-
-  return false
+  return Array.from({ length: transaction.inputsLength }, (_, position) =>
+    transaction.getInput(position),
+  ).some(hasFinalScript)
 }
 
 export function readRawTransaction(transactionHex: string): Transaction {

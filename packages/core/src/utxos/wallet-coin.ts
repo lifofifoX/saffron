@@ -1,5 +1,5 @@
 import { hex } from '@scure/base'
-import { decodeAddressScript } from '../addresses/parse'
+import { parseAddress } from '../addresses/parse'
 import type { BitcoinNetwork } from '../networks'
 import type { AddressRole, Spend, WalletUtxo } from './types'
 
@@ -34,8 +34,7 @@ export function walletCoin(
     value: coin.value,
     address: address.address,
     scriptPubKey:
-      address.scriptPubKey ??
-      hex.encode(decodeAddressScript(address.address, network).scriptPubKey),
+      address.scriptPubKey ?? hex.encode(parseAddress(address.address, network).scriptPubKey),
     role: address.role,
     spend: address.spend,
     confirmations,

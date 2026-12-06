@@ -1,12 +1,11 @@
 import { templateKeyPlaceholders } from './layout'
-import { maximumKeyNameLength } from './limits'
 import type { WalletAnalysis } from './types'
 
 // A key's name in a wallet, like Cold or Alice, by its position in WalletAnalysis.keys. Taproot's
 // unspendable key has none, and neither has a key nobody named: that one shows as its letter among
 // the keys that sign, Key A for the first, Key B for the next.
 
-export { maximumKeyNameLength }
+export const maximumKeyNameLength = 20
 
 const nameShape = `[A-Za-z][A-Za-z0-9_]{0,${maximumKeyNameLength - 1}}`
 

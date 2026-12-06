@@ -80,21 +80,11 @@ export function dueCoins(
 
 // The opening that comes first among these.
 export function soonestOpening(openings: (Opening | null)[]): Opening | null {
-  let soonest: Opening | null = null
-  let soonestSeconds = Infinity
+  const [soonest] = openings
+    .flatMap((opening) => (opening ? [opening] : []))
+    .sort((first, second) => roughSeconds(first.remaining) - roughSeconds(second.remaining))
 
-  for (const opening of openings) {
-    if (!opening) continue
-
-    const seconds = roughSeconds(opening.remaining)
-
-    if (seconds < soonestSeconds) {
-      soonest = opening
-      soonestSeconds = seconds
-    }
-  }
-
-  return soonest
+  return soonest ?? null
 }
 
 // A path that also has a block or date opens at the later of its two locks.

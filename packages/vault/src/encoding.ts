@@ -25,9 +25,6 @@ type NativeBase64Constructor = typeof Uint8Array & {
   ) => Uint8Array<ArrayBuffer>
 }
 
-let utf8Encoder: TextEncoder | null = null
-let utf8Decoder: TextDecoder | null = null
-
 function paddedByteLength(encoded: string): number {
   const padding = encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0
 
@@ -103,13 +100,9 @@ export function encodeHex(bytes: Uint8Array): string {
 }
 
 export function encodeUtf8(text: string): Uint8Array<ArrayBuffer> {
-  utf8Encoder ??= new TextEncoder()
-
-  return utf8Encoder.encode(text)
+  return new TextEncoder().encode(text)
 }
 
 export function decodeUtf8(bytes: Uint8Array): string {
-  utf8Decoder ??= new TextDecoder('utf-8', { fatal: true })
-
-  return utf8Decoder.decode(bytes)
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
 }

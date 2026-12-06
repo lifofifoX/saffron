@@ -16,19 +16,6 @@ export class InvalidAddressError extends Error {
 type AddressCoder = ReturnType<typeof Address>
 type DecodedAddress = ReturnType<AddressCoder['decode']>
 
-const addressCoders = new WeakMap<BitcoinNetwork['addressFormat'], AddressCoder>()
-
-export function addressCoderFor(network: BitcoinNetwork): AddressCoder {
-  let coder = addressCoders.get(network.addressFormat)
-
-  if (!coder) {
-    coder = Address(network.addressFormat)
-    addressCoders.set(network.addressFormat, coder)
-  }
-
-  return coder
-}
-
 const outputTypes: Partial<Record<DecodedAddress['type'], OutputType>> = {
   tr: 'p2tr',
   wpkh: 'p2wpkh',
@@ -37,17 +24,8 @@ const outputTypes: Partial<Record<DecodedAddress['type'], OutputType>> = {
   pkh: 'p2pkh',
 }
 
-export function decodeAddressScript(
-  address: string,
-  network: BitcoinNetwork,
-): { scriptPubKey: Uint8Array; outputType: OutputType } {
-  const { scriptPubKey, outputType } = decodeValidated(addressCoderFor(network), address.trim())
-
-  return { scriptPubKey, outputType }
-}
-
 export function parseAddress(address: string, network: BitcoinNetwork): ParsedAddress {
-  const coder = addressCoderFor(network)
+  const coder = Address(network.addressFormat)
   const { decoded, scriptPubKey, outputType } = decodeValidated(coder, address.trim())
 
   return {

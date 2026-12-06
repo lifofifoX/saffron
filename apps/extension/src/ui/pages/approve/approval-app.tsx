@@ -16,11 +16,7 @@ import {
   setLoadsSnapshots,
 } from '../../stores/app'
 import { UnlockScreen } from '../popup/unlock-screen'
-import {
-  cancelAskedApprovalView,
-  takeAskedApprovalView,
-  takeSettledApprovalView,
-} from './early-view'
+import { cancelAskedApprovalView, takeAskedApprovalView } from './early-view'
 import { LoadingApproval } from './loading-approval'
 
 const keepAliveMilliseconds = 20_000
@@ -181,17 +177,6 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
 
     if (!unlocked) {
       if (state !== null) cancelAskedApprovalView()
-      return
-    }
-
-    const settled = takeSettledApprovalView(requestId)
-    if (settled?.kind === 'view') {
-      loadApprovalScreen(settled.view.kind).catch(() => undefined)
-      view.value = settled.view
-      return
-    }
-    if (settled?.kind === 'locked') {
-      refreshAppState().catch(() => undefined)
       return
     }
 

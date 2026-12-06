@@ -50,7 +50,7 @@ export function useReviewEnd(): ReviewEnd {
     const resizes = new ResizeObserver(measureNextFrame)
 
     measure()
-    scroller.addEventListener('scroll', measure, { passive: true })
+    scroller.addEventListener('scroll', measure)
     resizes.observe(scroller)
     resizes.observe(scrolled)
 

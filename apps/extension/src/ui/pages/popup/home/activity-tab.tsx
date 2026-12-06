@@ -25,7 +25,6 @@ export function ActivityTab() {
   const loading = activityLoading.value
   const error = activityError.value
   const openedTxid = useSignal<string | null>(null)
-  const now = Date.now()
 
   if (activity.length === 0 && !more) {
     return <p class="py-10 text-center text-sm text-content-muted">No transactions yet.</p>
@@ -56,7 +55,7 @@ export function ActivityTab() {
                     class={`text-xs ${pending ? 'font-medium text-warning' : 'text-content-muted'}`}
                     data-testid="activity-when"
                   >
-                    {activityWhen(entry, now)}
+                    {activityWhen(entry)}
                   </span>
                 </span>
                 <CoinAmount

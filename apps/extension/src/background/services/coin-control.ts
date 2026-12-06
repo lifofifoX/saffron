@@ -35,10 +35,6 @@ export function spendsLockedCoin(
 
 export async function setOutpointLocked(outpoint: string, locked: boolean): Promise<void> {
   const { record, accountState } = await updateActiveAccount(outpoint, (current) => {
-    const alreadyLocked = current.lockedOutpoints.includes(outpoint)
-
-    if (alreadyLocked === locked) return current
-
     const others = current.lockedOutpoints.filter((existing) => existing !== outpoint)
 
     return { ...current, lockedOutpoints: locked ? [...others, outpoint] : others }
@@ -62,8 +58,6 @@ export async function setOutpointLabel(outpoint: string, label: string): Promise
   if (trimmed.length > maximumCoinLabelLength) throw new Error(longLabelMessage)
 
   await updateActiveAccount(outpoint, (accountState) => {
-    if ((accountState.coinLabels[outpoint] ?? '') === trimmed) return accountState
-
     const others = Object.fromEntries(
       Object.entries(accountState.coinLabels).filter(([labelled]) => labelled !== outpoint),
     )
@@ -83,14 +77,10 @@ async function updateActiveAccount(
 
   const record = await requireActiveWallet()
   const network = buildNetwork()
-  const key = accountStateKey(record.id, network)
   const accountState = await updateWalletState((state) => {
-    const current = accountStateFor(state, record.id, network)
-    const next = change(current)
+    const next = change(accountStateFor(state, record.id, network))
 
-    if (next === current) return { state, result: current, unchanged: true }
-
-    state.accountStates[key] = next
+    state.accountStates[accountStateKey(record.id, network)] = next
 
     return { state, result: next }
   })

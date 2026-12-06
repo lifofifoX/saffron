@@ -1,4 +1,4 @@
-import type { SealedBox, VaultRecord } from '@saffron/vault'
+import type { SealedBox } from '@saffron/vault'
 import { lockedAppState } from '../../shared/locked-state'
 import { localKeys, sessionKeys } from '../../shared/storage-keys'
 import type { RemoteAppState, Settings } from '../../shared/wallet-types'
@@ -18,22 +18,21 @@ import {
 import { settingsFromStored } from './settings'
 import { ensureSeedFingerprints } from './wallets'
 
-export async function appState(knownRecord?: VaultRecord): Promise<RemoteAppState> {
+export async function appState(): Promise<RemoteAppState> {
   const lockedDuringRead = watchForLock()
 
   await waitForSessionTurn()
 
   const cachedStateReady = hasCachedWalletState()
-  const localToRead = [localKeys.settings]
+  const localToRead = [localKeys.settings, localKeys.vault]
 
-  if (!knownRecord) localToRead.push(localKeys.vault)
   if (!cachedStateReady) localToRead.push(localKeys.walletState)
 
   const [encodedDataKey, local] = await Promise.all([
     readStorage<string>('session', sessionKeys.dataKey),
     readStorageEntries<unknown>('local', localToRead),
   ])
-  const vaultRecord = knownRecord ?? parseVaultRecord(local[localKeys.vault])
+  const vaultRecord = parseVaultRecord(local[localKeys.vault])
   const settings = settingsFromStored(local[localKeys.settings] as Partial<Settings> | undefined)
   const vault = vaultStatusFrom(vaultRecord, encodedDataKey !== null)
 

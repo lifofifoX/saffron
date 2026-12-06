@@ -6,10 +6,8 @@ import { loadSettings } from './settings'
 export async function applyToolbarSurface(surface?: Surface): Promise<void> {
   const toolbarOpens = surface ?? (await loadSettings()).toolbarOpens
 
-  await Promise.all([
-    browser.action.setPopup({ popup: toolbarOpens === 'popup' ? 'popup.html' : '' }),
-    browser.sidePanel.setPanelBehavior({
-      openPanelOnActionClick: toolbarOpens === 'side-panel',
-    }),
-  ])
+  await browser.action.setPopup({ popup: toolbarOpens === 'popup' ? 'popup.html' : '' })
+  await browser.sidePanel.setPanelBehavior({
+    openPanelOnActionClick: toolbarOpens === 'side-panel',
+  })
 }

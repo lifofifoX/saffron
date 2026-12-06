@@ -20,8 +20,6 @@ export async function mapWithConcurrency<Item, Result>(
   limit: number,
   map: (item: Item, signal: AbortSignal) => Promise<Result>,
 ): Promise<Result[]> {
-  if (items.length === 0) return []
-
   const results = new Array<Result>(items.length)
   const controller = new AbortController()
   let nextPosition = 0

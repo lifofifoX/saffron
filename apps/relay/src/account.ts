@@ -30,9 +30,7 @@ export class Account extends DurableObject<Env> {
     super(context, env)
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS sessions (session_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
-      CREATE INDEX IF NOT EXISTS sessions_by_expiry ON sessions (expires_at);
       CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
-      CREATE INDEX IF NOT EXISTS nonces_by_expiry ON nonces (expires_at);
       CREATE TABLE IF NOT EXISTS wallet_list (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, body TEXT NOT NULL);
     `)
   }

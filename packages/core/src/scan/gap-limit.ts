@@ -49,29 +49,24 @@ export class AddressScanLimitError extends Error {
 export async function scanAddressChain(scan: AddressChainScan): Promise<number[]> {
   const known = new Set(scan.usedIndexes)
   const found: number[] = []
-  let highest = Math.max(highestIndex(scan.usedIndexes), scan.handedOutIndex ?? -1)
-  let endIndex = highest + scan.gapLimit
+  const lastIndex = () =>
+    lastScannedIndex([...scan.usedIndexes, ...found], scan.gapLimit, scan.handedOutIndex)
+  let endIndex = lastIndex()
   let nextIndex = scan.firstIndex ?? 0
 
   while (nextIndex <= endIndex) {
     if (endIndex > scan.maximumAddressIndex) throw new AddressScanLimitError()
 
     const indexes = range(nextIndex, endIndex).filter((index) => !known.has(index))
+    const addresses = await scan.addressesAt(indexes)
+    const used = await scan.usedAmong(addresses)
 
-    if (indexes.length > 0) {
-      const addresses = await scan.addressesAt(indexes)
-      const used = await scan.usedAmong(addresses)
-
-      for (const [position, index] of indexes.entries()) {
-        if (used.has(addresses[position] as string)) {
-          found.push(index)
-          if (index > highest) highest = index
-        }
-      }
+    for (const [position, index] of indexes.entries()) {
+      if (used.has(addresses[position] as string)) found.push(index)
     }
 
     nextIndex = endIndex + 1
-    endIndex = highest + scan.gapLimit
+    endIndex = lastIndex()
   }
 
   return found

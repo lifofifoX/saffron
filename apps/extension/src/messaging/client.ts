@@ -1,12 +1,12 @@
 import { browser } from 'wxt/browser'
-import type {
-  OperationErrorCode,
-  OperationMap,
-  OperationName,
-  OperationRequest,
-  OperationResponse,
+import {
+  messageVersion,
+  type OperationErrorCode,
+  type OperationMap,
+  type OperationName,
+  type OperationRequest,
+  type OperationResponse,
 } from './operations'
-import { messageVersion } from './version'
 
 // Only the service worker of another build leaves a page's operation unanswered.
 const differentBuild =

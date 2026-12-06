@@ -94,34 +94,15 @@ export function lazyScreen<Props extends object>(
   })
 }
 
-// Loads screens' code across idle slices while budget remains, yielding to the next idle callback
-// if frame headroom is tight so preloading never stalls interaction.
-// A load that fails here says so when its screen is shown, which loads it again.
+// Loads screens' code while the page has nothing else to do, so each shows as it is opened, with
+// no empty page before it. A load that fails here says so when its screen is shown, which loads it
+// again.
 export function loadWhenIdle(screens: readonly Loadable[]): () => void {
-  if (screens.length === 0) return () => undefined
+  const idle = requestIdleCallback(() => {
+    for (const screen of screens) screen.load().catch(() => undefined)
+  })
 
-  let cancelled = false
-  let index = 0
-  let idle = 0
-
-  const step = (deadline?: IdleDeadline) => {
-    if (cancelled || index >= screens.length) return
-
-    do {
-      const screen = screens[index]
-      index += 1
-      screen?.load().catch(() => undefined)
-    } while (!cancelled && index < screens.length && (!deadline || deadline.timeRemaining() > 2))
-
-    if (!cancelled && index < screens.length) idle = requestIdleCallback(step)
-  }
-
-  idle = requestIdleCallback(step)
-
-  return () => {
-    cancelled = true
-    cancelIdleCallback(idle)
-  }
+  return () => cancelIdleCallback(idle)
 }
 
 function FailedLoad({ message, leave }: { message: string; leave: (() => Promise<void>) | null }) {

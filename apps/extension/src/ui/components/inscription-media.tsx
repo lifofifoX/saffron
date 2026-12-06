@@ -38,37 +38,32 @@ type InscriptionFrameProps = {
 }
 
 type SandboxFrameProps = InscriptionFrameProps & {
-  theme: string
-  palette: string
   onDrawn: (drawn: boolean) => void // true once the page has finished, false as the frame goes
 }
 
 const frameClass = 'aspect-square w-full overflow-hidden rounded-group bg-surface-raised'
 
-// Mounted only when a tile has failed so healthy offscreen tiles don't subscribe to
-// ScreenPlaceContext and re-render on every screen push or pop.
-function RetryOnFront({ onRetry }: { onRetry: () => void }) {
+// Whether the content didn't load. A tile and a coin row's square offer no Try again, so one that
+// failed asks for the content again as a screen kept behind another comes back in front.
+function useLoadFailure(): [boolean, (failed: boolean) => void] {
+  const [failed, setFailed] = useState(false)
   const inFront = useScreenPlace() === 'front'
-  const wasBehind = useRef(!inFront)
 
   useEffect(() => {
-    if (inFront && wasBehind.current) onRetry()
-    wasBehind.current = !inFront
+    if (inFront) setFailed(false)
   }, [inFront])
 
-  return null
+  return [failed, setFailed]
 }
 
 export function InscriptionMedia({ inscription, variant }: InscriptionMediaProps) {
-  const [failed, setFailed] = useState(false)
-  const retry = failed && <RetryOnFront onRetry={() => setFailed(false)} />
+  const [failed, setFailed] = useLoadFailure()
   const rendering = contentRendering(inscription.contentType)
   const contentType = inscription.contentType ?? ''
   const showing = rendering === 'svg' ? svgShowing(inscription.id) : 'drawable'
 
   const placeholder = () => (
     <div class={`${frameClass} flex items-center justify-center p-2`}>
-      {retry}
       <span class="truncate font-mono text-[10px] text-content-muted">
         {contentType || shortInscriptionId(inscription.id)}
       </span>
@@ -146,13 +141,10 @@ export function InscriptionMedia({ inscription, variant }: InscriptionMediaProps
 
 // A coin row's square: the image itself, else what kind of content it is.
 export function InscriptionIcon({ inscription }: { inscription: ThumbnailInscription }) {
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useLoadFailure()
   const rendering = contentRendering(inscription.contentType)
   const mark = (
-    <>
-      {failed && <RetryOnFront onRetry={() => setFailed(false)} />}
-      <span class="font-mono text-[9px] font-semibold">{contentKind(inscription.contentType)}</span>
-    </>
+    <span class="font-mono text-[9px] font-semibold">{contentKind(inscription.contentType)}</span>
   )
 
   if (failed || (rendering !== 'raster' && rendering !== 'svg')) return mark
@@ -238,9 +230,7 @@ function NearSandboxFrame({
   const place = useScreenPlace()
   const [drawnFrame, setDrawnFrame] = useState<string | null>(null)
   const frameWent = useRef(false)
-  const currentTheme = theme.value
-  const currentPalette = palette.value
-  const frame = generation === null ? null : `${generation} ${currentTheme} ${currentPalette}`
+  const frame = generation === null ? null : `${generation} ${theme.value} ${palette.value}`
 
   if (place === 'behind-send' || (place === 'behind' && drawnFrame !== frame)) {
     frameWent.current = true
@@ -253,13 +243,7 @@ function NearSandboxFrame({
   if (frame === null || frameWent.current) return null
 
   return (
-    <SandboxFrame
-      key={frame}
-      {...props}
-      theme={currentTheme}
-      palette={currentPalette}
-      onDrawn={(drawn) => setDrawnFrame(drawn ? frame : null)}
-    />
+    <SandboxFrame key={frame} {...props} onDrawn={(drawn) => setDrawnFrame(drawn ? frame : null)} />
   )
 }
 
@@ -318,8 +302,6 @@ function SandboxFrame({
   url,
   rendering,
   variant,
-  theme: frameTheme,
-  palette: framePalette,
   onFailure,
   onDrawn,
 }: SandboxFrameProps) {
@@ -359,7 +341,6 @@ function SandboxFrame({
     requestSvgDraw(
       {
         inscriptionId: inscription.id,
-        priority: variant === 'full',
         start: () => {
           const shown = frame.current?.contentWindow ?? null
 
@@ -412,7 +393,7 @@ function SandboxFrame({
       )}
       <iframe
         ref={frame}
-        src={sandboxPageUrl(frameTheme, framePalette)}
+        src={sandboxPageUrl(theme.value, palette.value)}
         title={inscriptionLabel(inscription)}
         sandbox="allow-scripts"
         referrerpolicy="no-referrer"

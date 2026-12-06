@@ -68,14 +68,14 @@ import {
   countedSpentCoins,
   forgetReads,
   historyCache,
-  listedInputSpenders,
   listedTransactionMap,
   loadHistories,
+  rivalTransactions,
   saveReads,
 } from './address-history'
 import { type ChainClients, chainClients } from './chain-clients'
 import { onEndpointsChanged } from './endpoints'
-import { type InscriptionDetails, loadInscriptionDetails } from './inscription-details'
+import { loadInscriptionDetails } from './inscription-details'
 import { analyzeDescriptor } from './miniscript-analysis'
 import { pendingOutpoints, releaseReplacedSpends } from './pending-spends'
 import { policySummaryOf } from './policy-summary'
@@ -142,26 +142,21 @@ export const tooManyCoinsMessage =
   'An address in this wallet has more coins than the server will list.'
 export const movedCoinsMessage = "This wallet's coins moved while Saffron read them. Try again."
 
-const maximumKnownDetails = 10_000
 const results = new Map<string, SyncResult>()
 const inFlight = new Map<string, RunningSync>()
-const knownInscriptionDetails = new Map<string, InscriptionDetails>()
 const invalidatedSync = new Error('The sync was invalidated.')
 let generation = 0
 let endpointGeneration = 0
 
 onLock(() => {
-  endpointGeneration += 1
   invalidateSync()
   inFlight.clear()
-  knownInscriptionDetails.clear()
   forgetLockStartTimes()
 })
 onWalletRemoved(invalidateSync)
 onEndpointsChanged(() => {
   endpointGeneration += 1
   invalidateSync()
-  knownInscriptionDetails.clear()
   forgetLockStartTimes()
 })
 
@@ -591,24 +586,32 @@ async function readWallet(
   clients: ChainClients,
 ): Promise<{ result: SyncResult; used: UsedIndexes }> {
   const { endpoints, ord } = clients
-  const startedEndpoint = endpointGeneration
   const accountState = accountStateFor(state, record.id, networkName)
-  const {
-    addresses,
-    used,
-    histories,
-    listed,
-    walletAddressList,
-    tipHeight,
-    tipMedianTime,
-    utxos,
-    accept,
-  } = await readCoins(record, networkName, state, clients)
+  const [
+    previous,
+    {
+      addresses,
+      used,
+      histories,
+      listed,
+      walletAddressList,
+      tipHeight,
+      tipMedianTime,
+      utxos,
+      accept,
+    },
+  ] = await Promise.all([
+    readStorage<WalletSnapshot>('session', sessionKeys.snapshot(record.id, networkName)),
+    readCoins(record, networkName, state, clients),
+  ])
   const context: ProtectionContext = { lockedOutpoints: new Set(accountState.lockedOutpoints) }
-  const inscriptionIds = utxos.flatMap((utxo) => utxo.inscriptions)
   const [openings, details, bumps, miniscriptPolicy] = await Promise.all([
     readOpenings(record, utxos, context, { tipHeight, tipMedianTime }),
-    readWalletInscriptionDetails(inscriptionIds, record.id, networkName, ord, startedEndpoint),
+    loadInscriptionDetails(
+      utxos.flatMap((utxo) => utxo.inscriptions),
+      previous,
+      ord,
+    ),
     bumpCoins(record, utxos, context, { tipHeight, tipMedianTime }),
     miniscriptPolicyOf(record),
   ])
@@ -660,34 +663,6 @@ async function readWallet(
       activitySource,
     },
   }
-}
-
-async function readWalletInscriptionDetails(
-  ids: readonly string[],
-  walletId: string,
-  network: WalletNetwork,
-  ord: ChainClients['ord'],
-  startedEndpoint: number,
-): Promise<ReadonlyMap<string, InscriptionDetails>> {
-  if (ids.length === 0) return new Map()
-  if (ids.every((id) => knownInscriptionDetails.has(id))) {
-    return new Map(ids.map((id) => [id, knownInscriptionDetails.get(id) as InscriptionDetails]))
-  }
-
-  const previous = await readStorage<WalletSnapshot>(
-    'session',
-    sessionKeys.snapshot(walletId, network),
-  )
-  const details = await loadInscriptionDetails(ids, previous, ord, knownInscriptionDetails)
-
-  if (startedEndpoint === endpointGeneration) {
-    for (const [id, detail] of details) {
-      if (knownInscriptionDetails.size >= maximumKnownDetails) break
-      knownInscriptionDetails.set(id, detail)
-    }
-  }
-
-  return details
 }
 
 async function miniscriptPolicyOf(record: WalletRecord): Promise<MiniscriptPolicySummary | null> {
@@ -805,10 +780,9 @@ async function readCoins(
     }
 
     const listed = listedTransactionMap(histories)
-    const { spenders, rivals } = listedInputSpenders(listed)
-    const spent = await countedSpentCoins(histories, coins, esplora, listed, spenders)
+    const spent = await countedSpentCoins(histories, coins, esplora, listed)
 
-    return { histories, listed, unspent, spent, rivals }
+    return { histories, listed, unspent, spent, rivals: rivalTransactions(histories, listed) }
   }
   const besideScan = await countedIn(readBesideScan)
   // Each address is read at its own moment, so a coin that moved between two of them meanwhile can

@@ -61,7 +61,7 @@ export async function reviewBroadcast(
   const coins = new Map(sync.utxos.map((coin) => [outpointOf(coin), coin]))
   const account = accountStateFor(await loadWalletState(), record.id, network)
   const ownAddress = ownAddressesForAccount(sync.addresses, account)
-  const inputs = inputOutpoints(transaction)
+  const inputs = inputOutpoints(transactionHex)
   const outputs = Array.from({ length: transaction.outputsLength }, (_, position) => {
     const output = transaction.getOutput(position)
     const script = output.script ?? new Uint8Array()

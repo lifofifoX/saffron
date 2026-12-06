@@ -135,7 +135,6 @@ function rootsOf({ transfers, settlement, purchase }: ReturnType<typeof readPack
 
 export function prepareMarketPackage(value: Record<string, unknown>) {
   const graph = readPackage(value)
-
   return { request: graph.request, ...rootsOf(graph) }
 }
 
@@ -146,6 +145,7 @@ export function reviewMarketPackage(
   context: MarketPackageContext,
 ): MarketPackageReview {
   const graph = readPackage(request)
+
   const { rootOutpoints } = rootsOf(graph)
 
   const { review, signing } = graph.recovery

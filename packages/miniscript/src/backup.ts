@@ -6,12 +6,11 @@ import {
   networks,
 } from '@saffron/core'
 import {
-  decryptParsedBackup,
+  decryptBackup,
   encryptBackup,
   encryptedBackupExtensions,
   encryptedBackupText,
-  type ParsedBackup,
-  readBackup,
+  readBackupHeader,
   readEncryptedBackupText,
   secretSlots,
 } from './bip138'
@@ -106,68 +105,9 @@ export function keptBackup(
   analysis: WalletAnalysis,
   network: MiniscriptNetwork,
 ): string | null {
-  if (found.length === 0) return null
-
-  let spendable: { key: WalletKey; publicKey: Uint8Array; tag: string }[]
-
-  try {
-    spendable = analysis.keys.flatMap((key) => {
-      if (key.unspendable) return []
-
-      const publicKey = extendedKeyPublicKey(key.extendedKey, networks[network])
-
-      return [{ key, publicKey, tag: backupLookupTag(publicKey) }]
-    })
-  } catch {
-    return null
-  }
-
-  if (spendable.length === 0) return found[0]?.inscriptionId ?? null
-
-  const common = commonPaths(networks[network].coinType)
-  const kept = found.find((backup) => {
-    try {
-      const filed = new Set(backup.filedUnder)
-
-      if (spendable.some(({ tag }) => !filed.has(tag))) return false
-
-      const parsed = saffronParsedBackup(backup.text)
-      const paths = new Set([...common, ...parsed.derivationPaths])
-
-      if (
-        spendable.some(({ key }) => key.originPath === null || !paths.has(`m/${key.originPath}`))
-      ) {
-        return false
-      }
-
-      const [first, ...rest] = spendable
-      const decrypted = first ? decryptParsedBackup(parsed, first.publicKey) : null
-
-      if (!decrypted) return false
-
-      const opened = walletOf(decrypted.contents)
-
-      if (opened.descriptor !== analysis.descriptor || opened.network !== network) return false
-
-      checkKeyNames(opened.keyNames, analysis)
-
-      if (rest.length === 0) return true
-
-      // ChaCha20-Poly1305 is not key-committing, so every other spendable key must actually hit the
-      // same decryption secret first during ordered slot decryption (preventing an earlier
-      // colliding slot from breaking restore for another cosigner).
-      return rest.every(({ publicKey }) => {
-        const openedByKey = decryptParsedBackup(parsed, publicKey)
-
-        return (
-          openedByKey !== null &&
-          sameBytes(openedByKey.decryptionSecret, decrypted.decryptionSecret)
-        )
-      })
-    } catch {
-      return false
-    }
-  })
+  const kept = found.find((backup) =>
+    analysis.keys.every((key) => key.unspendable || restoresFrom(backup, key, analysis, network)),
+  )
 
   return kept?.inscriptionId ?? null
 }
@@ -185,25 +125,15 @@ export function restoresFrom(
   try {
     const publicKey = extendedKeyPublicKey(key.extendedKey, networks[network])
 
-    if (!filedUnder.includes(backupLookupTag(publicKey)) || key.originPath === null) return false
+    if (!filedUnder.includes(backupLookupTag(publicKey))) return false
 
-    const parsed = saffronParsedBackup(text)
-    const decrypted = decryptParsedBackup(parsed, publicKey)
+    const opened = openBackup(text, [publicKey])
 
-    if (!decrypted) return false
-
-    const opened = walletOf(decrypted.contents)
-
-    if (opened.descriptor !== analysis.descriptor || opened.network !== network) return false
+    if (opened?.descriptor !== analysis.descriptor || opened.network !== network) return false
 
     checkKeyNames(opened.keyNames, analysis)
 
-    const expectedPath = `m/${key.originPath}`
-
-    return (
-      commonPaths(networks[network].coinType).includes(expectedPath) ||
-      parsed.derivationPaths.includes(expectedPath)
-    )
+    return key.originPath !== null && backupKeyPaths(text, network).includes(`m/${key.originPath}`)
   } catch {
     // Anything else filed under the key's tag, however malformed, restores nothing.
     return false
@@ -226,7 +156,7 @@ export function openFoundBackup(
 // Where a cosigner's key may be: BIP138's common paths, which it leaves out of the backup, then
 // the paths the backup names.
 export function backupKeyPaths(contents: string, network: MiniscriptNetwork): string[] {
-  const { derivationPaths } = saffronParsedBackup(contents)
+  const derivationPaths = saffronHeader(readEncryptedBackupText(contents))
 
   return [...new Set([...commonPaths(networks[network].coinType), ...derivationPaths])]
 }
@@ -236,12 +166,14 @@ export function openBackup(
   contents: string,
   publicKeys: readonly Uint8Array[],
 ): WalletBackup | null {
-  const parsed = saffronParsedBackup(contents)
+  const file = readEncryptedBackupText(contents)
+
+  saffronHeader(file)
 
   for (const publicKey of publicKeys) {
-    const decrypted = decryptParsedBackup(parsed, publicKey)
+    const opened = decryptBackup(file, publicKey)
 
-    if (decrypted) return walletOf(decrypted.contents)
+    if (opened) return walletOf(opened)
   }
 
   return null
@@ -249,18 +181,18 @@ export function openBackup(
 
 // A Saffron wallet names no more paths than it has keys, and its keys fill no more secret slots
 // than its most keys do, so a file a site wrote can't make each key try hundreds of secrets.
-function saffronParsedBackup(contents: string): ParsedBackup {
-  const parsed = readBackup(readEncryptedBackupText(contents))
+function saffronHeader(file: Uint8Array): string[] {
+  const { derivationPaths, secretCount } = readBackupHeader(file)
 
-  if (parsed.derivationPaths.length > maximumWalletKeys) {
+  if (derivationPaths.length > maximumWalletKeys) {
     throw new Error(`This backup names more keys than a Saffron wallet has, ${maximumWalletKeys}`)
   }
 
-  if (parsed.secrets.length > maximumSecrets) {
+  if (secretCount > maximumSecrets) {
     throw new Error(`This backup holds more secrets than a Saffron wallet's, ${maximumSecrets}`)
   }
 
-  return parsed
+  return derivationPaths
 }
 
 function walletOf(contents: BackupContent[]): WalletBackup {

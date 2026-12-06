@@ -1,4 +1,4 @@
-import { decodeAddressScript } from '../addresses/parse'
+import { parseAddress } from '../addresses/parse'
 import type { BitcoinNetwork } from '../networks'
 import {
   carriesInscriptions,
@@ -144,13 +144,12 @@ function withPlainCoinAdded(
   const plain = options.candidates
     .filter((coin) => isPlainCoin(coin, options.context))
     .sort(largestFirst)
-  const replacedPaid = paidBy(options.replaced)
 
   for (let count = 1; count <= plain.length; count++) {
     const inputs = [...options.replaced.inputs, ...plain.slice(0, count)]
 
     try {
-      return replacementPlan(options, inputs, kept, placements, plain.slice(count), replacedPaid)
+      return replacementPlan(options, inputs, kept, placements)
     } catch (error) {
       if (!(error instanceof MisplacedSatsError)) throw error
     }
@@ -165,9 +164,7 @@ export function buildCancel(options: CancelOptions): TransactionPlan {
   const assets = assetCoins(options.replaced.inputs, options.context)
   const returned = new Set(assets.map(outpointOf))
   const plain = options.replaced.inputs.filter((coin) => !returned.has(outpointOf(coin)))
-  const dust = dustLimitFor(
-    decodeAddressScript(options.ordinalsAddress, options.network).outputType,
-  )
+  const dust = dustLimitFor(parseAddress(options.ordinalsAddress, options.network).outputType)
 
   if (assets.some((coin) => coin.value < dust)) throw new Error(cancelDustMessage)
 
@@ -238,19 +235,14 @@ function replacementPlan(
   inputs: WalletUtxo[],
   outputs: PlannedOutput[],
   placements: Placement[],
-  plainCandidates?: WalletUtxo[],
-  replacedPaid = paidBy(options.replaced),
 ): TransactionPlan {
   const { replaced, feeRate } = options
-  const selection = fundedSelection(
-    options,
-    {
-      requiredInputs: inputs,
-      outputs,
-      feeFor: (virtualSize) => replacementFee(replacedPaid, feeRate, virtualSize, replaced.parent),
-    },
-    plainCandidates,
-  )
+  const selection = fundedSelection(options, {
+    requiredInputs: inputs,
+    outputs,
+    feeFor: (virtualSize) =>
+      replacementFee(paidBy(replaced), feeRate, virtualSize, replaced.parent),
+  })
   const planned = [
     ...outputs,
     ...changeOutputs(selection.change, options.changeAddress, options.network),
@@ -275,13 +267,11 @@ function fundedSelection(
     outputs: { address: string; value: bigint }[]
     feeFor: (virtualSize: number) => bigint
   },
-  plainCandidates?: WalletUtxo[],
 ): CoinSelection {
   try {
     return selectCoins({
       ...target,
-      candidates:
-        plainCandidates ?? options.candidates.filter((coin) => isPlainCoin(coin, options.context)),
+      candidates: options.candidates.filter((coin) => isPlainCoin(coin, options.context)),
       feeRate: options.feeRate,
       changeAddress: options.changeAddress,
       network: options.network,
@@ -330,15 +320,12 @@ function labelled(
   inputs: readonly WalletUtxo[],
   outputs: readonly { address: string; value: bigint }[],
 ): PlannedOutput[] {
-  let inputSum = 0n
-  let outputSum = 0n
-
   return outputs.map((output, position) => {
     const coin = inputs[position]
-    const carried = coin !== undefined && coin.value === output.value && inputSum === outputSum
-
-    if (coin !== undefined) inputSum += coin.value
-    outputSum += output.value
+    const carried =
+      coin !== undefined &&
+      coin.value === output.value &&
+      sumValues(inputs.slice(0, position)) === sumValues(outputs.slice(0, position))
 
     return { ...output, kind: carried ? kindFor(coin) : 'recipient' }
   })

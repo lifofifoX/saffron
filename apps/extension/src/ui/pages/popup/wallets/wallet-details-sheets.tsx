@@ -1,4 +1,4 @@
-import { maximumKeyNameLength } from '@saffron/miniscript/limits'
+import { maximumKeyNameLength } from '@saffron/miniscript'
 import {
   ArrowUpRightIcon,
   Badge,

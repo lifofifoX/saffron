@@ -49,21 +49,10 @@ type SerializedSnapshot = {
   characters: number
 }
 
-let utf8Encoder: TextEncoder | null = null
-
 let restoring: Promise<void> | null = null
 let pending: Promise<unknown> = Promise.resolve()
 // What each slot's sealed snapshot holds, but for its sync time, since this service worker sealed it.
 let sealedDigests = new Map<string, string>()
-const changeListeners = new Set<(slot: Slot) => void>()
-
-export function onSnapshotChanged(listener: (slot: Slot) => void): void {
-  changeListeners.add(listener)
-}
-
-function notifyChanged(slot: Slot): void {
-  for (const listener of changeListeners) listener(slot)
-}
 
 onLock(() => {
   restoring = null
@@ -107,15 +96,14 @@ export function storeSnapshot(
       }
     }
 
-    await keep(stored, serialized, slot, session, true)
+    await keep(stored, serialized, slot, session)
 
     return stored
   })
 }
 
 // Applies a synchronous update to the snapshot kept for a wallet, when one is kept and the update
-// returns a new snapshot. Does not call `onSnapshotChanged`, so only fields that leave inscription
-// membership unchanged (`collections`, lock flags) should use it.
+// returns a new snapshot.
 export function patchSnapshot(
   slot: Slot,
   change: (snapshot: WalletSnapshot) => WalletSnapshot | null,
@@ -181,32 +169,23 @@ async function keep(
   serialized: SerializedSnapshot,
   slot: Slot,
   session: UnlockedSession,
-  notify = false,
 ): Promise<void> {
-  // Invalidate listeners both before and immediately after the session write so a page reacting to
-  // `storage.session.onChanged` while local sealing runs never observes a stale `notDueUntil`, and
-  // a concurrent read of the previous snapshot cannot re-cache it.
-  const writeToSession = () => {
-    if (notify) notifyChanged(slot)
-
-    return writeSession(sessionKey(slot), snapshot).then(() => {
-      if (notify) notifyChanged(slot)
-    })
-  }
-
   if (
     serialized.normalizedJson === null ||
     serialized.snapshotJson === null ||
     serialized.characters > keptSnapshotCharacters
   ) {
-    await writeToSession()
+    await writeSession(sessionKey(slot), snapshot)
     sealedDigests.delete(sealedKey(slot))
     await removeStorage('local', sealedKey(slot))
     return
   }
 
   // A sync that found nothing new changes only the sync time, not worth sealing megabytes for.
-  const [, digest] = await Promise.all([writeToSession(), contentDigest(serialized.normalizedJson)])
+  const [, digest] = await Promise.all([
+    writeSession(sessionKey(slot), snapshot),
+    contentDigest(serialized.normalizedJson),
+  ])
 
   if (sealedDigests.get(sealedKey(slot)) === digest) return
 
@@ -289,11 +268,9 @@ async function restore(
         if (entries) entries.push([slot.walletId, opened.snapshot.balances.total])
         else totalsByNetwork.set(slot.network, [[slot.walletId, opened.snapshot.balances.total]])
 
-        notifyChanged(slot)
         await updateSession<WalletSnapshot>(sessionKey(slot), (current) =>
           current && current.syncedAt >= opened.snapshot.syncedAt ? current : opened.snapshot,
         )
-        notifyChanged(slot)
       }),
     )
   } catch (error) {
@@ -357,15 +334,10 @@ function keptAlongside(others: StoredSnapshot[], characters: number): StoredSnap
 async function forgetSlots(slots: Slot[]): Promise<void> {
   if (slots.length === 0) return
 
-  for (const slot of slots) {
-    sealedDigests.delete(sealedKey(slot))
-    notifyChanged(slot)
-  }
+  for (const slot of slots) sealedDigests.delete(sealedKey(slot))
 
   await Promise.all([
-    removeStorage('session', slots.map(sessionKey)).then(() => {
-      for (const slot of slots) notifyChanged(slot)
-    }),
+    removeStorage('session', slots.map(sessionKey)),
     removeStorage('local', slots.map(sealedKey)),
   ])
 }
@@ -423,8 +395,7 @@ function normalizedSnapshotJson(snapshot: WalletSnapshot): SerializedSnapshot {
 
 // Leaves out when the chain and the collections API were read, which change with every read.
 async function contentDigest(normalizedJson: string): Promise<string> {
-  utf8Encoder ??= new TextEncoder()
-  const content = utf8Encoder.encode(normalizedJson)
+  const content = new TextEncoder().encode(normalizedJson)
 
   return hex.encode(new Uint8Array(await crypto.subtle.digest('SHA-256', content)))
 }

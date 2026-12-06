@@ -127,24 +127,19 @@ export function isWitnessless(spend: Spend | null): boolean {
   return spend === null || (spend.kind === 'key' && spend.scriptType === 'p2pkh')
 }
 
-function transactionWeight(inputs: readonly (Spend | null)[], weights: readonly number[]): number {
-  let witnesslessInputCount = 0
-  let inputsWeight = 0
-
-  for (const spend of inputs) {
-    if (isWitnessless(spend)) witnesslessInputCount += 1
-    inputsWeight += spend ? inputWeight(spend) : bareInputWeight
-  }
-
-  let outputsWeight = 0
-
-  for (const weight of weights) outputsWeight += weight
+function transactionWeight(
+  inputs: readonly (Spend | null)[],
+  outputWeights: readonly number[],
+): number {
+  const witnesslessInputCount = inputs.filter(isWitnessless).length
+  const inputsWeight = sum(inputs.map((spend) => (spend ? inputWeight(spend) : bareInputWeight)))
+  const outputsWeight = sum(outputWeights)
 
   return weightFromTotals(
     inputs.length,
     witnesslessInputCount,
     inputsWeight,
-    weights.length,
+    outputWeights.length,
     outputsWeight,
   )
 }
@@ -165,4 +160,8 @@ function compactSizeLength(count: number): number {
 
 function divideRoundingUp(numerator: bigint, denominator: bigint): bigint {
   return (numerator + denominator - 1n) / denominator
+}
+
+function sum(values: readonly number[]): number {
+  return values.reduce((total, value) => total + value, 0)
 }

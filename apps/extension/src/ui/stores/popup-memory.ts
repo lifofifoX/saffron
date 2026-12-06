@@ -100,9 +100,6 @@ export async function restorePopupMemory(): Promise<void> {
 }
 
 export function watchPopupMemory(): () => void {
-  let hasStoredMemory = true
-  let lastSerialized: string | null = null
-
   return effect(() => {
     const unlocked = isVaultUnlocked.value
     const walletId = activeWalletId.value
@@ -122,11 +119,7 @@ export function watchPopupMemory(): () => void {
       (servers !== null && inSettings)
 
     if (!underWay || !stack.every((screen) => keptScreens.has(screen.name))) {
-      if (hasStoredMemory) {
-        hasStoredMemory = false
-        lastSerialized = null
-        browser.storage.session.remove(sessionKeys.popupMemory)
-      }
+      browser.storage.session.remove(sessionKeys.popupMemory)
       return
     }
 
@@ -137,12 +130,7 @@ export function watchPopupMemory(): () => void {
       drafts,
       servers,
     }
-    const serialized = JSON.stringify(memory)
 
-    if (serialized === lastSerialized) return
-
-    hasStoredMemory = true
-    lastSerialized = serialized
     browser.storage.session.set({ [sessionKeys.popupMemory]: memory })
   })
 }

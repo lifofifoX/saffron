@@ -34,9 +34,9 @@ import type {
   WalletSummary,
 } from '../shared/wallet-types'
 
-import { messageVersion } from './version'
-
-export { messageVersion }
+// Pages and the service worker answer only their own build: an extension rebuilt in place keeps
+// running its old service worker until it is reloaded.
+export const messageVersion = import.meta.env.SAFFRON_BUILD
 
 export type ChainHealthResult = EndpointHealth & { network: WalletNetwork }
 

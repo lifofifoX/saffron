@@ -11,7 +11,6 @@ import {
   requestText,
   type TrackChainRead,
   untrackedRead,
-  withoutTrailingSlashes,
 } from './http'
 
 export type OrdStatus = {
@@ -78,7 +77,6 @@ type RawOrdInscription = {
 
 const batchSize = 100
 const jsonHeaders = { Accept: 'application/json' }
-const postJsonHeaders = { ...jsonHeaders, 'Content-Type': 'application/json' }
 
 export function createOrdClient(
   baseUrl: string,
@@ -86,11 +84,8 @@ export function createOrdClient(
   timeoutMilliseconds = defaultTimeoutMilliseconds,
   trackRead: TrackChainRead = untrackedRead,
 ): OrdClient {
-  const trimmedBaseUrl = withoutTrailingSlashes(baseUrl)
-  const previewPrefix = ordPreviewPrefix(baseUrl)
-
   async function requestJson<Value>(path: string, init: RequestInit): Promise<Value> {
-    const url = `${trimmedBaseUrl}/${path}`
+    const url = joinUrl(baseUrl, path)
 
     return parseAnswer<Value>(
       await trackRead((signal) => {
@@ -128,7 +123,7 @@ export function createOrdClient(
 
         return requestJson<unknown>(path, {
           method: 'POST',
-          headers: postJsonHeaders,
+          headers: { ...jsonHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify(asked),
           ...(signal ? { signal } : {}),
         }).then((batch) => {
@@ -201,14 +196,14 @@ export function createOrdClient(
         throw new ChainError(unconfirmedMarketInputMessage)
       }
       if (status.rune_index === true || raw.runes != null) {
-        if (!isObject(raw.runes) || Array.isArray(raw.runes)) {
+        if (
+          !isObject(raw.runes) ||
+          Array.isArray(raw.runes) ||
+          !Object.values(raw.runes).every(validRuneBalance)
+        ) {
           throw new ChainError(unconfirmedMarketInputMessage)
         }
-        const balances = Object.values(raw.runes)
-        if (!balances.every(validRuneBalance)) {
-          throw new ChainError(unconfirmedMarketInputMessage)
-        }
-        const hasRunes = balances.length > 0
+        const hasRunes = Object.keys(raw.runes).length > 0
         if (hasRunes || status.rune_index === true) output.hasRunes = hasRunes
       }
 
@@ -249,11 +244,11 @@ export function createOrdClient(
     },
 
     contentUrl(id) {
-      return `${trimmedBaseUrl}/content/${id}`
+      return joinUrl(baseUrl, `content/${id}`)
     },
 
     previewUrl(id) {
-      return `${previewPrefix}${id}`
+      return `${ordPreviewPrefix(baseUrl)}${id}`
     },
   }
 }
@@ -290,11 +285,7 @@ function toOutput(output: RawOrdOutput, baseUrl: string): OrdOutput {
 
   if (typeof outpoint !== 'string' || typeof indexed !== 'boolean') throw invalidOutputs(baseUrl)
   if (inscriptions !== null && !isInscriptionIdList(inscriptions)) throw invalidOutputs(baseUrl)
-  if (
-    inscriptions !== null &&
-    inscriptions.length > 1 &&
-    new Set(inscriptions).size !== inscriptions.length
-  ) {
+  if (inscriptions !== null && new Set(inscriptions).size !== inscriptions.length) {
     throw invalidOutputs(baseUrl)
   }
 

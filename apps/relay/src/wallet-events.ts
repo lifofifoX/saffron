@@ -27,11 +27,6 @@ type Attachment = { walletId: string; author: string | null } // null until the 
 // Reads and writes stay synchronous after the last await, so every socket sees messages in order.
 // A wallet with a message is kept for good; one nobody posts in goes after EMPTY_WALLET_SECONDS.
 export class WalletEvents extends DurableObject<Env> {
-  private claimedTokenHash: string | null | undefined = undefined
-  private cachedAuthorSecret: Uint8Array | null = null
-  private cachedUsedBytes: number | null = null
-  private cachedIsEmpty: boolean | null = null
-
   constructor(context: DurableObjectState, env: Env) {
     super(context, env)
     this.createTables()
@@ -76,10 +71,6 @@ export class WalletEvents extends DurableObject<Env> {
     for (const socket of this.ctx.getWebSockets()) socket.close(1000, 'This link expired')
 
     await this.ctx.storage.deleteAll()
-    this.claimedTokenHash = null
-    this.cachedAuthorSecret = null
-    this.cachedUsedBytes = 0
-    this.cachedIsEmpty = true
     this.createTables()
   }
 
@@ -90,21 +81,16 @@ export class WalletEvents extends DurableObject<Env> {
       return refuse(socket, signInAgainMessage)
     }
 
-    if (this.claimedTokenHash === undefined) {
-      const row = this.ctx.storage.sql
-        .exec<{ token_hash: string }>('SELECT token_hash FROM claim')
-        .toArray()[0]
+    const claimed = this.ctx.storage.sql
+      .exec<{ token_hash: string }>('SELECT token_hash FROM claim')
+      .toArray()[0]
 
-      this.claimedTokenHash = row?.token_hash ?? null
-    }
-
-    if (this.claimedTokenHash !== null && !sameDigest(this.claimedTokenHash, tokenHash)) {
+    if (claimed && !sameDigest(claimed.token_hash, tokenHash)) {
       return refuse(socket, "This link doesn't match")
     }
 
-    if (this.claimedTokenHash === null) {
+    if (!claimed) {
       this.ctx.storage.sql.exec('INSERT INTO claim (id, token_hash) VALUES (1, ?)', tokenHash)
-      this.claimedTokenHash = tokenHash
     }
 
     const { walletId } = attachmentOf(socket)
@@ -127,44 +113,32 @@ export class WalletEvents extends DurableObject<Env> {
 
   // The wallet takes its secret at its first join.
   private authorOf(account: string): string {
-    if (!this.cachedAuthorSecret) {
-      const stored = this.ctx.storage.sql
-        .exec<{ secret: string }>('SELECT secret FROM author_secret')
-        .toArray()[0]
+    const stored = this.ctx.storage.sql
+      .exec<{ secret: string }>('SELECT secret FROM author_secret')
+      .toArray()[0]
 
-      if (stored) {
-        this.cachedAuthorSecret = base64urlnopad.decode(stored.secret)
-      } else {
-        const secret = crypto.getRandomValues(new Uint8Array(authorSecretBytes))
+    if (stored) return walletAuthor(base64urlnopad.decode(stored.secret), account)
 
-        this.ctx.storage.sql.exec(
-          'INSERT INTO author_secret (id, secret) VALUES (1, ?)',
-          base64urlnopad.encode(secret),
-        )
-        this.cachedAuthorSecret = secret
-      }
-    }
+    const secret = crypto.getRandomValues(new Uint8Array(authorSecretBytes))
 
-    return walletAuthor(this.cachedAuthorSecret, account)
+    this.ctx.storage.sql.exec(
+      'INSERT INTO author_secret (id, secret) VALUES (1, ?)',
+      base64urlnopad.encode(secret),
+    )
+
+    return walletAuthor(secret, account)
   }
 
   private async post(socket: WebSocket, author: string, body: string): Promise<void> {
-    if (this.cachedUsedBytes === null) {
-      const { used } = this.ctx.storage.sql
-        .exec<{ used: number }>(
-          'SELECT COALESCE(SUM(MAX(LENGTH(body), ?)), 0) AS used FROM messages',
-          minimumCountedLength,
-        )
-        .one()
-
-      this.cachedUsedBytes = used
-    }
-
+    const { used } = this.ctx.storage.sql
+      .exec<{ used: number }>(
+        'SELECT COALESCE(SUM(MAX(LENGTH(body), ?)), 0) AS used FROM messages',
+        minimumCountedLength,
+      )
+      .one()
     const counted = Math.max(body.length, minimumCountedLength)
 
-    if (this.cachedUsedBytes + counted > maximumEventsLength) {
-      return refuse(socket, 'This wallet is full')
-    }
+    if (used + counted > maximumEventsLength) return refuse(socket, 'This wallet is full')
 
     const { sequence } = this.ctx.storage.sql
       .exec<{ sequence: number }>(
@@ -174,19 +148,9 @@ export class WalletEvents extends DurableObject<Env> {
       )
       .one()
 
-    this.cachedUsedBytes += counted
-    this.cachedIsEmpty = false
-
-    const payload = JSON.stringify({
-      type: 'message',
-      sequence,
-      author,
-      body,
-    } satisfies ServerMessage)
-
     for (const peer of this.ctx.getWebSockets()) {
       if (attachmentOf(peer).author !== null && peer.readyState === WebSocket.OPEN) {
-        peer.send(payload)
+        send(peer, { type: 'message', sequence, author, body })
       }
     }
 
@@ -194,10 +158,7 @@ export class WalletEvents extends DurableObject<Env> {
   }
 
   private isEmpty(): boolean {
-    this.cachedIsEmpty ??=
-      this.ctx.storage.sql.exec('SELECT 1 FROM messages LIMIT 1').toArray().length === 0
-
-    return this.cachedIsEmpty
+    return this.ctx.storage.sql.exec('SELECT 1 FROM messages LIMIT 1').toArray().length === 0
   }
 
   private async expireEmpty(): Promise<void> {

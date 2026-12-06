@@ -69,8 +69,6 @@ export function readMarketTransfer(
       })
 
       if (listing) {
-        const inscriptionSet = inscriptions.length > 4 ? new Set(inscriptions) : null
-
         requireMarket(
           coin &&
             coin.role === 'ordinals' &&
@@ -79,9 +77,7 @@ export function readMarketTransfer(
             coin.scriptPubKey === root.scriptPubKey &&
             coin.value === root.value &&
             coin.inscriptionCount === inscriptions.length &&
-            coin.inscriptions.every((id) =>
-              inscriptionSet ? inscriptionSet.has(id) : inscriptions.includes(id),
-            ) &&
+            coin.inscriptions.every((id) => inscriptions.includes(id)) &&
             coin.spend.kind === 'key' &&
             coin.spend.scriptType === 'p2tr' &&
             !context.lockedOutpoints.has(outpoint),
@@ -122,7 +118,7 @@ export function readMarketTransfer(
 
   const { fee, size } = marketFee(transaction.inputsLength, total, result.outputs)
 
-  return { ...result, transaction, txid: transaction.id, fee, size }
+  return { ...result, transaction, fee, size }
 }
 
 export function requireParentInput(
@@ -132,7 +128,7 @@ export function requireParentInput(
   vout: number,
 ) {
   requireMarket(
-    marketOutpoint(transaction, index) === outpointOf({ txid: transfer.txid, vout }),
+    marketOutpoint(transaction, index) === outpointOf({ txid: transfer.transaction.id, vout }),
     'Market transaction names the wrong parent output',
   )
 

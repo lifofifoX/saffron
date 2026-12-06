@@ -52,9 +52,6 @@ type StateKey =
 // come from one list. Until the first such step, there is nothing to answer.
 export class CollectionIndex extends DurableObject<Env> {
   private roundRunning = false
-  private alarmScheduled = false
-  private alarmGeneration = 0
-  private cachedSnapshot: { version: string; asOf: number } | null | undefined = undefined
   private cachedCatalogJson: string | null = null
 
   constructor(context: DurableObjectState, env: Env) {
@@ -95,9 +92,7 @@ export class CollectionIndex extends DurableObject<Env> {
   // galleries left are read in the next round. Nothing is tried twice in a round, and no step's
   // failure fails the alarm: one that failed would run again at once.
   override async alarm(): Promise<void> {
-    this.alarmGeneration += 1
     this.roundRunning = true
-    this.alarmScheduled = false
 
     try {
       await this.round(settingsOf(this.env))
@@ -117,30 +112,22 @@ export class CollectionIndex extends DurableObject<Env> {
     const galleriesDue = galleriesLeft ? Date.now() + galleryPaceMilliseconds : marketDue
 
     await this.ctx.storage.setAlarm(Math.min(listDue, galleriesDue, marketDue))
-    this.alarmScheduled = true
   }
 
   // The first request starts the rounds, which then keep themselves going. No alarm is set while
   // one runs, and a request then writes nothing: the round sets the next.
   private async start(): Promise<void> {
-    if (this.roundRunning || this.alarmScheduled) return
-    const generation = this.alarmGeneration
+    if (this.roundRunning) return
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now())
-    if (!this.roundRunning && this.alarmGeneration === generation) this.alarmScheduled = true
   }
 
   private snapshot(): { version: string; asOf: number } | null {
-    if (this.cachedSnapshot !== undefined) return this.cachedSnapshot
-
     const appliedHash = this.textOf('appliedHash')
     const asOf = this.textOf('asOf')
 
-    this.cachedSnapshot =
-      appliedHash === null || asOf === null
-        ? null
-        : { version: versionOf(appliedHash), asOf: Number(asOf) }
+    if (appliedHash === null || asOf === null) return null
 
-    return this.cachedSnapshot
+    return { version: versionOf(appliedHash), asOf: Number(asOf) }
   }
 
   // Runs a step that is due and keeps when it is due next. A step that has nothing to do yet
@@ -196,20 +183,16 @@ export class CollectionIndex extends DurableObject<Env> {
 
     this.ctx.storage.transactionSync(() => {
       this.sql.exec('DELETE FROM staged')
-      this.sql.exec(
-        `INSERT INTO staged (slug, name, rank, ids)
-         SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'),
-                json_extract(value, '$[2]'), json_extract(value, '$[3]')
-         FROM json_each(?)`,
-        JSON.stringify(
-          list.map(({ slug, name, kind, ids }) => [
-            slug,
-            name,
-            curatedKinds.indexOf(kind),
-            JSON.stringify(ids),
-          ]),
-        ),
-      )
+
+      for (const { slug, name, kind, ids } of list) {
+        this.sql.exec(
+          'INSERT INTO staged (slug, name, rank, ids) VALUES (?, ?, ?, ?)',
+          slug,
+          name,
+          curatedKinds.indexOf(kind),
+          JSON.stringify(ids),
+        )
+      }
 
       this.put('stagedHash', hash)
     })
@@ -220,20 +203,19 @@ export class CollectionIndex extends DurableObject<Env> {
     this.put('stagedHash', null)
   }
 
-  // Reads some of the staged list's galleries that aren't indexed yet, sequentially so large
-  // answers stay within the Durable Object's memory limit, each once and for good since an
-  // inscription never changes. True while more are left.
+  // Reads some of the staged list's galleries that aren't indexed yet, each once and for good,
+  // since an inscription never changes. True while more are left.
   private async indexGalleries(settings: Settings): Promise<boolean> {
     const missing = this.missingGalleries()
 
-    for (const galleryId of missing.slice(0, galleriesPerRound)) {
-      try {
+    try {
+      for (const galleryId of missing.slice(0, galleriesPerRound)) {
         this.storeGallery(galleryId, await galleryItemsOf(settings.ordUrl, galleryId))
-      } catch (error) {
-        console.error(`Indexing a gallery failed: ${(error as Error).message}`)
-
-        return false
       }
+    } catch (error) {
+      console.error(`Indexing a gallery failed: ${(error as Error).message}`)
+
+      return false
     }
 
     return missing.length > galleriesPerRound
@@ -371,7 +353,6 @@ export class CollectionIndex extends DurableObject<Env> {
       this.sql.exec(countSalesStatement)
       this.put('asOf', String(now))
     })
-    this.cachedSnapshot = undefined
     this.cachedCatalogJson = null
   }
 

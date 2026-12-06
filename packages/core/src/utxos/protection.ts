@@ -39,17 +39,13 @@ export function protectionReasons(
 ): ProtectionReason[] {
   const reasons = ruleReasons(utxo)
 
-  if (context.lockedOutpoints.size > 0 && context.lockedOutpoints.has(outpointOf(utxo))) {
-    reasons.push('user-locked')
-  }
+  if (context.lockedOutpoints.has(outpointOf(utxo))) reasons.push('user-locked')
 
   return reasons
 }
 
 export function isProtected(utxo: WalletUtxo, context: ProtectionContext): boolean {
-  if (isRuleProtected(utxo)) return true
-
-  return context.lockedOutpoints.size > 0 && context.lockedOutpoints.has(outpointOf(utxo))
+  return protectionReasons(utxo, context).length > 0
 }
 
 // Bitcoin Core's dust rule for the coin's own output type, so change Saffron makes at the limit
@@ -96,21 +92,13 @@ export function spendProblem(
   context: SpendContext,
   feeRate: number,
 ): SpendProblem | null {
-  let cachedOutpoint: string | undefined
-  const outpoint = () => {
-    cachedOutpoint ??= outpointOf(utxo)
+  const outpoint = outpointOf(utxo)
+  const picked = context.pickedOutpoints?.has(outpoint) ?? false
 
-    return cachedOutpoint
-  }
-  const hasOutpoint = (set: ReadonlySet<string> | undefined) =>
-    set !== undefined && set.size > 0 && set.has(outpoint())
-  const picked = hasOutpoint(context.pickedOutpoints)
-  const protectedCoin = isRuleProtected(utxo) || hasOutpoint(context.lockedOutpoints)
-
-  if (protectedCoin && !hasOutpoint(context.confirmedOutpoints)) return 'protected'
+  if (isProtected(utxo, context) && !context.confirmedOutpoints?.has(outpoint)) return 'protected'
   if (isDust(utxo) && !picked) return 'dust'
   if (!isUnlocked(utxo, context)) return 'timelocked'
-  if (isPending(utxo) && !hasOutpoint(context.confirmedPendingOutpoints)) return 'pending'
+  if (isPending(utxo) && !context.confirmedPendingOutpoints?.has(outpoint)) return 'pending'
 
   // Last, since a replacement takes such a coin anyway (planFromTransaction).
   if (!picked && utxo.value <= inputFee(utxo.spend, feeRate)) return 'below-fee'
@@ -213,24 +201,17 @@ export function absoluteLockRemaining(after: number, tip: ChainTip): RelativeLoc
   return { kind: 'time', seconds: Math.max(0, lock.time + 1 - tip.tipMedianTime) }
 }
 
-// The rule's two halves, which isProtected asks and protectionReasons names.
-function isRuleProtected(utxo: WalletUtxo): boolean {
-  return laneProtects(utxo) || assetsProtect(utxo)
-}
-
 function ruleReasons(utxo: WalletUtxo): ProtectionReason[] {
-  const reasons: ProtectionReason[] = []
+  if (utxo.role === 'single') return assetReasons(utxo)
+  if (utxo.spend.kind === 'script') return [...laneReasons(utxo), ...assetReasons(utxo)]
 
-  if (laneProtects(utxo)) reasons.push('ordinals-address')
-  if (assetsProtect(utxo)) reasons.push('inscription')
-
-  return reasons
+  return laneReasons(utxo)
 }
 
-function laneProtects(utxo: WalletUtxo): boolean {
-  return utxo.role === 'ordinals'
+function laneReasons(utxo: WalletUtxo): ProtectionReason[] {
+  return utxo.role === 'ordinals' ? ['ordinals-address'] : []
 }
 
-function assetsProtect(utxo: WalletUtxo): boolean {
-  return (utxo.role === 'single' || utxo.spend.kind === 'script') && carriesInscriptions(utxo)
+function assetReasons(utxo: WalletUtxo): ProtectionReason[] {
+  return carriesInscriptions(utxo) ? ['inscription'] : []
 }

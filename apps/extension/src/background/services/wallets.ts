@@ -261,7 +261,6 @@ export async function activeLedgerKeys(): Promise<LedgerWalletKeys> {
 export async function selectWallet(walletId: string): Promise<void> {
   await updateWalletState((state) => {
     if (!hasWallet(state, walletId)) throw new Error('Unknown wallet')
-    if (state.activeWalletId === walletId) return { state, result: undefined, unchanged: true }
 
     return { state: { ...state, activeWalletId: walletId }, result: undefined }
   })
@@ -274,10 +273,7 @@ export async function renameWallet(walletId: string, name: string): Promise<void
   if (trimmed.length > maximumWalletNameLength) throw new Error(walletNameTooLongMessage)
 
   await updateWalletState((state) => {
-    const existing = state.wallets.find((wallet) => wallet.id === walletId)
-
-    if (!existing) throw new Error('Unknown wallet')
-    if (existing.name === trimmed) return { state, result: undefined, unchanged: true }
+    if (!hasWallet(state, walletId)) throw new Error('Unknown wallet')
 
     return {
       state: {
@@ -311,12 +307,10 @@ export async function removeWallet(walletId: string): Promise<void> {
 
   for (const listener of removalListeners) listener()
 
-  await Promise.all([
-    removeWalletSecret(walletId),
-    forgetSnapshots([walletId]),
-    forgetLastReads(),
-    forgetWalletTotals(walletId),
-  ])
+  await removeWalletSecret(walletId)
+  await forgetSnapshots([walletId])
+  await forgetLastReads()
+  await forgetWalletTotals(walletId)
 }
 
 async function addRecord(record: WalletRecord): Promise<WalletSummary> {

@@ -208,7 +208,6 @@ export async function reviewSitePsbts(
 
 type ParsedSitePsbt = {
   request: SitePsbtRequest
-  transaction: ReturnType<typeof readPsbt>
   site: SitePsbt
   readOutpoints: string[]
   fundingParents: Map<string, SuppliedParentOutputs>
@@ -256,7 +255,7 @@ function parseSitePsbt(
 
   assertUnlockedSiteInputs(site, context.lockedOutpoints)
 
-  return { request, transaction, site, readOutpoints, fundingParents }
+  return { request, site, readOutpoints, fundingParents }
 }
 
 async function reviewPsbtGroup(
@@ -344,7 +343,7 @@ async function reviewPsbtGroup(
     },
   )
 
-  return parsed.map(({ request, transaction, site, readOutpoints, fundingParents }) => {
+  return parsed.map(({ request, site, readOutpoints, fundingParents }) => {
     const siteWithFunding: SitePsbt = {
       ...site,
       signing: site.signing.map((entry) => {
@@ -382,18 +381,14 @@ async function reviewPsbtGroup(
       for (const { outpoint } of siteWithFunding.otherInputs) committedInputs.push(outpoint)
     }
 
-    const review = reviewSitePsbt(
-      siteWithFunding,
-      {
-        previousOutputs,
-        context,
-        network: networks[network],
-        ownAddress,
-        otherWalletName: otherWallets ?? noOtherWallet,
-        forBroadcast,
-      },
-      transaction,
-    )
+    const review = reviewSitePsbt(siteWithFunding, {
+      previousOutputs,
+      context,
+      network: networks[network],
+      ownAddress,
+      otherWalletName: otherWallets ?? noOtherWallet,
+      forBroadcast,
+    })
     const parentCounts = new Map<number, number>()
     for (const { outpoint } of review.inputs) {
       const batch = batchOutputs.get(outpoint)

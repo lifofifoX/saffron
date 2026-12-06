@@ -57,12 +57,8 @@ export function parseAnswer<Value>(text: string): Value {
   }
 }
 
-export function withoutTrailingSlashes(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, '')
-}
-
 export function joinUrl(baseUrl: string, path: string): string {
-  return `${withoutTrailingSlashes(baseUrl)}/${path.replace(/^\/+/, '')}`
+  return `${baseUrl.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`
 }
 
 export function redirectMessageFrom(server: string): string {
@@ -85,14 +81,12 @@ const securityHeaders = {
   'X-Content-Type-Options': 'nosniff',
 } as const
 
-const securityHeaderEntries = Object.entries(securityHeaders)
-
 // Applied by Saffron's HTTP Workers so no answer is cached, framed, sniffed or leaks a referrer,
 // and a browser that reached one over HTTPS asks it over nothing else for a year.
 export function withSecurityHeaders<
   T extends { headers: { set(name: string, value: string): void } },
 >(response: T): T {
-  for (const [name, value] of securityHeaderEntries) {
+  for (const [name, value] of Object.entries(securityHeaders)) {
     response.headers.set(name, value)
   }
 
@@ -174,8 +168,6 @@ export async function requestText(
   )
 }
 
-let sharedDecoder: TextDecoder | null = null
-
 export function mergeSignals(
   first: AbortSignal | null | undefined,
   second: AbortSignal,
@@ -208,37 +200,9 @@ export async function readAnswer(
   if (!response.body) return ''
 
   const reader = response.body.getReader()
-  const first = await reader.read()
-
-  if (first.done) return ''
-
-  let length = first.value.byteLength
-
-  if (length > limit) {
-    await reader.cancel()
-    throw tooLarge()
-  }
-
-  const second = await reader.read()
-
-  if (second.done) {
-    sharedDecoder ??= new TextDecoder()
-
-    return sharedDecoder.decode(first.value)
-  }
-
-  length += second.value.byteLength
-
-  if (length > limit) {
-    await reader.cancel()
-    throw tooLarge()
-  }
-
   const decoder = new TextDecoder()
-  const parts = [
-    decoder.decode(first.value, { stream: true }),
-    decoder.decode(second.value, { stream: true }),
-  ]
+  const parts: string[] = []
+  let length = 0
 
   for (;;) {
     const { done, value } = await reader.read()
@@ -381,38 +345,10 @@ function wait(milliseconds: number, signal?: AbortSignal): Promise<void> {
 }
 
 function failureMessage(status: number, body: string): string {
-  const detail = collapsedExcerpt(body, errorBodyLength)
+  const detail = body.replace(/\s+/g, ' ').trim()
 
   if (!detail) return `HTTP ${status}`
   if (detail.length <= errorBodyLength) return `HTTP ${status}: ${detail}`
 
   return `HTTP ${status}: ${detail.slice(0, errorBodyLength)}…`
-}
-
-const whitespaceCharacter = /\s/
-
-// Collapses whitespace up to `limit + 1` characters without scanning multi-megabyte error bodies.
-function collapsedExcerpt(body: string, limit: number): string {
-  let result = ''
-  let inWhitespace = false
-
-  for (let index = 0; index < body.length; index += 1) {
-    const character = body[index] as string
-
-    if (whitespaceCharacter.test(character)) {
-      if (result.length > 0) inWhitespace = true
-      continue
-    }
-
-    if (inWhitespace) {
-      result += ' '
-      inWhitespace = false
-      if (result.length > limit) return result
-    }
-
-    result += character
-    if (result.length > limit) return result
-  }
-
-  return result
 }

@@ -3,11 +3,10 @@ import { SigHash, type Transaction } from '@scure/btc-signer'
 import { getPrevOut } from '@scure/btc-signer/transaction.js'
 import { equalBytes } from '@scure/btc-signer/utils.js'
 import { addressOfScript } from '../addresses/script-address'
-import { toXOnlyPublicKey } from '../addresses/taproot'
 import type { BitcoinNetwork } from '../networks'
 import type { SpendContext } from '../utxos/protection'
 import { outpointOf, type WalletUtxo } from '../utxos/types'
-import { type InputUpdateCache, resolvedKeyScript } from './psbt'
+import { type InputUpdateCache, inputUpdate } from './psbt'
 import { defaultSighash } from './sighash'
 import type { PreviousOutput } from './site-psbt'
 import { leastVirtualSize } from './size'
@@ -64,7 +63,6 @@ export type MarketSigner = {
 
 export type MarketTransfer = {
   transaction: Transaction
-  txid: string
   assets: MarketAsset[]
   coins: WalletUtxo[]
   outputs: MarketOutput[]
@@ -114,31 +112,28 @@ export function marketWitness(
   )
 }
 
-const sharedInputFields = new Set([
-  'txid',
-  'index',
-  'sequence',
-  'witnessUtxo',
-  'nonWitnessUtxo',
-  'bip32Derivation',
-  'tapBip32Derivation',
-  'requiredHeightLocktime',
-  'requiredTimeLocktime',
-  'sighashType',
-  'unknown',
-  'proprietary',
-])
+export function checkInputFields(transaction: Transaction, index: number, allowed: string[]) {
+  const shared = [
+    'txid',
+    'index',
+    'sequence',
+    'witnessUtxo',
+    'nonWitnessUtxo',
+    'bip32Derivation',
+    'tapBip32Derivation',
+    'requiredHeightLocktime',
+    'requiredTimeLocktime',
+    'sighashType',
+    'unknown',
+    'proprietary',
+  ]
 
-export function checkInputFields(
-  transaction: Transaction,
-  index: number,
-  allowed: readonly string[],
-) {
-  for (const [key, value] of Object.entries(transaction.getInput(index))) {
-    if (value === undefined || sharedInputFields.has(key) || allowed.includes(key)) continue
-
-    requireMarket(false, 'Unexpected market signing metadata')
-  }
+  requireMarket(
+    Object.entries(transaction.getInput(index)).every(
+      ([key, value]) => value === undefined || shared.includes(key) || allowed.includes(key),
+    ),
+    'Unexpected market signing metadata',
+  )
 }
 
 export function marketRoot(context: MarketPackageContext, point: string) {
@@ -180,25 +175,14 @@ export function ordinarySigner(
   checkInputFields(transaction, index, ['tapInternalKey'])
 
   const input = transaction.getInput(index)
-  const keyEntry = resolvedKeyScript(
-    coin.spend.publicKey,
-    coin.spend.scriptType,
-    context.network,
-    keyCache,
-  )
-
-  if (keyEntry.scriptHex !== coin.scriptPubKey) {
-    throw new Error(`${outpointOf(coin)} scriptPubKey does not match its public key`)
-  }
-
-  const taproot = coin.spend.scriptType === 'p2tr'
-  const expected = taproot ? toXOnlyPublicKey(keyEntry.publicKey) : undefined
+  const expected = inputUpdate(coin, context.network, keyCache).tapInternalKey
 
   requireMarket(
     !input.tapInternalKey || (expected && equalBytes(input.tapInternalKey, expected)),
     'Unexpected market internal key',
   )
 
+  const taproot = coin.spend.scriptType === 'p2tr'
   const sighash = input.sighashType ?? defaultSighash(taproot)
 
   requireMarket(
@@ -227,16 +211,8 @@ export function marketPayout(output: MarketOutput) {
 }
 
 // A payout or change address the wallet quoted for this package, which no read has found paid.
-export function isFreshPayment(
-  context: MarketPackageContext,
-  address: string,
-  paymentSet?: ReadonlySet<string>,
-): boolean {
-  const listed = paymentSet ? paymentSet.has(address) : context.paymentAddresses.includes(address)
-
-  if (!listed) return false
-
+export function isFreshPayment(context: MarketPackageContext, address: string): boolean {
   const own = context.ownAddress(address)
 
-  return own?.role === 'receive' && !own.used
+  return context.paymentAddresses.includes(address) && own?.role === 'receive' && !own.used
 }

@@ -20,18 +20,9 @@ export function listInscriptions(
   addresses: InscriptionAddresses,
 ): ListedInscriptions {
   const elsewhereCoins = coinsElsewhere(snapshot.utxos, primaryAddress, addresses)
-  const held = snapshot.utxos.reduce((sum, utxo) => sum + utxo.inscriptionCount, 0)
-
-  if (elsewhereCoins.length === 0) {
-    return {
-      inscriptions: snapshot.inscriptions,
-      elsewhere: 0,
-      beyond: held - snapshot.inscriptions.length,
-    }
-  }
-
   const leftOut = new Set(elsewhereCoins.map((utxo) => utxo.outpoint))
   const inscriptions = snapshot.inscriptions.filter(({ outpoint }) => !leftOut.has(outpoint))
+  const held = snapshot.utxos.reduce((sum, utxo) => sum + utxo.inscriptionCount, 0)
   const elsewhere = elsewhereCoins.reduce((sum, utxo) => sum + utxo.inscriptionCount, 0)
 
   return { inscriptions, elsewhere, beyond: held - elsewhere - inscriptions.length }

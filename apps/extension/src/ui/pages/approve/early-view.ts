@@ -10,7 +10,6 @@ export type AskedApprovalViewResult =
 
 type AskedApprovalView = {
   requestId: string
-  settled: () => AskedApprovalViewResult | null
   take: () => Promise<AskedApprovalViewResult>
   cancel: () => void
 }
@@ -31,7 +30,6 @@ export function askForApprovalView(requestId: string): void {
   if (!requestId) return
 
   let invalidationKind: 'locked' | 'reload' | null = null
-  let settledView: AskedApprovalViewResult | null = null
   let taken = false
   let listening = true
   let resolveInvalidated: ((result: AskedApprovalViewResult) => void) | null = null
@@ -71,16 +69,10 @@ export function askForApprovalView(requestId: string): void {
 
   const loaded = sendOperation('approval.view', { requestId })
 
-  loaded.then(
-    (view) => {
-      if (invalidationKind === null) settledView = { kind: 'view', view }
-    },
-    () => undefined,
-  )
+  loaded.catch(() => undefined)
 
   const entry: AskedApprovalView = {
     requestId,
-    settled: () => (invalidationKind !== null ? { kind: invalidationKind } : settledView),
     cancel: () => finishInvalidation('reload'),
     take: () => {
       taken = true
@@ -113,20 +105,6 @@ export function askForApprovalView(requestId: string): void {
   }
 
   asked = entry
-}
-
-// Synchronously consumes the prefetched result when it has already settled before mount so fast
-// approvals commit alongside app.state without flashing the loading screen.
-export function takeSettledApprovalView(requestId: string): AskedApprovalViewResult | null {
-  if (!asked || asked.requestId !== requestId) return null
-
-  const result = asked.settled()
-  if (!result) return null
-
-  const taken = asked
-  asked = null
-  taken.cancel()
-  return result
 }
 
 export function takeAskedApprovalView(requestId: string): Promise<AskedApprovalViewResult> | null {

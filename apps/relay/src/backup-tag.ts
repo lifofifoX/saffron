@@ -18,8 +18,6 @@ type Filed = { kept: string[]; waiting: string[] }
 // early.
 export class BackupTag extends DurableObject<Env> {
   private filing: Promise<unknown> = Promise.resolve()
-  private cachedFiled: Filed | null = null
-  private hasLegacyUnchecked = true
 
   // false once the tag keeps as many in a block as it may. One filing at a time: a full tag reads
   // Esplora before it stores, and another filing let in meanwhile would start from the same list
@@ -61,38 +59,19 @@ export class BackupTag extends DurableObject<Env> {
   }
 
   private async filed(): Promise<Filed> {
-    if (this.cachedFiled) return this.cachedFiled
-
     const stored = await this.ctx.storage.get<string[]>([keptKey, waitingKey, uncheckedKey])
     const kept = stored.get(keptKey) ?? []
-    const keptSet = new Set(kept)
     const waiting = [...(stored.get(uncheckedKey) ?? []), ...(stored.get(waitingKey) ?? [])]
-    const next: Filed = { kept, waiting: [...new Set(waiting)].filter((id) => !keptSet.has(id)) }
 
-    this.hasLegacyUnchecked = stored.has(uncheckedKey)
-    this.cachedFiled = next
-
-    return next
+    return { kept, waiting: [...new Set(waiting)].filter((id) => !kept.includes(id)) }
   }
 
   // Written together, with no wait between, so the two lists and the old one never disagree.
-  private async store(next: Filed): Promise<void> {
-    try {
-      const written = this.ctx.storage.put({ [keptKey]: next.kept, [waitingKey]: next.waiting })
+  private async store({ kept, waiting }: Filed): Promise<void> {
+    const written = this.ctx.storage.put({ [keptKey]: kept, [waitingKey]: waiting })
+    const dropped = this.ctx.storage.delete(uncheckedKey)
 
-      if (this.hasLegacyUnchecked) {
-        await Promise.all([written, this.ctx.storage.delete(uncheckedKey)])
-        this.hasLegacyUnchecked = false
-      } else {
-        await written
-      }
-
-      this.cachedFiled = next
-    } catch (error) {
-      this.cachedFiled = null
-      this.hasLegacyUnchecked = true
-      throw error
-    }
+    await Promise.all([written, dropped])
   }
 }
 

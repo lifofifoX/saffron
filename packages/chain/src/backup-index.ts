@@ -127,10 +127,7 @@ export async function findBackups(
   for (const lookup of lookups) {
     for (const [tag, inscriptionIds] of Object.entries(lookup.filed)) {
       for (const inscriptionId of inscriptionIds) {
-        const list = filed.get(inscriptionId)
-
-        if (list) list.push(tag)
-        else filed.set(inscriptionId, [tag])
+        filed.set(inscriptionId, [...(filed.get(inscriptionId) ?? []), tag])
       }
     }
   }
@@ -187,8 +184,7 @@ async function foundBackup(
 
     // Only the tags the reveal carries file it, and one filed under none of them holds no backup
     // the finder asked for.
-    const carriedTags = new Set(backup.tags)
-    const carried = filedUnder.filter((tag) => carriedTags.has(tag))
+    const carried = filedUnder.filter((tag) => backup.tags.includes(tag))
 
     if (carried.length === 0) return null
 

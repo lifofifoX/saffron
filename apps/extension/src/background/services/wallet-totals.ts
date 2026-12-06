@@ -45,14 +45,6 @@ export async function fillWalletTotals(
   })
 }
 
-export async function fillWalletTotal(
-  walletId: string,
-  network: WalletNetwork,
-  total: string,
-): Promise<void> {
-  await fillWalletTotals(network, [[walletId, total]])
-}
-
 export async function forgetWalletTotals(walletId: string): Promise<void> {
   await updateSession<Totals>(sessionKeys.walletTotals(buildNetwork()), (totals) =>
     Object.fromEntries(Object.entries(totals ?? {}).filter(([id]) => id !== walletId)),

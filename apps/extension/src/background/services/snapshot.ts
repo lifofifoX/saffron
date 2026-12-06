@@ -168,16 +168,7 @@ export function buildActivity(
   bumps: BumpContext,
   limit = activityPageSize,
 ): ActivityList {
-  return buildActivityFromReach(activityReach(histories), walletAddresses, tipHeight, bumps, limit)
-}
-
-export function buildActivityFromReach(
-  { transactions, known, whole }: ActivityReach,
-  walletAddresses: ReadonlySet<string>,
-  tipHeight: number,
-  bumps: BumpContext,
-  limit = activityPageSize,
-): ActivityList {
+  const { transactions, known, whole } = activityReach(histories)
   const wallet: Wallet = {
     addresses: walletAddresses,
     transactions: known,
@@ -294,7 +285,7 @@ export function listsWhole(history: LoadedHistory): boolean {
   return historyReach(history).whole
 }
 
-export function historyReach(history: LoadedHistory): { floor: number; whole: boolean } {
+function historyReach(history: LoadedHistory): { floor: number; whole: boolean } {
   if (history.ended === true) return { floor: 0, whole: true }
 
   let count = 0
@@ -312,16 +303,12 @@ export function historyReach(history: LoadedHistory): { floor: number; whole: bo
 }
 
 function netValue(transaction: EsploraTransaction, walletAddresses: ReadonlySet<string>): bigint {
-  let net = 0n
+  const belongsToWallet = (entry: { address: string | null }) =>
+    entry.address !== null && walletAddresses.has(entry.address)
+  const received = sumValues(transaction.outputs.filter(belongsToWallet))
+  const spent = sumValues(transaction.inputs.filter(belongsToWallet))
 
-  for (const output of transaction.outputs) {
-    if (output.address !== null && walletAddresses.has(output.address)) net += output.value
-  }
-  for (const input of transaction.inputs) {
-    if (input.address !== null && walletAddresses.has(input.address)) net -= input.value
-  }
-
-  return net
+  return received - spent
 }
 
 function newestFirst(first: EsploraTransaction, second: EsploraTransaction): number {

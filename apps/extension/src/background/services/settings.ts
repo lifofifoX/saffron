@@ -55,17 +55,13 @@ export async function setAutoLockMinutes(minutes: AutoLock): Promise<void> {
     throw new Error('Choose one of the offered auto-lock times')
   }
 
-  await changeSettings((settings) =>
-    settings.autoLockMinutes === minutes ? settings : { ...settings, autoLockMinutes: minutes },
-  )
+  await changeSettings((settings) => ({ ...settings, autoLockMinutes: minutes }))
 }
 
 export async function setToolbarOpens(surface: Surface): Promise<void> {
   if (!surfaces.includes(surface)) throw new Error('Choose the popup or the side panel')
 
-  await changeSettings((settings) =>
-    settings.toolbarOpens === surface ? settings : { ...settings, toolbarOpens: surface },
-  )
+  await changeSettings((settings) => ({ ...settings, toolbarOpens: surface }))
 }
 
 // A read of the collections API under way as they are switched off asks nothing more.
@@ -74,9 +70,7 @@ export function onCollectionsSwitchedOff(listener: () => void): void {
 }
 
 export async function setCollections(enabled: boolean): Promise<void> {
-  await changeSettings((settings) =>
-    settings.collections === enabled ? settings : { ...settings, collections: enabled },
-  )
+  await changeSettings((settings) => ({ ...settings, collections: enabled }))
 
   if (!enabled) for (const listener of switchedOffListeners) listener()
 }
@@ -86,11 +80,7 @@ export async function setInscriptionAddresses(addresses: InscriptionAddresses): 
     throw new Error('Choose the primary address or all addresses')
   }
 
-  await changeSettings((settings) =>
-    settings.inscriptionAddresses === addresses
-      ? settings
-      : { ...settings, inscriptionAddresses: addresses },
-  )
+  await changeSettings((settings) => ({ ...settings, inscriptionAddresses: addresses }))
 }
 
 export async function saveEndpoints(
@@ -106,16 +96,10 @@ export async function saveEndpoints(
 
 // One change at a time, each over what the one before it wrote, so two under way together can't
 // write over each other: a portal taken off the list isn't put back by a change to another setting.
-// A change that hands back the settings it was given writes nothing.
 export function changeSettings(change: (settings: Settings) => Settings): Promise<void> {
-  const changed = pendingChange.then(async () => {
-    const current = await loadSettings()
-    const next = change(current)
-
-    if (next === current) return
-
-    await writeStorage('local', localKeys.settings, next)
-  })
+  const changed = pendingChange.then(async () =>
+    writeStorage('local', localKeys.settings, change(await loadSettings())),
+  )
 
   pendingChange = changed.catch(() => undefined)
 

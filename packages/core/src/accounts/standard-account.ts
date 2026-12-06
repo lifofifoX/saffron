@@ -60,8 +60,7 @@ export function paymentAddress(
 ): DerivedAddress {
   assertAddressIndex(index)
 
-  const chainNumber = chainIndex(chain)
-  const publicKey = childPublicKey(account.paymentExtendedPublicKey, chainNumber, index)
+  const publicKey = childPublicKey(account.paymentExtendedPublicKey, chainIndex(chain), index)
   const output = segwitOutput(publicKey, account.network)
 
   return {
@@ -69,6 +68,6 @@ export function paymentAddress(
     scriptPubKey: hex.encode(output.scriptPubKey),
     scriptType: 'p2wpkh',
     publicKey,
-    path: `${paymentAccountPath(account.network)}/${chainNumber}/${index}`,
+    path: `${paymentAccountPath(account.network)}/${chainIndex(chain)}/${index}`,
   }
 }

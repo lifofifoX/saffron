@@ -5,8 +5,7 @@
   "sideEffects": false,
   "license": "MIT",
   "exports": {
-    ".": "./src/index.ts",
-    "./rules": "./src/rules.ts"
+    ".": "./src/index.ts"
   },
   "scripts": {
     "test": "vitest run",

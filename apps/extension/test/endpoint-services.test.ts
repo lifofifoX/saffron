@@ -263,6 +263,7 @@ describe('custom endpoints', () => {
     const ordinals = (
       await walletAddresses(await requireActiveWallet(), networks.regtest)
     ).ordinals(0)
+    const snapshotKey = sessionKeys.snapshot((await requireActiveWallet()).id, 'regtest')
     const readSession = fakeBrowser.storage.session.get.bind(fakeBrowser.storage.session)
     let markHeld = () => {}
     let release = () => {}
@@ -277,9 +278,9 @@ describe('custom endpoints', () => {
     grant(custom)
     serveAt(custom)
 
-    // The sync has its servers by the time it reads kept address reads, and hasn't asked them yet.
+    // The sync has its servers by the time it reads its last snapshot, and hasn't asked them yet.
     vi.spyOn(fakeBrowser.storage.session, 'get').mockImplementation(async (keys) => {
-      if (keys === sessionKeys.lastReads) {
+      if (keys === snapshotKey) {
         markHeld()
         await released
       }

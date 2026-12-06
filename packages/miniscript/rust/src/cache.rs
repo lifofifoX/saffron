@@ -1,8 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use miniscript::bitcoin::secp256k1::{Secp256k1, VerifyOnly};
-
 use crate::analyze::{parse_wallet, Wallet};
 use crate::derive::{no_chain, wallet_chain, Chain};
 use crate::error::Result;
@@ -18,12 +16,7 @@ struct Entry {
     paths: Option<Arc<Vec<SpendPath>>>,
 }
 
-static SECP: OnceLock<Secp256k1<VerifyOnly>> = OnceLock::new();
 static WALLETS: OnceLock<Mutex<VecDeque<Entry>>> = OnceLock::new();
-
-pub fn secp() -> &'static Secp256k1<VerifyOnly> {
-    SECP.get_or_init(Secp256k1::verification_only)
-}
 
 fn cache() -> &'static Mutex<VecDeque<Entry>> {
     WALLETS.get_or_init(|| Mutex::new(VecDeque::with_capacity(CAPACITY)))

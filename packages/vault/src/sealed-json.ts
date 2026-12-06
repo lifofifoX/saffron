@@ -1,5 +1,5 @@
 import { dataAdditionalData } from './additional-data'
-import { decodeSealedBox, decryptBytes, importAesKey, sealOwnedBytes } from './aes-gcm'
+import { decodeSealedBox, decryptBytes, importAesKey, sealBytes } from './aes-gcm'
 import { assertDataKey } from './data-key'
 import { decodeUtf8, encodeUtf8 } from './encoding'
 import { TamperedVaultError } from './errors'
@@ -23,8 +23,11 @@ export async function sealJsonString(
   assertDataContext(dataKey, vaultId, purpose)
 
   const key = await resolveKey(dataKey)
+  const plaintext = encodeUtf8(json)
 
-  return sealOwnedBytes(key, encodeUtf8(json), dataAdditionalData(vaultId, purpose))
+  return sealBytes(key, plaintext, dataAdditionalData(vaultId, purpose)).finally(() =>
+    plaintext.fill(0),
+  )
 }
 
 export async function sealJson(

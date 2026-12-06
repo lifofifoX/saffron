@@ -38,8 +38,6 @@ export function connectWallet(
 ): WalletConnection {
   const socket = new WebSocket(eventsUrl(relayOrigin(), keys.walletId))
   let lastSequence = 0
-  let seenSequence = 0
-  let seenTerminal = false
   let finished = false
   let handling = Promise.resolve()
   const pinging = setInterval(() => {
@@ -86,25 +84,11 @@ export function connectWallet(
 
     if (text === keepAlive.response) return
 
-    const message = parseServerMessage(text)
-    let opened: Promise<unknown> | null = null
-
-    if (!finished && !seenTerminal) {
-      if (!message || message.type === 'error') {
-        seenTerminal = true
-      } else if (message.type === 'message') {
-        if (message.sequence <= seenSequence) {
-          seenTerminal = true
-        } else {
-          seenSequence = message.sequence
-          // Start decrypting events as frames arrive while still checking sequence and delivering in order.
-          opened = open(keys, message.body).catch(() => null)
-        }
-      }
-    }
-
     after(async () => {
       if (finished) return
+
+      const message = parseServerMessage(text)
+
       if (!message) return fail(unreadableRelayMessage)
       if (message.type === 'error') return fail(message.message)
       if (message.type === 'ready') return listener.ready(message.author)
@@ -112,7 +96,7 @@ export function connectWallet(
 
       lastSequence = message.sequence
 
-      const walletEvent = parseWalletEvent(await opened)
+      const walletEvent = parseWalletEvent(await open(keys, message.body).catch(() => null))
 
       if (walletEvent) listener.event(walletEvent, message.author)
       else listener.skipped()

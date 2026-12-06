@@ -614,21 +614,13 @@ function readingEachTransactionOnce(esplora: EsploraClient): EsploraClient {
   }
 }
 
-const heldOutpointsByRead = new WeakMap<WalletRead, ReadonlySet<string>>()
-
 // A coin missing from this member's read is either spent already or not the wallet's.
 async function missingCoinSpender(
   proposal: Proposal,
   read: WalletRead,
   esplora: EsploraClient,
 ): Promise<string | null> {
-  let held = heldOutpointsByRead.get(read)
-
-  if (!held) {
-    held = new Set(read.coins.map(outpointOf))
-    heldOutpointsByRead.set(read, held)
-  }
-
+  const held = new Set(read.coins.map(outpointOf))
   const missing = proposal.outpoints.find((outpoint) => !held.has(outpoint))
 
   if (!missing) return null

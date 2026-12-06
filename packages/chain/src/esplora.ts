@@ -8,12 +8,12 @@ import {
   defaultRetryDelaysMilliseconds,
   defaultTimeoutMilliseconds,
   type Fetcher,
+  joinUrl,
   parseAnswer,
   readTextWithRetries,
   requestText,
   type TrackChainRead,
   untrackedRead,
-  withoutTrailingSlashes,
 } from './http'
 import { checkTipAge } from './stale-tip'
 
@@ -167,14 +167,13 @@ export function createEsploraClient(
   retryDelaysMilliseconds = defaultRetryDelaysMilliseconds,
   trackRead: TrackChainRead = untrackedRead,
 ): EsploraClient {
-  const trimmedBaseUrl = withoutTrailingSlashes(baseUrl)
   const trackHex: TrackChainRead = (read) => trackRead(read, 'transaction-hex')
   const inFlightTransactions = new Map<string, Promise<VerifiedTransaction>>()
 
   function readText(path: string, init: RequestInit = {}, track = trackRead): Promise<string> {
     return readTextWithRetries(
       fetcher,
-      `${trimmedBaseUrl}/${path}`,
+      joinUrl(baseUrl, path),
       init,
       timeoutMilliseconds,
       retryDelaysMilliseconds,
@@ -306,17 +305,16 @@ export function createEsploraClient(
     const chainRun = chainRunOf(lastRead)
     const listed = new Map<string, EsploraTransaction>()
     const confirmed = new Set<string>()
-    let last: EsploraTransaction | undefined
     const list = (transaction: EsploraTransaction) => {
       listed.delete(transaction.txid)
       listed.set(transaction.txid, transaction)
-      last = transaction
 
       if (transaction.blockHash !== null) confirmed.add(transaction.txid)
     }
     let dropped = 0
 
     for (;;) {
+      const last = [...listed.values()].at(-1)
       let page: EsploraTransaction[]
 
       try {
@@ -327,7 +325,6 @@ export function createEsploraClient(
         }
 
         listed.delete(last.txid)
-        last = lastMapValue(listed)
         dropped += 1
         continue
       }
@@ -381,27 +378,26 @@ export function createEsploraClient(
   // with a long history never makes the scan page, whatever page size the server keeps.
   async function usedInBatch(batch: readonly string[], signal?: AbortSignal): Promise<string[]> {
     const used: string[] = []
-    const unresolved = new Set(batch)
+    let unresolved = batch
 
-    while (unresolved.size > 0) {
-      const transactions = await addressesTransactions([...unresolved], signal)
+    while (unresolved.length > 0) {
+      const transactions = await addressesTransactions(unresolved, signal)
 
       if (transactions.length === 0) return used
 
-      const before = used.length
+      const touched = new Set(
+        transactions.flatMap(({ inputs, outputs }) =>
+          [...inputs, ...outputs].map(({ address }) => address),
+        ),
+      )
+      const found = unresolved.filter((address) => touched.has(address))
 
-      for (const { inputs, outputs } of transactions) {
-        for (const { address } of inputs) {
-          if (address !== null && unresolved.delete(address)) used.push(address)
-        }
-        for (const { address } of outputs) {
-          if (address !== null && unresolved.delete(address)) used.push(address)
-        }
-      }
-
-      if (used.length === before) {
+      if (found.length === 0) {
         throw new ChainError(`Esplora returned transactions of other addresses from ${baseUrl}`)
       }
+
+      used.push(...found)
+      unresolved = unresolved.filter((address) => !touched.has(address))
     }
 
     return used
@@ -438,19 +434,10 @@ export function createEsploraClient(
       if (!Array.isArray(utxos))
         throw new ChainError(`Esplora returned an invalid coin list from ${baseUrl}`)
 
-      const coins: EsploraUtxo[] = []
-      const seen = new Set<string>()
+      const coins = utxos.map((utxo: RawUtxo) => toCoin(utxo, baseUrl))
 
-      for (const rawUtxo of utxos as RawUtxo[]) {
-        const coin = toCoin(rawUtxo, baseUrl)
-        const point = outpointOf(coin)
-
-        if (seen.has(point)) {
-          throw new ChainError(`Esplora returned a coin twice from ${baseUrl}`)
-        }
-
-        seen.add(point)
-        coins.push(coin)
+      if (new Set(coins.map(outpointOf)).size !== coins.length) {
+        throw new ChainError(`Esplora returned a coin twice from ${baseUrl}`)
       }
 
       return coins
@@ -486,7 +473,13 @@ export function createEsploraClient(
 
       if (typeof status !== 'object' || status === null) throw invalidTransaction(baseUrl)
 
-      return statusOf(status, baseUrl)
+      const confirmed = isConfirmed(status, baseUrl)
+
+      return {
+        confirmed,
+        blockHeight: heightOf(status, baseUrl),
+        blockHash: blockHashOf(status, baseUrl),
+      }
     },
 
     // tx/<txid>/status answers for a transaction Esplora never saw, so the whole one is read.
@@ -506,15 +499,9 @@ export function createEsploraClient(
     },
 
     async outputSpenders(outpoints) {
-      if (outpoints.length === 0) return new Map()
-
-      const parsed = outpoints.map(parseOutpoint)
-      const txidSet = new Set<string>()
-
-      for (const { txid } of parsed) txidSet.add(txid)
-
+      const txids = [...new Set(outpoints.map(txidOfOutpoint))]
       const answers = await mapWithConcurrency(
-        chunksOf([...txidSet], outspendsBatchSize),
+        chunksOf(txids, outspendsBatchSize),
         requestConcurrency,
         async (batch, signal) => {
           const raw = await getJson<unknown>(`txs/outspends?txids=${batch.join(',')}`, signal)
@@ -527,30 +514,27 @@ export function createEsploraClient(
         },
       )
       const spendsByTxid = new Map(answers.flat())
-      const result = new Map<string, OutputSpender | null>()
 
       // An output Esplora doesn't list, of a transaction it doesn't know, is spent by nothing.
-      for (let index = 0; index < outpoints.length; index += 1) {
-        const { txid, vout } = parsed[index] as { txid: string; vout: number }
-        const raw = spendsByTxid.get(txid)?.[vout]
+      return new Map(
+        outpoints.map((outpoint) => {
+          const raw = spendsByTxid.get(txidOfOutpoint(outpoint))?.[Number(outpoint.split(':')[1])]
 
-        result.set(outpoints[index] as string, raw === undefined ? null : toSpender(raw, baseUrl))
-      }
-
-      return result
+          return [outpoint, raw === undefined ? null : toSpender(raw, baseUrl)]
+        }),
+      )
     },
 
     async feeEstimates() {
       const raw = await getJson<unknown>('fee-estimates')
+      const invalid = new ChainError(`Esplora returned invalid fee estimates from ${baseUrl}`)
 
-      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-        throw new ChainError(`Esplora returned invalid fee estimates from ${baseUrl}`)
-      }
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw invalid
 
-      for (const rate of Object.values(raw)) {
-        if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0) {
-          throw new ChainError(`Esplora returned invalid fee estimates from ${baseUrl}`)
-        }
+      const rates = Object.values(raw)
+
+      if (rates.some((rate) => typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0)) {
+        throw invalid
       }
 
       return raw as Record<string, number>
@@ -559,13 +543,13 @@ export function createEsploraClient(
     async broadcast(transactionHex) {
       const answer = await requestText(
         fetcher,
-        `${trimmedBaseUrl}/tx`,
+        joinUrl(baseUrl, 'tx'),
         { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: transactionHex },
         timeoutMilliseconds,
       )
       const txid = answer.trim()
 
-      if (!txidPattern.test(txid) || !transactionWithId(transactionHex, txid)) {
+      if (!transactionWithId(transactionHex, txid)) {
         throw new ChainError(
           `Esplora answered a broadcast without the transaction's ID from ${baseUrl}`,
         )
@@ -614,14 +598,6 @@ function chainAfter(
   return position === -1 ? [] : chainRun.slice(position + 1)
 }
 
-function lastMapValue<Value>(map: Map<string, Value>): Value | undefined {
-  let last: Value | undefined
-
-  for (const value of map.values()) last = value
-
-  return last
-}
-
 function invalidStats(baseUrl: string): ChainError {
   return new ChainError(`Esplora returned invalid address stats from ${baseUrl}`)
 }
@@ -655,14 +631,12 @@ function toCoin(raw: RawUtxo, baseUrl: string): EsploraUtxo {
   if (typeof txid !== 'string' || !txidPattern.test(txid)) throw invalidCoin(baseUrl)
   if (!isCount(vout) || !isCount(value)) throw invalidCoin(baseUrl)
 
-  const { blockHeight, blockHash } = statusOf(status, baseUrl)
-
   return {
     txid,
     vout,
     value: BigInt(value),
-    blockHeight,
-    blockHash,
+    blockHeight: heightOf(status, baseUrl),
+    blockHash: blockHashOf(status, baseUrl),
   }
 }
 
@@ -684,8 +658,7 @@ function toTransaction(raw: RawTransaction, baseUrl: string): EsploraTransaction
   if (!Array.isArray(vin) || !Array.isArray(vout)) throw invalidTransaction(baseUrl)
 
   const isCoinbase = vin[0]?.is_coinbase === true
-  const { confirmed, blockHeight, blockHash } = statusOf(status, baseUrl)
-  const blockTime = confirmed ? status?.block_time : null
+  const blockTime = isConfirmed(status, baseUrl) ? status?.block_time : null
 
   if (blockTime !== undefined && blockTime !== null && !isCount(blockTime)) {
     throw invalidTransaction(baseUrl)
@@ -694,8 +667,8 @@ function toTransaction(raw: RawTransaction, baseUrl: string): EsploraTransaction
   return {
     txid,
     isCoinbase,
-    blockHeight,
-    blockHash,
+    blockHeight: heightOf(status, baseUrl),
+    blockHash: blockHashOf(status, baseUrl),
     blockTime: blockTime ?? null,
     virtualSize: virtualSizeOf(weight),
     inputs: vin.map((input) =>
@@ -759,35 +732,12 @@ function isConfirmed(status: RawStatus | undefined, baseUrl: string): boolean {
   return status.confirmed
 }
 
-function statusOf(status: RawStatus | undefined, baseUrl: string): EsploraTransactionStatus {
-  if (!isConfirmed(status, baseUrl)) {
-    return { confirmed: false, blockHeight: null, blockHash: null }
-  }
-  if (!isCount(status?.block_height)) {
-    throw new ChainError(
-      `Esplora returned a confirmed answer without its block height from ${baseUrl}`,
-    )
-  }
-  if (typeof status?.block_hash !== 'string' || !blockHashPattern.test(status.block_hash)) {
-    throw new ChainError(
-      `Esplora returned a confirmed answer without its block hash from ${baseUrl}`,
-    )
-  }
+function txidOfOutpoint(outpoint: string): string {
+  const [txid = ''] = outpoint.split(':')
 
-  return { confirmed: true, blockHeight: status.block_height, blockHash: status.block_hash }
-}
+  if (!txidPattern.test(txid)) throw new Error(`${outpoint} is not an outpoint`)
 
-function parseOutpoint(outpoint: string): { txid: string; vout: number } {
-  const separator = outpoint.indexOf(':')
-  const txid = separator === -1 ? outpoint : outpoint.slice(0, separator)
-
-  if (separator === -1 || !txidPattern.test(txid)) throw new Error(`${outpoint} is not an outpoint`)
-
-  const rest = outpoint.slice(separator + 1)
-  const nextSeparator = rest.indexOf(':')
-  const indexText = nextSeparator === -1 ? rest : rest.slice(0, nextSeparator)
-
-  return { txid, vout: /^\d+$/.test(indexText) ? Number(indexText) : Number.NaN }
+  return txid
 }
 
 function toSpender(raw: RawOutspend, baseUrl: string): OutputSpender | null {
@@ -812,6 +762,17 @@ function heightOf(status: RawStatus | undefined, baseUrl: string): number | null
   }
 
   return status.block_height
+}
+
+function blockHashOf(status: RawStatus | undefined, baseUrl: string): string | null {
+  if (!isConfirmed(status, baseUrl)) return null
+  if (typeof status?.block_hash !== 'string' || !blockHashPattern.test(status.block_hash)) {
+    throw new ChainError(
+      `Esplora returned a confirmed answer without its block hash from ${baseUrl}`,
+    )
+  }
+
+  return status.block_hash
 }
 
 function invalidCoin(baseUrl: string): Error {

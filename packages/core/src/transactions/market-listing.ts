@@ -88,7 +88,6 @@ export function checkMarketListing(
   context: MarketPackageContext,
 ) {
   const walletCoins = new Map(context.coins.map((coin) => [outpointOf(coin), coin]))
-  const paymentSet = new Set(context.paymentAddresses)
   const keyCache = createInputUpdateCache()
   const tweakedByKey = new Map<string, Uint8Array>()
   const transfers = parents.map((parent) => readMarketTransfer(parent, context, true, walletCoins))
@@ -127,7 +126,7 @@ export function checkMarketListing(
     const output = marketEntry(saleOutputs, index)
 
     requireMarket(
-      output.address && isFreshPayment(context, output.address, paymentSet),
+      output.address && isFreshPayment(context, output.address),
       'A listing must pay a fresh wallet address',
     )
     const carrier = marketEntry(transfer.outputs, 0).value

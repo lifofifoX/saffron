@@ -1,4 +1,4 @@
-import { prfSaltLength } from '@saffron/vault/rules'
+import { prfSaltLength } from '@saffron/vault'
 import type { PasskeyEnrollmentRequest, PasskeySummary } from '../../shared/wallet-types'
 import { enrolledPasskeyLabel } from './labels'
 

@@ -13,14 +13,7 @@ export type WalletKeys = { walletId: string; token: string; sealing: CryptoKey }
 const secretLength = 32
 const secretPattern = /^[A-Za-z0-9_-]{43}$/
 const walletIdInfo = 'saffron wallet id'
-const emptySalt = new Uint8Array()
 const knownWalletIds = new Map<string, string>()
-let encoder: TextEncoder | null = null
-
-function encoded(text: string): Uint8Array<ArrayBuffer> {
-  encoder ??= new TextEncoder()
-  return encoder.encode(text)
-}
 
 export function newWalletSecret(): string {
   return base64urlnopad.encode(crypto.getRandomValues(new Uint8Array(secretLength)))
@@ -48,8 +41,8 @@ export function walletIdOf(secret: string): string {
   const bytes = hkdf(
     sha256,
     base64urlnopad.decode(secret),
-    emptySalt,
-    encoded(walletIdInfo),
+    new Uint8Array(),
+    new TextEncoder().encode(walletIdInfo),
     walletIdBytes,
   )
   const walletId = base64urlnopad.encode(bytes)
@@ -67,16 +60,14 @@ export async function walletKeys(secret: string): Promise<WalletKeys> {
     false,
     ['deriveBits', 'deriveKey'],
   )
-  const [token, sealing] = await Promise.all([
-    derivedBytes(material, 'saffron wallet token', tokenBytes),
-    crypto.subtle.deriveKey(
-      hkdfParams('saffron wallet sealing key'),
-      material,
-      { name: 'AES-GCM', length: 256 },
-      false,
-      ['encrypt', 'decrypt'],
-    ),
-  ])
+  const token = await derivedBytes(material, 'saffron wallet token', tokenBytes)
+  const sealing = await crypto.subtle.deriveKey(
+    hkdfParams('saffron wallet sealing key'),
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  )
 
   return {
     walletId: walletIdOf(secret),
@@ -105,7 +96,7 @@ function hkdfParams(info: string): HkdfParams {
   return {
     name: 'HKDF',
     hash: 'SHA-256',
-    salt: emptySalt,
-    info: encoded(info),
+    salt: new Uint8Array(),
+    info: new TextEncoder().encode(info),
   }
 }

@@ -3,7 +3,7 @@ import { p2wpkh, Transaction } from '@scure/btc-signer'
 import { RawOldTx, RawTx } from '@scure/btc-signer/script.js'
 import { getPrevOut } from '@scure/btc-signer/transaction.js'
 import { equalBytes } from '@scure/btc-signer/utils.js'
-import { decodeAddressScript } from '../addresses/parse'
+import { parseAddress } from '../addresses/parse'
 import { scriptOutput } from '../addresses/script-output'
 import { toXOnlyPublicKey } from '../addresses/taproot'
 import type { BitcoinNetwork } from '../networks'
@@ -30,22 +30,21 @@ export function createUnsignedTransaction(
   outputs: readonly TransactionOutputDraft[],
   network: BitcoinNetwork,
 ): Transaction {
-  const lockTime = lockTimeOf(inputs)
-  const transaction = new Transaction({ version: transactionVersion, lockTime })
+  const transaction = new Transaction({
+    version: transactionVersion,
+    lockTime: lockTimeOf(inputs),
+  })
   const cache = createInputUpdateCache()
 
   for (const utxo of inputs) transaction.addInput(inputUpdate(utxo, network, cache))
 
-  const outputScripts: Uint8Array[] = []
-
   for (const output of outputs) {
-    const script = decodeAddressScript(output.address, network).scriptPubKey
+    const script = parseAddress(output.address, network).scriptPubKey
 
-    outputScripts.push(script)
     transaction.addOutput({ script, amount: output.value })
   }
 
-  assertTransactionMatches(transaction, inputs, outputs, network, outputScripts, lockTime)
+  assertTransactionMatches(transaction, inputs, outputs, network)
 
   return transaction
 }
@@ -55,15 +54,11 @@ export function assertTransactionMatches(
   inputs: readonly WalletUtxo[],
   outputs: readonly TransactionOutputDraft[],
   network: BitcoinNetwork,
-  expectedOutputScripts?: readonly Uint8Array[],
-  expectedLockTime?: number,
 ): void {
   if (transaction.inputsLength !== inputs.length) throw new Error('Input count does not match')
   if (transaction.outputsLength !== outputs.length) throw new Error('Output count does not match')
   if (transaction.version !== transactionVersion) throw new Error('Version does not match')
-  if (transaction.lockTime !== (expectedLockTime ?? lockTimeOf(inputs))) {
-    throw new Error('Lock time does not match')
-  }
+  if (transaction.lockTime !== lockTimeOf(inputs)) throw new Error('Lock time does not match')
 
   for (const [inputIndex, utxo] of inputs.entries()) {
     const input = transaction.getInput(inputIndex)
@@ -81,9 +76,7 @@ export function assertTransactionMatches(
 
   for (const [outputIndex, output] of outputs.entries()) {
     const actual = transaction.getOutput(outputIndex)
-    const script =
-      expectedOutputScripts?.[outputIndex] ??
-      decodeAddressScript(output.address, network).scriptPubKey
+    const script = parseAddress(output.address, network).scriptPubKey
     const matches =
       actual.script !== undefined &&
       equalBytes(actual.script, script) &&
@@ -95,16 +88,13 @@ export function assertTransactionMatches(
 
 // A miniscript path sets its own sequence and lock time, so all of a send's inputs must agree.
 function lockTimeOf(inputs: readonly WalletUtxo[]): number {
-  let agreed: number | undefined
+  const lockTimes = new Set(
+    inputs.map(({ spend }) => (spend.kind === 'key' ? 0 : requiredScriptPath(spend).lockTime)),
+  )
 
-  for (const { spend } of inputs) {
-    const lockTime = spend.kind === 'key' ? 0 : requiredScriptPath(spend).lockTime
+  if (lockTimes.size > 1) throw new Error('These coins need different lock times')
 
-    if (agreed === undefined) agreed = lockTime
-    else if (agreed !== lockTime) throw new Error('These coins need different lock times')
-  }
-
-  return agreed ?? 0
+  return [...lockTimes][0] ?? 0
 }
 
 function sequenceOf({ spend }: WalletUtxo): number {
@@ -175,7 +165,7 @@ function strippedPrevious(
   return stripped
 }
 
-export function resolvedKeyScript(
+function resolvedKeyScript(
   publicKeyHex: string,
   scriptType: Extract<WalletUtxo['spend'], { kind: 'key' }>['scriptType'],
   network: BitcoinNetwork,
@@ -202,7 +192,7 @@ export function needsPreviousTransactionToBuild(utxo: WalletUtxo): boolean {
 
 // The amount check hashes a previous transaction without its witnesses, which can be far larger,
 // such as an inscription's reveal, and a hardware signer reads the transaction on every pass.
-export function withoutWitnesses(transaction: Uint8Array): Uint8Array {
+function withoutWitnesses(transaction: Uint8Array): Uint8Array {
   return RawOldTx.encode(RawTx.decode(transaction))
 }
 

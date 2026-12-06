@@ -6,12 +6,12 @@ use miniscript::bitcoin::{absolute, relative};
 use miniscript::descriptor::{DefiniteDescriptorKey, DescriptorPublicKey, WshInner};
 use miniscript::plan::{Assets, CanSign, Plan, TaprootAvailableLeaves, TaprootCanSign};
 use miniscript::policy::{Liftable, Semantic};
-use miniscript::{hash256, Descriptor, ScriptContext, Terminal, ToPublicKey, TranslateErr};
+use miniscript::{hash256, Descriptor, ScriptContext, Terminal, TranslateErr};
 use serde::{Deserialize, Serialize};
 
 use crate::derive::Address;
 use crate::error::{Error, Result};
-use crate::keys::{is_unspendable, receive_key};
+use crate::keys::is_unspendable;
 use crate::timelocks::{is_absolute_time, is_relative_time};
 
 pub const MAXIMUM_PATHS: usize = 32;
@@ -90,20 +90,6 @@ struct Candidate {
 // A term is dropped only when another term on its branch asks for no more: its signers always
 // include the other's, and its timelocks and hashes cover the other's. Every set of signers of
 // each path left is then planned, within one budget per wallet, and the heaviest is its weight.
-pub fn spend_paths(
-    descriptor: &Descriptor<DescriptorPublicKey>,
-    keys: &[DescriptorPublicKey],
-) -> Result<Vec<SpendPath>> {
-    let receive = descriptor.clone().into_single_descriptors()?.remove(0);
-    let known = keys
-        .iter()
-        .map(|key| Ok(receive_key(key)?.at_derivation_index(0)?.to_public_key()))
-        .collect::<Result<Vec<_>>>()?;
-    let first = with_plain_keys(&receive.at_derivation_index(0)?, known)?;
-
-    spend_paths_with_plain(descriptor, keys, &first)
-}
-
 pub fn spend_paths_for_first(
     descriptor: &Descriptor<DescriptorPublicKey>,
     keys: &[DescriptorPublicKey],
