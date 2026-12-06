@@ -47,13 +47,17 @@ export function ReplacedWallet({ secret }: { secret: string }) {
   function setUp() {
     if (!copy) return
 
-    // The account that asked, whoever is signed in by the time the list has the copy.
+    // The session that asked, whoever is signed in by the time the list has the copy.
     const session = signedInSession()
 
     setWorking(true)
     setError(null)
     keepBackup(secret, copy, session.account)
-      .then(() => setUpAtNewLink({ backup: copy, myKeys: listed?.myKeys ?? [] }, session))
+      .then(() => {
+        requireStillSignedIn(session)
+
+        return setUpAtNewLink({ backup: copy, myKeys: listed?.myKeys ?? [] }, session)
+      })
       .then((link) => {
         requireStillSignedIn(session)
         showWallet(link)

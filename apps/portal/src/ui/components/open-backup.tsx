@@ -22,10 +22,15 @@ export function OpenBackup({ file, onCancel }: OpenBackupProps) {
     setError(null)
 
     try {
-      // The account that asked, whoever is signed in by the time the backup is read.
+      // The session that asked, whoever is signed in by the time the backup is read, which a Ledger
+      // can keep waiting: it is asked for again before anything is written, and before the wallet
+      // shows.
       const session = signedInSession()
+      const opened = await read()
 
-      const secret = await restoreWallet(await read(), session)
+      requireStillSignedIn(session)
+
+      const secret = await restoreWallet(opened, session)
 
       requireStillSignedIn(session)
       showWallet(secret)

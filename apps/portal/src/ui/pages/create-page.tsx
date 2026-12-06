@@ -120,10 +120,11 @@ export function CreatePage() {
     setError(null)
 
     try {
-      // The account that asked, whoever is signed in by the time the policy compiles.
+      // The session that asked, whoever is signed in by the time the policy compiles.
       const session = signedInSession()
 
       await previewPolicy(text, scriptType, network)
+      requireStillSignedIn(session)
 
       const secret = newWalletSecret()
       const setup: SetupEvent = {

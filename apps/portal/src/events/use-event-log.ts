@@ -178,7 +178,9 @@ export function useEventLog(secret: string, session: PortalSession): EventLog {
       sentKeys.current.set(event.slot, { key: event.key, source: event.source })
 
       if (latest.setup) {
-        await rememberMyKey(secret, latest.setup.name, { slot: event.slot, key: event.key })
+        const myKey = { slot: event.slot, key: event.key }
+
+        await rememberMyKey(secret, latest.setup.name, myKey, session.account)
       }
     },
     retry: () => {
