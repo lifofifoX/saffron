@@ -14,6 +14,7 @@ import {
 import { syncActiveWallet } from '../src/background/services/sync'
 import { resetVault } from '../src/background/services/vault-reset'
 import { recordWalletTotal } from '../src/background/services/wallet-totals'
+import { addPrivateKeyWallet } from '../src/background/services/wallets'
 import {
   loadWalletSecret,
   loadWalletState,
@@ -457,6 +458,19 @@ describe('stored wallet state', () => {
     await expect(reading).rejects.toBeInstanceOf(LockedError)
 
     await createVault(vaultPassword)
+    expect((await loadWalletState()).wallets).toEqual([])
+  })
+
+  it('adds no key to a new vault whose script type was being read when Saffron was reset', async () => {
+    const read = chain.hold()
+    const adding = addPrivateKeyWallet({ name: '', privateKey: '01'.repeat(32), scriptType: null })
+
+    await read.held
+    await resetVault()
+    await createVault(vaultPassword)
+    read.release()
+    await expect(adding).rejects.toBeInstanceOf(LockedError)
+
     expect((await loadWalletState()).wallets).toEqual([])
   })
 

@@ -387,8 +387,9 @@ When opening an older wallet, Saffron carries forward the receive addresses rese
   Besides those, it holds what Saffron keeps for the browser session only, such as the last read of each address of the wallet read last, which lists the wallet's addresses and so is never written to disk (section 7, **Address history**).
   Locking removes everything there except the kept snapshots (section 13), the Wallets list's totals and the site documents (section 4): the popup's memory, paused sites and the addresses' last reads go with it.
   A send under review whose plan was still being stored when Saffron locked is removed again, secrets and all, and fails as locked, as a read of the wallet state or of a wallet's key that a lock crosses does (`watchForLock`).
+  A private key whose script type was still being read from the network when Saffron locked fails as locked too, so one given to a vault that was reset meanwhile is added to no vault opened since (`addPrivateKeyWallet`).
   Known low: a request approved before a lock, whose key was read before it, still answers after it, as a signature or a portal sign-in does.
-  Known low: a reset while a key is being added can leave that key's sealed copy behind the clear, which no later vault opens, and a private key whose script type is still being read through a reset and a new vault's unlock is added to the new vault.
+  Known low: a reset while a key is being added can leave that key's sealed copy behind the clear, which no later vault opens.
   Known low: two changes to the unlock methods under way together, as from two windows, can leave the first undone.
   Known low: a wallet's key and its record are two writes, so one that fails leaves a sealed key with no wallet beside it, after an import or a removal.
 - Each signing operation decrypts one key, signs, and wipes it from memory.
@@ -1608,6 +1609,7 @@ A handoff, in `?open=<handoff>` and the methods that take one, is a one-time val
   A sign-in in another tab leaves a tab's session as it is.
   Known low: a tab hears of a sign-out as its session leaves the browser's storage, so one whose session another tab's sign-in has since replaced there isn't told when a third tab signs that session out, and keeps its wallets on screen until the relay refuses the session.
   A session past its 30 days, or a Saffron session without a master key fingerprint, is removed from `localStorage`, with its list key, when the portal next reads it (`storedSession`).
+  Known low: a tab left open past its session's 30 days keeps its wallets on screen until it next asks the relay, which refuses the session, and the tab ends it; nobody signed that tab out, and it showed the same the day before.
   Saffron's wallets, each with its invite link's secret and its backup, go with the session however it ends: signed out, ended by the relay, or found expired or gone when the page loads (`onSessionEnd`); only those a sign-in in another tab has kept since stay, for that sign-in.
   A tab writes a wallet's new invite link into the stored list only while that list is its own account's (`linkSaffronWallet`); once a sign-in in another tab has replaced it, or a sign-out removed it, the tab keeps the link in its own list alone, holding it to its wallet until the tab reloads, and never takes up another account's wallets.
   There's no account deletion yet.
