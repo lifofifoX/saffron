@@ -57,9 +57,7 @@ export async function loadWalletList(session: PortalSession): Promise<void> {
 
   const { account } = session
 
-  store = opening
-  show({ version: 0, wallets: [] })
-  walletListState.value = { kind: 'loading', account }
+  openStore(opening)
 
   try {
     const read = await opening.read()
@@ -77,11 +75,16 @@ export async function loadWalletList(session: PortalSession): Promise<void> {
 
 // The list goes with its session: the wallets' secrets, and the store that holds the session and
 // the list key. A read or a change still under way finds no store, and shows and writes nothing.
-onSessionEnd(() => {
-  store = null
+onSessionEnd(() => openStore(null))
+
+// Each store starts empty, with its own turns: a write the relay never answers has no deadline, and
+// the next account's changes don't wait behind it.
+function openStore(next: ListStore | null): void {
+  store = next
+  changing = Promise.resolve()
   show({ version: 0, wallets: [] })
-  walletListState.value = { kind: 'loading', account: null }
-})
+  walletListState.value = { kind: 'loading', account: next?.account ?? null }
+}
 
 // A link the list takes brings the wallet Saffron keeps it for as its copy, and that wallet's
 // name. An entry still without a copy takes it too, and so does one whose copy is another wallet,

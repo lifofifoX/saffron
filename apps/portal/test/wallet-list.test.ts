@@ -166,6 +166,24 @@ describe('the wallet list', () => {
     expect(writeWalletList).not.toHaveBeenCalled()
   })
 
+  // A write the relay never answers has no deadline.
+  it("keeps the next account's changes from waiting behind a write still under way", async () => {
+    relayList()
+    vi.mocked(writeWalletList).mockReturnValue(new Promise(() => {}))
+    startSession(saffronSession)
+    await loadWalletList(saffronSession)
+    rememberWallet(treasury, 'Treasury')
+    await vi.waitFor(() => expect(writeWalletList).toHaveBeenCalled())
+    endSession(saffronSession)
+    startSession(addressSession)
+    await loadWalletList(addressSession)
+    await rememberWallet(vault, 'Vault')
+
+    expect(walletList.value.map((wallet) => wallet.name)).toEqual(['Vault'])
+
+    endSession(addressSession)
+  })
+
   it('keeps the wallet as its events build it', async () => {
     await loadWalletList(addressSession)
     await rememberWallet(treasury, 'Treasury')

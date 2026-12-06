@@ -25,8 +25,9 @@ export async function postSignIn(
   return readable(parseSignInAnswer(await answer.text()))
 }
 
+// The sign-in page shows before the relay answers, so the request outlives a tab closed by then.
 export async function deleteSession(session: PortalSession): Promise<void> {
-  await call(session.account, 'sessions', { method: 'DELETE', session })
+  await call(session.account, 'sessions', { method: 'DELETE', session, keepalive: true })
 }
 
 export async function readWalletList(session: PortalSession): Promise<WalletList> {
@@ -52,13 +53,14 @@ type CallOptions = {
   method: 'GET' | 'PUT' | 'POST' | 'DELETE'
   session?: PortalSession
   body?: unknown
+  keepalive?: boolean
 }
 
 // The relay ends a session it no longer knows, so the portal asks to sign in again.
 async function call(
   account: string,
   part: AccountRoute['part'],
-  { method, session, body }: CallOptions,
+  { method, session, body, keepalive }: CallOptions,
 ): Promise<Response> {
   const url = new URL(accountPath(account, part), relayOrigin()).href
   const headers: Record<string, string> = session
@@ -71,6 +73,7 @@ async function call(
       method,
       cache: 'no-store',
       headers,
+      ...(keepalive ? { keepalive } : {}),
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
   } catch (error) {

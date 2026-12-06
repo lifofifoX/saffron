@@ -1602,6 +1602,7 @@ A handoff, in `?open=<handoff>` and the methods that take one, is a one-time val
   The relay checks it names its `PORTAL_ORIGIN`, is fresh, and its nonce unused, then the signature, keeps the nonce until the text expires (`signInExpiresAt`), and answers a session that lasts 30 days, which the portal keeps in `localStorage` with the account and list key.
   **Sign out** in the account's menu ends the session at the relay too, and a session the relay no longer knows sends the portal back to sign-in.
   The browser forgets the session before the relay is asked to (`signOut`), so a tab closed while the relay is slow keeps nothing that holds it.
+  The request is sent with `keepalive`, so it reaches the relay though the tab closes first (`deleteSession`).
   A session the relay never heard end stays good there until its 30 days pass, held by nothing, and the sign-in page says nothing of it.
   Every tab shares the browser's storage, so a tab whose session another tab signed out, or the relay ended there, ends it too and goes back to sign-in (`followOtherTabs` in `account/session.ts`).
   A sign-in in another tab leaves a tab's session as it is.
@@ -1664,7 +1665,8 @@ A handoff, in `?open=<handoff>` and the methods that take one, is a one-time val
   An address account has no key to seal with, so its list stays in this browser's `localStorage`, versioned the same way so two tabs can't drop each other's wallets.
   Known low: two tabs that write in the same instant both read the version before either wrote, and one change is lost; the backups waiting on chain (`pending-reveals.ts`) are kept the same way.
   A change is for the account whose list it was asked of, so the next account to sign in takes nothing of one still waiting its turn (`changeList`).
-  The list goes with its session however it ends, with the store that holds the session and the list key, and so do the summaries read for its wallets (`onSessionEnd`): a read or a change still under way then shows and writes nothing.
+  The list goes with its session however it ends, with the store that holds the session and the list key, and so do the summaries read for its wallets (`onSessionEnd`): a read or a change still under way then shows and writes nothing, and a summary read that ends after its session records nothing (`useWalletSummaries`).
+  Each store takes its changes in turns of its own (`openStore`), so the next account's don't wait behind a write the relay never answered, which has no deadline.
   A set-up under way goes by the session that started it the same way: its page asks for that session again before it writes anything and before it shows the wallet (`requireStillSignedIn`), and a key a member adds is kept for the account that posted it.
   Opening a wallet's link adds it, once the user says so: any page can send a signed-in tab to an invite link, so for a wallet neither the list nor Saffron has, the page first says the link opens a wallet that isn't on the list, with **Open wallet** and **Not now**, and joins nothing at the relay until then (`noteInvitedWallet`, `awaitsInvite` and `acceptInvite` in `apps/portal/src/account/wallet-secrets.ts`, kept in the tab's `sessionStorage`, so a reload asks again).
   A wallet made, restored or set up from Saffron in this tab opens without asking.
