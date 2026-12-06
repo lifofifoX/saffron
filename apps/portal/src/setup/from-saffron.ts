@@ -2,12 +2,7 @@ import { type MemberStatement, memberStatement } from '@saffron/core'
 import type { WalletBackup } from '@saffron/miniscript'
 import type { ProposalDraftHandoff } from '@saffron/provider'
 import { linkSaffronWallet } from '../account/saffron-wallets'
-import {
-  currentSession,
-  type PortalSession,
-  signedInSession,
-  signInFirstMessage,
-} from '../account/session'
+import { type PortalSession, requireStillSignedIn, signedInSession } from '../account/session'
 import { keptWallet, sameWallet, walletList } from '../account/wallet-list'
 import { inviteLink } from '../events/invite-link'
 import { walletIdOf } from '../events/wallet-keys'
@@ -96,10 +91,6 @@ export async function setUpFromSaffron(
   if (existingSecret) moveDraftHandoff(walletIdOf(existingSecret), walletIdOf(secret))
 
   return secret
-}
-
-function requireStillSignedIn(session: PortalSession): void {
-  if (currentSession.value?.session !== session.session) throw new Error(signInFirstMessage)
 }
 
 // The link the list has the wallet under, while that link is held to it. Where Saffron keeps the

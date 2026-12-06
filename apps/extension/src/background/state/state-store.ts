@@ -106,14 +106,21 @@ export async function saveWalletSecret(walletId: string, secret: WalletSecret): 
 }
 
 export async function loadWalletSecret(walletId: string): Promise<WalletSecret> {
+  const lockedSince = watchForLock()
   const session = await requireSession()
   const sealed = await readStorage<SealedBox>('local', localKeys.walletSecret(walletId))
 
   if (!sealed) throw new Error('This wallet has no stored key')
 
-  return parseWalletSecret(
+  const secret = parseWalletSecret(
     await openJson<unknown>(session.dataKey, session.vaultId, secretPurpose(walletId), sealed),
   )
+
+  // A lock while this read was under way ended the session it read under, so the key is handed to
+  // nobody.
+  if (lockedSince()) throw new LockedError()
+
+  return secret
 }
 
 export async function removeWalletSecret(walletId: string): Promise<void> {

@@ -50,6 +50,7 @@ const coins = await saffron.getBitcoinUtxos()
 - Reads answer from Saffron's latest read of the chain, at most 30 seconds old, so polling is cheap.
 - `getBitcoinUtxos()` lists only plain bitcoin a send may spend.
   Build PSBTs from it.
+  Saffron doesn't support runes, so a coin carrying them is listed as plain bitcoin.
 - A failed read answers `-1003`.
   Show an error and let the user try again.
 

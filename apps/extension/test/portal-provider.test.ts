@@ -39,7 +39,7 @@ import {
   walletElsewhereMessage,
 } from '../src/background/services/portal-signing'
 import { LockedError, lock, unlock } from '../src/background/services/session'
-import { loadSettings } from '../src/background/services/settings'
+import { loadSettings, setCollections } from '../src/background/services/settings'
 import {
   defaultPortal,
   forgetPortal,
@@ -270,6 +270,14 @@ describe('signInToPortal', () => {
     } finally {
       vi.unstubAllEnvs()
     }
+  })
+
+  it('keeps a portal off the list when another setting changes as it is removed', async () => {
+    await trustPortal(origin)
+    await Promise.all([forgetPortal(origin), setCollections(false)])
+
+    expect(await trustedPortals()).not.toContain(origin)
+    expect((await loadSettings()).collections).toBe(false)
   })
 
   it('lists the hosted portal once in a release build after an earlier build trusted it', async () => {

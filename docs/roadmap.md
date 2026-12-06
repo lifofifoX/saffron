@@ -314,6 +314,8 @@ Not needed for launch; each gets its own plan when it starts.
 ## Not planned
 
 - Watch-only wallets.
+- Runes.
+  Saffron doesn't show, protect or recognise them, and spends a coin that carries them as plain bitcoin (architecture.md, section 8).
 - Air-gapped signers: no QR codes or offline PSBT files in the extension, and no PSBT QR codes in the portal.
   The portal's PSBT files are for another wallet that signs PSBTs.
 - Signet and testnet4.

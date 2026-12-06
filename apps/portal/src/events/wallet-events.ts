@@ -24,8 +24,8 @@ import { parseTransactionEvent, type TransactionEvent } from './transaction-even
 // Members post events to the wallet and every member folds them the same way, in the relay's
 // order, with the relay's name for who posted each. The first setup and the first key in each
 // slot are the wallet's for good: anyone with the link can fill an empty slot, but none can swap a
-// key another added. A key already in a slot can't fill another, since the engine refuses a
-// wallet that lists a key twice. A member is whoever proves they hold a slot's key, by a signature
+// key another added. A key already in a slot can't fill another, whatever origin it is written
+// with, since the engine refuses a wallet that lists a key twice. A member is whoever proves they hold a slot's key, by a signature
 // of that key over a statement naming this portal, the wallet, themselves and the slot. Members may
 // rename any slot; the latest name counts, unless another slot has it.
 
@@ -109,7 +109,7 @@ export function foldEvents(posted: readonly PostedEvent[], wallet: StatementWall
 
     if (event.kind !== 'key') continue
     if (event.slot >= slots.length || slots[event.slot]) continue
-    if (slots.some((slot) => slot?.key === event.key)) continue
+    if (holdsKey(slots, event.key)) continue
 
     slots[event.slot] = { key: event.key, source: event.source }
   }
@@ -119,6 +119,11 @@ export function foldEvents(posted: readonly PostedEvent[], wallet: StatementWall
   const members = provenMembers(claims, slots, wallet, setup)
 
   return { setup, slots, members, names: slotNames(setup, renames, members) }
+}
+
+// Whether a slot already holds this key, whatever origin either is written with.
+export function holdsKey(slots: readonly (SlotKey | null)[], key: string): boolean {
+  return slots.some((slot) => slot !== null && extendedKeyOf(slot.key) === extendedKeyOf(key))
 }
 
 export function isMember(state: Pick<WalletState, 'members'>, author: string): boolean {

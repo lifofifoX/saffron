@@ -9,7 +9,7 @@ import { openJson, sealJson } from '../sealing'
 import { normalizedKey } from '../setup/key-expression'
 import { readWalletList, writeWalletList } from './account-api'
 import { saffronBackup } from './saffron-wallets'
-import { type PortalSession, signInFirstMessage } from './session'
+import { onSessionEnd, type PortalSession, signInFirstMessage } from './session'
 
 // The account's miniscript wallets, newest first, with the keys it added to each and the wallet as its
 // backup keeps it, once every key is in, so a wallet the relay no longer has can be set up again. A
@@ -57,9 +57,7 @@ export async function loadWalletList(session: PortalSession): Promise<void> {
 
   const { account } = session
 
-  store = opening
-  show({ version: 0, wallets: [] })
-  walletListState.value = { kind: 'loading', account }
+  openStore(opening)
 
   try {
     const read = await opening.read()
@@ -73,6 +71,19 @@ export async function loadWalletList(session: PortalSession): Promise<void> {
 
     walletListState.value = { kind: 'failed', account, message: textOf(error) }
   }
+}
+
+// The list goes with its session: the wallets' secrets, and the store that holds the session and
+// the list key. A read or a change still under way finds no store, and shows and writes nothing.
+onSessionEnd(() => openStore(null))
+
+// Each store starts empty, with its own turns: a write the relay never answers has no deadline, and
+// the next account's changes don't wait behind it.
+function openStore(next: ListStore | null): void {
+  store = next
+  changing = Promise.resolve()
+  show({ version: 0, wallets: [] })
+  walletListState.value = { kind: 'loading', account: next?.account ?? null }
 }
 
 // A link the list takes brings the wallet Saffron keeps it for as its copy, and that wallet's
@@ -181,11 +192,12 @@ export function myKeysOf(secret: string): ReadonlyMap<number, string> {
 }
 
 // One change at a time. A list another browser wrote first takes the change on top, once.
-// Setting a wallet up takes a while, and the account may sign out and another sign in meanwhile,
-// so a set-up names the account it works for: a list that is another's by then takes nothing.
+// A change is for the account whose list it was asked of: that account may sign out and another
+// sign in while the change waits its turn, and a list that is another's by then takes nothing.
+// Setting a wallet up takes a while before it asks, so a set-up names the account it works for.
 function changeList(
   change: (wallets: ListedWallet[]) => ListedWallet[],
-  account?: string,
+  account = store?.account,
 ): Promise<void> {
   const changed = changing.then(() => applyChange(change, account))
 
@@ -196,12 +208,11 @@ function changeList(
 
 async function applyChange(
   change: (wallets: ListedWallet[]) => ListedWallet[],
-  account?: string,
+  account: string | undefined,
 ): Promise<void> {
   const target = store
 
-  if (!target) throw new Error(signInFirstMessage)
-  if (account !== undefined && target.account !== account) throw new Error(signInFirstMessage)
+  if (!target || target.account !== account) throw new Error(signInFirstMessage)
 
   const first = await writeChange(target, stored, change)
 

@@ -74,10 +74,12 @@ const securityHeaders = {
   'Cache-Control': 'no-store',
   'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
   'Referrer-Policy': 'no-referrer',
+  'Strict-Transport-Security': 'max-age=31536000',
   'X-Content-Type-Options': 'nosniff',
 } as const
 
-// Applied by Saffron's HTTP Workers so no answer is cached, framed, sniffed or leaks a referrer.
+// Applied by Saffron's HTTP Workers so no answer is cached, framed, sniffed or leaks a referrer,
+// and a browser that reached one over HTTPS asks it over nothing else for a year.
 export function withSecurityHeaders<
   T extends { headers: { set(name: string, value: string): void } },
 >(response: T): T {

@@ -1,6 +1,6 @@
 import { redirectMessage } from '@saffron/chain'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { readWalletList } from '../src/account/account-api'
+import { deleteSession, readWalletList } from '../src/account/account-api'
 import { saffronSession } from './session-fixture'
 
 afterEach(() => {
@@ -22,6 +22,20 @@ describe('account API calls', () => {
         cache: 'no-store',
         redirect: 'manual',
       }),
+    )
+  })
+
+  // The sign-in page shows before the relay answers a sign-out.
+  it('lets a sign-out reach the relay after its tab closes', async () => {
+    const fetches = vi.fn(async () => new Response(null, { status: 204 }))
+
+    vi.stubGlobal('location', { origin: 'https://portal.saffron.money' })
+    vi.stubGlobal('fetch', fetches)
+    await deleteSession(saffronSession)
+
+    expect(fetches).toHaveBeenCalledWith(
+      `https://portal.saffron.money/accounts/${saffronSession.account}/sessions`,
+      expect.objectContaining({ method: 'DELETE', keepalive: true }),
     )
   })
 

@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
-import { expiredSignInMessage } from '@saffron/core'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { expiredSignInMessage, signInWindowSeconds } from '@saffron/core'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createTestHarness } from 'wrangler'
 import {
   accountPath,
@@ -56,6 +56,7 @@ describe('accounts', () => {
       "default-src 'none'; frame-ancestors 'none'",
     )
     expect(first.headers.get('Referrer-Policy')).toBe('no-referrer')
+    expect(first.headers.get('Strict-Transport-Security')).toBe('max-age=31536000')
     expect(first.headers.get('X-Content-Type-Options')).toBe('nosniff')
     expect(await first.json()).toMatchObject({ session: expect.stringMatching(/^[\w-]{43}$/) })
 
@@ -87,6 +88,26 @@ describe('accounts', () => {
     expect(await errorOf(late)).toBe(expiredSignInMessage)
     expect((await postSignIn(baseUrl, account, { text: 'hello' })).status).toBe(400)
     expect((await server.fetch('/accounts/someone/sessions', { method: 'POST' })).status).toBe(404)
+  })
+
+  // The first sign-in sets an alarm five minutes off, and the second's text has two seconds left.
+  it("drops a sign-in's nonce as its text expires, ahead of an alarm set for later", async () => {
+    const { account, privateKey } = newAccount()
+    const nearlyExpired = Date.now() - (signInWindowSeconds - 2) * 1000
+    const first = await postSignIn(baseUrl, account, signInBody(privateKey))
+    const second = await postSignIn(
+      baseUrl,
+      account,
+      signInBody(privateKey, portalOrigin, nearlyExpired),
+    )
+
+    expect([first.status, second.status]).toEqual([200, 200])
+
+    const storage = await server.getWorker().getDurableObjectStorage('ACCOUNTS', { name: account })
+    const nonces = async () => (await storage.exec('SELECT nonce FROM nonces')).length
+
+    expect(await nonces()).toBe(2)
+    await vi.waitFor(async () => expect(await nonces()).toBe(1), { timeout: 10_000, interval: 250 })
   })
 
   it('keeps a sealed list over the version its writer read', async () => {

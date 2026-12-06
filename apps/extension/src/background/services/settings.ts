@@ -24,6 +24,7 @@ const defaultSettings: Omit<Settings, 'network'> = {
   inscriptionAddresses: 'primary',
 }
 const switchedOffListeners = new Set<() => void>()
+let pendingChange: Promise<unknown> = Promise.resolve()
 
 // The network is the build's, whatever an earlier build stored as one.
 export async function loadSettings(): Promise<Settings> {
@@ -52,19 +53,13 @@ export async function setAutoLockMinutes(minutes: AutoLock): Promise<void> {
     throw new Error('Choose one of the offered auto-lock times')
   }
 
-  await writeStorage('local', localKeys.settings, {
-    ...(await loadSettings()),
-    autoLockMinutes: minutes,
-  })
+  await changeSettings((settings) => ({ ...settings, autoLockMinutes: minutes }))
 }
 
 export async function setToolbarOpens(surface: Surface): Promise<void> {
   if (!surfaces.includes(surface)) throw new Error('Choose the popup or the side panel')
 
-  await writeStorage('local', localKeys.settings, {
-    ...(await loadSettings()),
-    toolbarOpens: surface,
-  })
+  await changeSettings((settings) => ({ ...settings, toolbarOpens: surface }))
 }
 
 // A read of the collections API under way as they are switched off asks nothing more.
@@ -73,10 +68,7 @@ export function onCollectionsSwitchedOff(listener: () => void): void {
 }
 
 export async function setCollections(enabled: boolean): Promise<void> {
-  await writeStorage('local', localKeys.settings, {
-    ...(await loadSettings()),
-    collections: enabled,
-  })
+  await changeSettings((settings) => ({ ...settings, collections: enabled }))
 
   if (!enabled) for (const listener of switchedOffListeners) listener()
 }
@@ -86,25 +78,28 @@ export async function setInscriptionAddresses(addresses: InscriptionAddresses): 
     throw new Error('Choose the primary address or all addresses')
   }
 
-  await writeStorage('local', localKeys.settings, {
-    ...(await loadSettings()),
-    inscriptionAddresses: addresses,
-  })
+  await changeSettings((settings) => ({ ...settings, inscriptionAddresses: addresses }))
 }
 
 export async function saveEndpoints(
   network: WalletNetwork,
   endpoints: ChainEndpoints | null,
 ): Promise<void> {
-  const settings = await loadSettings()
-  const { [network]: _replaced, ...others } = settings.endpoints
+  await changeSettings((settings) => {
+    const { [network]: _replaced, ...others } = settings.endpoints
 
-  await writeStorage('local', localKeys.settings, {
-    ...settings,
-    endpoints: endpoints ? { ...others, [network]: endpoints } : others,
+    return { ...settings, endpoints: endpoints ? { ...others, [network]: endpoints } : others }
   })
 }
 
-export async function changeSettings(change: (settings: Settings) => Settings): Promise<void> {
-  await writeStorage('local', localKeys.settings, change(await loadSettings()))
+// One change at a time, each over what the one before it wrote, so two under way together can't
+// write over each other: a portal taken off the list isn't put back by a change to another setting.
+export function changeSettings(change: (settings: Settings) => Settings): Promise<void> {
+  const changed = pendingChange.then(async () =>
+    writeStorage('local', localKeys.settings, change(await loadSettings())),
+  )
+
+  pendingChange = changed.catch(() => undefined)
+
+  return changed
 }

@@ -167,7 +167,13 @@ export async function addPrivateKeyWallet(options: PrivateKeyImport): Promise<Wa
 
   try {
     const publicKey = hex.encode(imported.publicKey)
+    const lockedSince = watchForLock()
     const scriptType = options.scriptType ?? (await detectScriptType(imported.publicKey))
+
+    // The script type is read from the network, which leaves time for a reset and another vault's
+    // unlock: the key was given to the vault that was open.
+    if (lockedSince()) throw new LockedError()
+
     const state = await loadWalletState()
     const duplicate = state.wallets.find(
       (wallet) =>

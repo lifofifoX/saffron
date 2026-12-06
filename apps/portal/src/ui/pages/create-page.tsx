@@ -13,7 +13,7 @@ import {
   TextInput,
 } from '@saffron/ui'
 import { useEffect, useState } from 'preact/hooks'
-import { signedInSession } from '../../account/session'
+import { requireStillSignedIn, signedInSession } from '../../account/session'
 import { esploraUrl, portalNetwork } from '../../config'
 import { createWallet } from '../../events/create-wallet'
 import type { SetupEvent } from '../../events/wallet-events'
@@ -120,7 +120,11 @@ export function CreatePage() {
     setError(null)
 
     try {
+      // The session that asked, whoever is signed in by the time the policy compiles.
+      const session = signedInSession()
+
       await previewPolicy(text, scriptType, network)
+      requireStillSignedIn(session)
 
       const secret = newWalletSecret()
       const setup: SetupEvent = {
@@ -133,7 +137,8 @@ export function CreatePage() {
         createdAtHeight: tipHeight,
       }
 
-      await createWallet(secret, signedInSession(), [setup])
+      await createWallet(secret, session, [setup])
+      requireStillSignedIn(session)
       showWallet(secret)
     } catch (caught) {
       setError(errorMessage(caught))

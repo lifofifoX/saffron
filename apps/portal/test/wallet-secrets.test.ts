@@ -155,6 +155,44 @@ describe("a wallet's secret from its ID", () => {
     expect(first.awaitsInvite(invited)).toBe(false)
   })
 
+  // A sign-in in another tab leaves this tab's session be, so two tabs never end each other's.
+  it("ends the session, and forgets the wallets its tab opened, once another tab signs it out and not another's", async () => {
+    const opened = newWalletSecret()
+    const first = await loaded()
+    const { currentSession, endRemovedSession, startSession } = await import(
+      '../src/account/session'
+    )
+
+    startSession(addressSession)
+    first.noteOpenedWallet(opened)
+    endRemovedSession(JSON.stringify({ ...addressSession, session: 'U'.repeat(43) }))
+
+    expect(currentSession.value).toEqual(addressSession)
+
+    endRemovedSession(JSON.stringify(addressSession))
+
+    expect(currentSession.value).toBeNull()
+    expect(first.walletSecret(walletIdOf(opened))).toBeNull()
+  })
+
+  // A tab closed while the relay is slow would otherwise leave the session for the next to open.
+  it('signs out of this browser before the relay answers, and when it never does', async () => {
+    const opened = newWalletSecret()
+    const first = await loaded()
+    const { deleteSession } = await import('../src/account/account-api')
+    const { signOut } = await import('../src/account/sign-in')
+    const { currentSession, startSession } = await import('../src/account/session')
+
+    vi.mocked(deleteSession).mockReturnValueOnce(new Promise(() => {}))
+    startSession(addressSession)
+    first.noteOpenedWallet(opened)
+    signOut(addressSession)
+
+    expect(currentSession.value).toBeNull()
+    expect(localStorage.getItem('saffron-portal-session')).toBeNull()
+    expect(first.walletSecret(walletIdOf(opened))).toBeNull()
+  })
+
   // A session that expired, or was signed out in another tab, ends with nobody to hear it.
   it('forgets the wallets a tab opened when it loads with no session', async () => {
     const secret = newWalletSecret()

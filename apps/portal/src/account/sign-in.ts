@@ -41,7 +41,9 @@ async function finishSignIn(
   startSession({ account, session, expiresAt, listKey, fingerprint })
 }
 
+// The browser forgets the session before the relay is asked to, so a tab closed while the relay is
+// slow keeps nothing that holds it. One the relay never heard of stays good there until it expires.
 export async function signOut(session: PortalSession): Promise<void> {
-  await deleteSession(session)
   endSession(session)
+  await deleteSession(session)
 }

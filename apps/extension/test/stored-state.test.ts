@@ -14,6 +14,7 @@ import {
 import { syncActiveWallet } from '../src/background/services/sync'
 import { resetVault } from '../src/background/services/vault-reset'
 import { recordWalletTotal } from '../src/background/services/wallet-totals'
+import { addPrivateKeyWallet } from '../src/background/services/wallets'
 import {
   loadWalletSecret,
   loadWalletState,
@@ -460,6 +461,19 @@ describe('stored wallet state', () => {
     expect((await loadWalletState()).wallets).toEqual([])
   })
 
+  it('adds no key to a new vault whose script type was being read when Saffron was reset', async () => {
+    const read = chain.hold()
+    const adding = addPrivateKeyWallet({ name: '', privateKey: '01'.repeat(32), scriptType: null })
+
+    await read.held
+    await resetVault()
+    await createVault(vaultPassword)
+    read.release()
+    await expect(adding).rejects.toBeInstanceOf(LockedError)
+
+    expect((await loadWalletState()).wallets).toEqual([])
+  })
+
   it('leaves nothing of a snapshot a sync was storing when Saffron was reset', async () => {
     chain.fund(await paymentAddress('receive', 0), 50_000n)
 
@@ -501,6 +515,18 @@ describe('stored wallet state', () => {
 
     const read = holdRead(localKeys.vault)
     const reading = loadWalletState()
+
+    await read.held
+    await lock()
+    read.release()
+
+    await expect(reading).rejects.toBeInstanceOf(LockedError)
+  })
+
+  it("hands over no wallet's key that Saffron locked while reading", async () => {
+    const id = (await loadWalletState()).activeWalletId ?? ''
+    const read = holdRead(localKeys.walletSecret(id))
+    const reading = loadWalletSecret(id)
 
     await read.held
     await lock()
