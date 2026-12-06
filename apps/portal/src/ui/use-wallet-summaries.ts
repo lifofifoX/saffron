@@ -69,6 +69,11 @@ export function useWalletSummaries(
 
         try {
           const { walletId, me, events, skipped } = await readEvents(secret, session)
+
+          // The list's copy went with the session, and without it the wallet these events build
+          // would be read unchecked.
+          if (!live()) return
+
           const kept = keptWallet(secret)
           const wallet = { portal: portalOrigin(), walletId }
           const summary = await summarizeWallet(events, wallet, me, kept, skipped)
