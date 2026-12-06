@@ -1,6 +1,6 @@
 import { isSealedBox } from './aes-gcm'
 import { dataKeyLength } from './data-key'
-import { decodeBase64, isBase64Url } from './encoding'
+import { base64ByteLength, isBase64Url } from './encoding'
 import { TamperedVaultError } from './errors'
 import { isObject } from './guards'
 import { isKdfParameters } from './kdf'
@@ -35,7 +35,7 @@ export function isCredentialId(value: unknown): value is string {
 }
 
 export function isPrfSalt(value: unknown): value is string {
-  return typeof value === 'string' && decodeBase64(value)?.length === prfSaltLength
+  return typeof value === 'string' && base64ByteLength(value) === prfSaltLength
 }
 
 function isPasswordEnvelope(value: unknown): value is PasswordEnvelope {

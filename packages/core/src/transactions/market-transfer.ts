@@ -2,7 +2,7 @@ import { hex } from '@scure/base'
 import { OutScript, type Transaction } from '@scure/btc-signer'
 import { equalBytes } from '@scure/btc-signer/utils.js'
 import { addressOfScript } from '../addresses/script-address'
-import { outpointOf } from '../utxos/types'
+import { outpointOf, type WalletUtxo } from '../utxos/types'
 import {
   type MarketPackageContext,
   type MarketTransfer,
@@ -25,6 +25,9 @@ export function readMarketTransfer(
   transaction: Transaction,
   context: MarketPackageContext,
   listing: boolean,
+  coins: ReadonlyMap<string, WalletUtxo> = new Map(
+    context.coins.map((coin) => [outpointOf(coin), coin]),
+  ),
 ): MarketTransfer {
   const count = transaction.outputsLength - 1
   const result: Pick<MarketTransfer, 'assets' | 'coins' | 'outputs'> = {
@@ -32,7 +35,6 @@ export function readMarketTransfer(
     coins: [],
     outputs: marketOutputs(transaction, context.network),
   }
-  const coins = new Map(context.coins.map((coin) => [outpointOf(coin), coin]))
   let total = 0n
 
   for (let index = 0; index < transaction.inputsLength; index += 1) {

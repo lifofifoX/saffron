@@ -14,16 +14,21 @@ import {
 } from '@saffron/core'
 import { refreshPathIndexes } from '@saffron/miniscript'
 import { inscriptionGoneMessage } from '../../shared/missing-inscription'
-import type { BumpPreview, CoinPicks } from '../../shared/wallet-types'
+import type { BumpPreview, CoinPicks, WalletNetwork } from '../../shared/wallet-types'
 import { loadWalletState } from '../state/state-store'
 import { accountStateFor, nextChangeIndex } from '../state/wallet-state'
 import { assertPickedFlow, buildFromPicks, pickedCoins } from './coin-picks'
 import { preferCleanCoins } from './coin-preference'
 import { analyzeDescriptor } from './miniscript-analysis'
-import { withLegacyPreviousTransactions, withPreviousTransactions } from './previous-transactions'
+import {
+  warmPreviousTransactions,
+  withLegacyPreviousTransactions,
+  withPreviousTransactions,
+} from './previous-transactions'
 import {
   choosePath,
   currentCoins,
+  filterSpendable,
   type PathChoice,
   requireSecrets,
   spendableCoins,
@@ -69,6 +74,7 @@ export async function planBitcoinSend(
     preimages: SecretsToReview
     coins: CoinPicks | null // null lets coin selection choose
   },
+  warmOnly = false,
 ): Promise<PlanToReview> {
   assertFeeRate(options.feeRate)
 
@@ -93,9 +99,10 @@ export async function planBitcoinSend(
         build([], picked),
       )
     : await automaticPlan(sync, options.feeRate, choice, amount, build)
+  const ready = await preparePlanTransactions(plan, sync.network, warmOnly)
 
   return {
-    plan: await withPreviousTransactions(plan, sync.network),
+    plan: ready,
     changeIndex: changeIndexOf(plan, change),
     choice,
     preimages: options.preimages ?? [],
@@ -231,6 +238,7 @@ export async function planInscriptionSend(
     preimages: SecretsToReview
   },
   askedBy: 'user' | 'site',
+  warmOnly = false,
 ): Promise<PlanToReview> {
   assertFeeRate(options.feeRate)
 
@@ -238,7 +246,8 @@ export async function planInscriptionSend(
 
   if (options.preimages) requireSecrets(choice, options.preimages)
 
-  const { utxos, context } = await currentCoins(sync, choice)
+  const current = await currentCoins(sync, choice)
+  const { utxos, context } = current
   const inscriptionUtxo = utxos.find((utxo) => utxo.inscriptions.includes(options.inscriptionId))
 
   if (!inscriptionUtxo) throw new Error(inscriptionGoneMessage)
@@ -253,7 +262,7 @@ export async function planInscriptionSend(
 
   const change = await changeTarget(sync)
   const [inscriptionInput, ...spendable] = await withLegacyPreviousTransactions(
-    [inscriptionUtxo, ...(await spendableCoins(sync, options.feeRate, choice))],
+    [inscriptionUtxo, ...filterSpendable(current, options.feeRate)],
     sync.network,
   )
   const plan = preferCleanCoins(spendable, (candidates) =>
@@ -266,9 +275,10 @@ export async function planInscriptionSend(
       network: networks[sync.network],
     }),
   )
+  const ready = await preparePlanTransactions(plan, sync.network, warmOnly)
 
   return {
-    plan: await withPreviousTransactions(plan, sync.network),
+    plan: ready,
     changeIndex: changeIndexOf(plan, change),
     choice,
     preimages: options.preimages ?? [],
@@ -313,4 +323,16 @@ export function assertFeeRate(feeRate: number): void {
   if (isValidFeeRate(feeRate)) return
 
   throw new Error(feeRateRange)
+}
+
+async function preparePlanTransactions(
+  plan: TransactionPlan,
+  network: WalletNetwork,
+  warmOnly: boolean,
+): Promise<TransactionPlan> {
+  if (!warmOnly) return withPreviousTransactions(plan, network)
+
+  await warmPreviousTransactions(plan, network)
+
+  return plan
 }

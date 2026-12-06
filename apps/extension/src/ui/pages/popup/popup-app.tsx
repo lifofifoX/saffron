@@ -1,6 +1,7 @@
-import { useSignal } from '@preact/signals'
+import { computed, useSignal } from '@preact/signals'
 import { Notice } from '@saffron/ui'
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks'
+import { sessionKeys } from '../../../shared/storage-keys'
 import { lazyScreen, loadingScreens, loadWhenIdle } from '../../components/lazy-screen'
 import { ScreenPlaceContext } from '../../hooks/screen-place'
 import { markOnce } from '../../performance-marks'
@@ -9,13 +10,18 @@ import { lockFailure, watchLock, watchLockShortcut } from '../../session/lock'
 import { watchUserActivity } from '../../session/user-activity'
 import {
   activeSyncTarget,
+  activeWallet,
   appState,
   errorMessage,
+  hasWallets,
+  isVaultUnlocked,
   refreshAppState,
+  snapshot,
+  vaultExists,
   watchSnapshots,
 } from '../../stores/app'
 import { watchDrafts } from '../../stores/draft-lifetime'
-import { cancelAskedPopupMemory } from '../../stores/early-state'
+import { cancelAskedPopupMemory, peekAskedPopupMemory } from '../../stores/early-state'
 import { currentScreen, homePlace, onboardingScreens, type Screen } from '../../stores/navigation'
 import { restorePopupMemory, watchPopupMemory } from '../../stores/popup-memory'
 import { watchShownAddress } from '../../stores/receive-addresses'
@@ -104,18 +110,54 @@ const WalletsScreen = lazyScreen(() =>
   import('./wallets/wallets-screen').then((module) => module.WalletsScreen),
 )
 
-// The screens one click from Home, whose code loads once the page is idle.
-const screensFromHome = [
-  ReceiveScreen,
-  SendScreen,
-  InscriptionScreen,
-  CollectionScreen,
-  WalletsScreen,
-  WalletDetailsScreen,
-  SettingsScreen,
-  ConsolidateScreen,
-  RefreshScreen,
+const lazyScreensByName: Partial<Record<Screen['name'], { load: () => Promise<void> }>> = {
+  'add-miniscript': AddMiniscriptScreen,
+  'address-book': AddressBookScreen,
+  bump: BumpScreen,
+  collection: CollectionScreen,
+  'confirm-mnemonic': ConfirmMnemonicScreen,
+  'connect-ledger': ConnectLedgerScreen,
+  consolidate: ConsolidateScreen,
+  'import-wallet': ImportWalletScreen,
+  inscription: InscriptionScreen,
+  receive: ReceiveScreen,
+  'recovery-phrase': RecoveryPhraseScreen,
+  refresh: RefreshScreen,
+  review: ReviewScreen,
+  send: SendScreen,
+  'send-inscription': SendInscriptionScreen,
+  sent: SentScreen,
+  'set-password': SetPasswordScreen,
+  settings: SettingsScreen,
+  'show-mnemonic': ShowMnemonicScreen,
+  'wallet-details': WalletDetailsScreen,
+  wallets: WalletsScreen,
+}
+
+const hasAppStateSignal = computed(() => appState.value !== null)
+const hasInscriptionsSignal = computed(() => (snapshot.value?.inscriptions.length ?? 0) > 0)
+
+const onboardingIdleScreens = [
+  ShowMnemonicScreen,
+  ConfirmMnemonicScreen,
+  ImportWalletScreen,
+  ConnectLedgerScreen,
+  SetPasswordScreen,
 ]
+
+// Starts loading the chunk for the remembered top screen while app.state is still in flight.
+// Only fetches script code — stack and draft state stay unapplied until unlocked and verified.
+function preloadRememberedScreen(): void {
+  peekAskedPopupMemory()
+    ?.then((stored) => {
+      const memory = stored[sessionKeys.popupMemory] as { stack?: { name?: Screen['name'] }[] }
+      const top = memory?.stack?.at(-1)?.name
+      const loader = top ? lazyScreensByName[top] : undefined
+
+      loader?.load().catch(() => undefined)
+    })
+    .catch(() => undefined)
+}
 
 // A page that opens on a screen of its own, such as the Ledger tab, keeps no popup memory: the popup
 // keeps its own.
@@ -132,6 +174,7 @@ export function PopupApp({ remembers = true }: { remembers?: boolean }) {
     watchLockShortcut()
     watchUserActivity()
     watchWalletDraft()
+    if (remembers) preloadRememberedScreen()
     refreshAppState()
       .then(async () => {
         if (remembers) await restorePopupMemory()
@@ -150,7 +193,12 @@ export function PopupApp({ remembers = true }: { remembers?: boolean }) {
       })
   }, [])
 
-  const state = restored.value ? appState.value : null
+  const ready = restored.value && hasAppStateSignal.value
+  const exists = vaultExists.value
+  const unlocked = isVaultUnlocked.value
+  const anyWallet = hasWallets.value
+  const walletKind = activeWallet.value?.kind ?? null
+  const hasInscriptions = hasInscriptionsSignal.value
   const screen = currentScreen.value
   const loading = loadingScreens.value
 
@@ -158,10 +206,26 @@ export function PopupApp({ remembers = true }: { remembers?: boolean }) {
   // nothing: a popup that opens again on a draft marks it once that screen shows. A screen counts
   // as loading only once it is on the page, so the count is read as the effect runs.
   useEffect(() => {
-    if (state && loadingScreens.peek() === 0) markOnce('saffron:first-render')
-  }, [Boolean(state), loading])
+    if (ready && loadingScreens.peek() === 0) markOnce('saffron:first-render')
+  }, [ready, loading])
 
-  useEffect(() => (state ? loadWhenIdle(screensFromHome) : undefined), [Boolean(state)])
+  useEffect(() => {
+    if (!ready) return undefined
+    if (exists && !unlocked) return undefined
+    if (!anyWallet) return loadWhenIdle(onboardingIdleScreens)
+
+    const screens = [
+      ReceiveScreen,
+      SendScreen,
+      WalletsScreen,
+      SettingsScreen,
+      ...(hasInscriptions ? [InscriptionScreen, CollectionScreen] : []),
+      ...(walletKind === 'miniscript' ? [WalletDetailsScreen, RefreshScreen] : []),
+      ConsolidateScreen,
+    ]
+
+    return loadWhenIdle(screens)
+  }, [ready, exists, unlocked, anyWallet, walletKind, hasInscriptions])
 
   useEffect(() => {
     lockFailure.value = null
@@ -176,9 +240,9 @@ export function PopupApp({ remembers = true }: { remembers?: boolean }) {
     )
   }
 
-  if (!state) return null
-  if (state.vault.exists && !state.vault.unlocked) return <UnlockScreen />
-  if (state.wallets.length === 0 && !onboardingScreens.has(screen.name)) return <WelcomeScreen />
+  if (!ready) return null
+  if (exists && !unlocked) return <UnlockScreen />
+  if (!anyWallet && !onboardingScreens.has(screen.name)) return <WelcomeScreen />
 
   return (
     <div class="flex h-full flex-col">

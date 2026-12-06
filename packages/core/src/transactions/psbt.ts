@@ -16,6 +16,15 @@ export const transactionVersion = 2
 type TransactionOutputDraft = { address: string; value: bigint }
 type InputUpdate = Parameters<Transaction['addInput']>[0]
 
+export type InputUpdateCache = {
+  scriptsByKey: Map<string, { publicKey: Uint8Array; script: Uint8Array; scriptHex: string }>
+  strippedByTxid: Map<string, { rawHex: string; stripped: Uint8Array }>
+}
+
+export function createInputUpdateCache(): InputUpdateCache {
+  return { scriptsByKey: new Map(), strippedByTxid: new Map() }
+}
+
 export function createUnsignedTransaction(
   inputs: readonly WalletUtxo[],
   outputs: readonly TransactionOutputDraft[],
@@ -25,8 +34,9 @@ export function createUnsignedTransaction(
     version: transactionVersion,
     lockTime: lockTimeOf(inputs),
   })
+  const cache = createInputUpdateCache()
 
-  for (const utxo of inputs) transaction.addInput(inputUpdate(utxo, network))
+  for (const utxo of inputs) transaction.addInput(inputUpdate(utxo, network, cache))
 
   for (const output of outputs) {
     const script = parseAddress(output.address, network).scriptPubKey
@@ -92,11 +102,16 @@ function sequenceOf({ spend }: WalletUtxo): number {
 }
 
 // The PSBT fields Saffron writes for one of its coins.
-export function inputUpdate(utxo: WalletUtxo, network: BitcoinNetwork): InputUpdate {
+export function inputUpdate(
+  utxo: WalletUtxo,
+  network: BitcoinNetwork,
+  cache?: InputUpdateCache,
+): InputUpdate {
   const { spend } = utxo
-  const previous = utxo.previousTransactionHex
-    ? { nonWitnessUtxo: withoutWitnesses(hex.decode(utxo.previousTransactionHex)) }
-    : {}
+  const nonWitnessUtxo = utxo.previousTransactionHex
+    ? strippedPrevious(utxo.txid, utxo.previousTransactionHex, cache)
+    : undefined
+  const previous = nonWitnessUtxo ? { nonWitnessUtxo } : {}
 
   // The engine writes the script fields, from the wallet's descriptor, just before signing.
   if (spend.kind === 'script') {
@@ -109,16 +124,16 @@ export function inputUpdate(utxo: WalletUtxo, network: BitcoinNetwork): InputUpd
     }
   }
 
-  const publicKey = hex.decode(spend.publicKey)
-  const { script } = scriptOutput(publicKey, spend.scriptType, network)
+  const keyEntry = resolvedKeyScript(spend.publicKey, spend.scriptType, network, cache)
 
-  if (hex.encode(script) !== utxo.scriptPubKey) {
+  if (keyEntry.scriptHex !== utxo.scriptPubKey) {
     throw new Error(`${outpointOf(utxo)} scriptPubKey does not match its public key`)
   }
   if (needsPreviousTransactionToBuild(utxo) && !utxo.previousTransactionHex) {
     throw new Error(`Spending p2pkh output ${outpointOf(utxo)} needs its previous transaction`)
   }
 
+  const { publicKey, script } = keyEntry
   const outpoint = { txid: utxo.txid, index: utxo.vout, sequence: replaceableSequence }
   const witnessUtxo = { script, amount: utxo.value }
 
@@ -134,6 +149,42 @@ export function inputUpdate(utxo: WalletUtxo, network: BitcoinNetwork): InputUpd
   }
 }
 
+function strippedPrevious(
+  txid: string,
+  previousTransactionHex: string,
+  cache?: InputUpdateCache,
+): Uint8Array {
+  const cached = cache?.strippedByTxid.get(txid)
+
+  if (cached && cached.rawHex === previousTransactionHex) return cached.stripped
+
+  const stripped = withoutWitnesses(hex.decode(previousTransactionHex))
+
+  cache?.strippedByTxid.set(txid, { rawHex: previousTransactionHex, stripped })
+
+  return stripped
+}
+
+function resolvedKeyScript(
+  publicKeyHex: string,
+  scriptType: Extract<WalletUtxo['spend'], { kind: 'key' }>['scriptType'],
+  network: BitcoinNetwork,
+  cache?: InputUpdateCache,
+): { publicKey: Uint8Array; script: Uint8Array; scriptHex: string } {
+  const cacheKey = `${scriptType}:${publicKeyHex}`
+  const cached = cache?.scriptsByKey.get(cacheKey)
+
+  if (cached) return cached
+
+  const publicKey = hex.decode(publicKeyHex)
+  const { script } = scriptOutput(publicKey, scriptType, network)
+  const entry = { publicKey, script, scriptHex: hex.encode(script) }
+
+  cache?.scriptsByKey.set(cacheKey, entry)
+
+  return entry
+}
+
 // p2pkh inputs can't be put into a PSBT at all without their previous transaction.
 export function needsPreviousTransactionToBuild(utxo: WalletUtxo): boolean {
   return utxo.spend.kind === 'key' && utxo.spend.scriptType === 'p2pkh'
@@ -143,6 +194,10 @@ export function needsPreviousTransactionToBuild(utxo: WalletUtxo): boolean {
 // such as an inscription's reveal, and a hardware signer reads the transaction on every pass.
 function withoutWitnesses(transaction: Uint8Array): Uint8Array {
   return RawOldTx.encode(RawTx.decode(transaction))
+}
+
+export function stripTransactionWitnesses(transactionHex: string): string {
+  return hex.encode(withoutWitnesses(hex.decode(transactionHex)))
 }
 
 // BIP143 signatures commit to the amount only of the input being signed, so a

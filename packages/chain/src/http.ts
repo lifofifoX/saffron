@@ -1,7 +1,10 @@
 export type Fetcher = (input: string, init?: RequestInit) => Promise<Response>
 
-// A review can group related reads and wait for their response bodies on failure.
-export type TrackChainRead = <T>(read: () => Promise<T>, kind?: 'transaction-hex') => Promise<T>
+// A review can group related reads, abort them on failure, and wait for their response bodies.
+export type TrackChainRead = <T>(
+  read: (signal?: AbortSignal) => Promise<T>,
+  kind?: 'transaction-hex',
+) => Promise<T>
 export const untrackedRead: TrackChainRead = (read) => read()
 
 export const defaultFetcher: Fetcher = (input, init) => fetch(input, init)
@@ -141,7 +144,7 @@ export async function requestText(
   timeoutMilliseconds = defaultTimeoutMilliseconds,
 ): Promise<string> {
   const timeout = AbortSignal.timeout(timeoutMilliseconds)
-  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
+  const signal = mergeSignals(init.signal, timeout)
   let response: Response
   let body: string
 
@@ -163,6 +166,24 @@ export async function requestText(
     response.status,
     retryAfter(response.headers.get('retry-after')),
   )
+}
+
+export function mergeSignals(
+  first: AbortSignal | null | undefined,
+  second: AbortSignal,
+): AbortSignal
+export function mergeSignals(
+  first?: AbortSignal | null,
+  second?: AbortSignal | null,
+): AbortSignal | undefined
+export function mergeSignals(
+  first?: AbortSignal | null,
+  second?: AbortSignal | null,
+): AbortSignal | undefined {
+  if (!first) return second ?? undefined
+  if (!second || first === second) return first
+
+  return AbortSignal.any([first, second])
 }
 
 // An answer from Esplora, ord, a backup index or the collections API, as text. One past the limit
@@ -208,7 +229,7 @@ export async function serverAnswer(
   limit: number,
   server: { name: string; unreachableMessage: string },
 ): Promise<{ ok: boolean; status: number; body: string }> {
-  const signal = AbortSignal.timeout(defaultTimeoutMilliseconds)
+  const signal = mergeSignals(init.signal, AbortSignal.timeout(defaultTimeoutMilliseconds))
 
   try {
     const response = await fetchWithoutRedirects(
@@ -249,16 +270,36 @@ export async function readTextWithRetries(
   trackRead: TrackChainRead = untrackedRead,
 ): Promise<string> {
   for (let attempt = 0; ; attempt += 1) {
+    let callerSignal: AbortSignal | undefined = init.signal ?? undefined
+
     try {
-      return await trackRead(() => requestText(fetcher, url, init, timeoutMilliseconds))
+      return await trackRead((signal) => {
+        callerSignal = mergeSignals(init.signal, signal)
+
+        return requestText(
+          fetcher,
+          url,
+          callerSignal ? { ...init, signal: callerSignal } : init,
+          timeoutMilliseconds,
+        )
+      })
     } catch (error) {
       const delay = retryDelaysMilliseconds[attempt]
 
-      if (delay === undefined || !(error instanceof ChainRequestError) || !isTransient(error)) {
+      if (
+        callerSignal?.aborted ||
+        delay === undefined ||
+        !(error instanceof ChainRequestError) ||
+        !isTransient(error)
+      ) {
         throw error
       }
 
-      await wait(retryWait(error, delay))
+      try {
+        await wait(retryWait(error, delay), callerSignal)
+      } catch {
+        throw error
+      }
     }
   }
 }
@@ -285,8 +326,22 @@ function retryAfter(header: string | null): number | undefined {
   return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now())
 }
 
-function wait(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds))
+function wait(milliseconds: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, milliseconds))
+  if (signal.aborted) return Promise.reject(signal.reason)
+
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, milliseconds)
+
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 function failureMessage(status: number, body: string): string {

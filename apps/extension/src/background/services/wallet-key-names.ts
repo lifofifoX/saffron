@@ -69,7 +69,8 @@ export async function renameWalletKey(
   position: number,
   name: string,
 ): Promise<void> {
-  const record = (await loadWalletState()).wallets.find((wallet) => wallet.id === walletId)
+  const initialState = await loadWalletState()
+  const record = initialState.wallets.find((wallet) => wallet.id === walletId)
 
   if (record?.kind !== 'miniscript') throw new Error('Only miniscript wallets name their keys')
   if (record.inviteLink) throw new Error(namedInPortalMessage)
@@ -78,14 +79,17 @@ export async function renameWalletKey(
 
   if (analysis.keys[position]?.unspendable !== false) throw new Error('The wallet has no such key')
 
-  const problem = keyNameProblem(await walletKeyNames(record, analysis), position, name)
+  const { parents } = await seedsHolding(analysis, record.network)
+  const ownWallets = seedWalletNames(initialState.wallets)
+  const currentShown = keyNamesFromParents(record.keyNames ?? [], analysis, parents, ownWallets)
+  const problem = keyNameProblem(currentShown, position, name)
 
   if (problem) throw new Error(problem)
 
   const keyNames = analysis.keys.map((_, index) =>
     index === position ? name : keptKeyName(record.keyNames?.[index] ?? ''),
   )
-  const shown = await shownWalletKeyNames(keyNames, analysis, record.network)
+  const shown = keyNamesFromParents(keyNames, analysis, parents, ownWallets)
 
   // One of the user's wallets' names on a key that wallet doesn't hold would show as no name.
   if (shown[position] !== name) {

@@ -196,37 +196,44 @@ export function signMarketPackage(
 
   requireMarket(signing, 'Review the market package before signing')
 
-  return signing.map(({ transaction, signers }) => {
-    const signed = transaction.clone()
+  const tweakedKeys = new Map<string, Uint8Array>()
 
-    for (const { index, coin, path, sighash } of signers) {
-      requireMarket(coin.spend.kind === 'key', 'Missing market signing key')
+  try {
+    return signing.map(({ transaction, signers }) => {
+      const signed = transaction.clone()
 
-      const secret = privateKeys.get(coin.spend.publicKey)
+      for (const { index, coin, path, sighash } of signers) {
+        requireMarket(coin.spend.kind === 'key', 'Missing market signing key')
 
-      requireMarket(secret, 'Missing market signing key')
+        const secret = privateKeys.get(coin.spend.publicKey)
 
-      if (path === 'ordinary') {
-        signed.signIdx(secret, index, [sighash])
-        continue
-      }
+        requireMarket(secret, 'Missing market signing key')
 
-      // Sale signs with the BIP86 output key Q. For recovery btc-signer additionally
-      // tweaks Q by the one-leaf root, after normalizing both x-only parities.
-      const tweaked = taprootTweakPrivKey(secret)
+        if (path === 'ordinary') {
+          signed.signIdx(secret, index, [sighash])
+          continue
+        }
 
-      try {
+        // Sale signs with the BIP86 output key Q. For recovery btc-signer additionally
+        // tweaks Q by the one-leaf root, after normalizing both x-only parities.
+        let tweaked = tweakedKeys.get(coin.spend.publicKey)
+
+        if (!tweaked) {
+          tweaked = taprootTweakPrivKey(secret)
+          tweakedKeys.set(coin.spend.publicKey, tweaked)
+        }
+
         signed.signIdx(tweaked, index, [sighash])
-      } finally {
-        tweaked.fill(0)
       }
-    }
 
-    return base64.encode(
-      signedPsbtBytes(
-        signed,
-        signers.map(({ sighash }) => sighash),
-      ),
-    )
-  })
+      return base64.encode(
+        signedPsbtBytes(
+          signed,
+          signers.map(({ sighash }) => sighash),
+        ),
+      )
+    })
+  } finally {
+    for (const tweaked of tweakedKeys.values()) tweaked.fill(0)
+  }
 }

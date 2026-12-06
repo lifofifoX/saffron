@@ -20,6 +20,7 @@ import {
 } from './market-check'
 import { nativeMarketInput, readMarketTransfer, requireParentInput } from './market-transfer'
 import { marketTransactionWarnings, marketTransferWarnings } from './market-warnings'
+import { createInputUpdateCache } from './psbt'
 
 export function purchaseLayout(settlement: Transaction, anchor: number, transferCount: number) {
   const firstAsset = anchor + 1
@@ -39,7 +40,9 @@ export function checkMarketPurchase(
   context: MarketPackageContext,
   expectedSpendSats: number | undefined,
 ) {
-  const transfers = parents.map((parent) => readMarketTransfer(parent, context, false))
+  const walletCoins = new Map(context.coins.map((coin) => [outpointOf(coin), coin]))
+  const keyCache = createInputUpdateCache()
+  const transfers = parents.map((parent) => readMarketTransfer(parent, context, false, walletCoins))
   const assets = transfers.flatMap((transfer) => transfer.assets)
   const warnings = marketTransferWarnings(transfers)
   const { anchor, firstAsset, firstFunding } = purchaseLayout(
@@ -109,8 +112,6 @@ export function checkMarketPurchase(
     )
   }
 
-  const walletCoins = new Map(context.coins.map((coin) => [outpointOf(coin), coin]))
-
   requireMarket(
     !walletCoins.has(marketOutpoint(settlement, anchor)),
     'Purchase anchor belongs to this wallet',
@@ -143,7 +144,7 @@ export function checkMarketPurchase(
     } else if (coin.role === 'ordinals') {
       warnings.push(`Funding coin ${point} spends ${coin.value} SATS from your protected address.`)
     }
-    signers.push(ordinarySigner(settlement, index, coin, context))
+    signers.push(ordinarySigner(settlement, index, coin, context, keyCache))
     funding += coin.value
   }
 

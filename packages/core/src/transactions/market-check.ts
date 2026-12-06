@@ -6,7 +6,7 @@ import { addressOfScript } from '../addresses/script-address'
 import type { BitcoinNetwork } from '../networks'
 import type { SpendContext } from '../utxos/protection'
 import { outpointOf, type WalletUtxo } from '../utxos/types'
-import { inputUpdate } from './psbt'
+import { type InputUpdateCache, inputUpdate } from './psbt'
 import { defaultSighash } from './sighash'
 import type { PreviousOutput } from './site-psbt'
 import { leastVirtualSize } from './size'
@@ -165,6 +165,7 @@ export function ordinarySigner(
   index: number,
   coin: WalletUtxo,
   context: MarketPackageContext,
+  keyCache?: InputUpdateCache,
 ): MarketSigner {
   requireMarket(
     coin.spend.kind === 'key' &&
@@ -174,7 +175,7 @@ export function ordinarySigner(
   checkInputFields(transaction, index, ['tapInternalKey'])
 
   const input = transaction.getInput(index)
-  const expected = inputUpdate(coin, context.network).tapInternalKey
+  const expected = inputUpdate(coin, context.network, keyCache).tapInternalKey
 
   requireMarket(
     !input.tapInternalKey || (expected && equalBytes(input.tapInternalKey, expected)),

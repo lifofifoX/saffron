@@ -10,7 +10,7 @@ import {
   TrashIcon,
   WalletIcon,
 } from '@saffron/ui'
-import { useEffect, useState } from 'preact/hooks'
+import { useLayoutEffect, useState } from 'preact/hooks'
 import type { WalletSummary } from '../../../../shared/wallet-types'
 import { ConfirmSheet } from '../../../components/confirm-sheet'
 import { Screen } from '../../../components/screen'
@@ -48,10 +48,20 @@ export function WalletsScreen() {
   )
   const groups = grouped(state?.wallets ?? [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    let active = true
+
     perform('wallet.cachedTotals', null)
-      .then(setTotals)
-      .catch((caught) => setError(errorMessage(caught)))
+      .then((loaded) => {
+        if (active) setTotals(loaded)
+      })
+      .catch((caught) => {
+        if (active) setError(errorMessage(caught))
+      })
+
+    return () => {
+      active = false
+    }
   }, [])
 
   async function select(walletId: string) {

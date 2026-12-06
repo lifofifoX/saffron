@@ -1,6 +1,6 @@
 import { useLayoutEffect } from 'preact/hooks'
 import { browsingSyncMilliseconds, maximumSyncAgeMilliseconds } from '../../shared/sync-age'
-import { activeWallet, appState, syncWallet } from '../stores/app'
+import { activeNetwork, activeWalletId, syncWallet } from '../stores/app'
 
 const sendingSyncMilliseconds = (maximumSyncAgeMilliseconds * 2) / 3
 
@@ -15,8 +15,8 @@ export const syncIntervals = {
 
 // A screen kept on the page behind another takes no turns, and syncs as it comes back in front.
 export function usePeriodicSync(purpose: keyof typeof syncIntervals, inFront = true): void {
-  const walletId = activeWallet.value?.id
-  const network = appState.value?.settings.network
+  const walletId = activeWalletId.value
+  const network = activeNetwork.value
   const intervalMilliseconds = syncIntervals[purpose]
 
   // The first sync starts as the screen mounts, not a paint later, which an effect waits for.

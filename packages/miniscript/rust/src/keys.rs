@@ -170,14 +170,6 @@ pub fn key_info(key: &DescriptorPublicKey) -> Result<KeyInfo> {
     })
 }
 
-pub fn receive_key(key: &DescriptorPublicKey) -> Result<DescriptorPublicKey> {
-    key.clone()
-        .into_single_keys()
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error::new("A key has no receive path"))
-}
-
 fn multi_key(key: &DescriptorPublicKey) -> Result<&DescriptorMultiXKey<Xpub>> {
     match key {
         DescriptorPublicKey::MultiXPub(multi) => Ok(multi),

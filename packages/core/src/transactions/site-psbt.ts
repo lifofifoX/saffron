@@ -15,7 +15,7 @@ import {
 } from '../utxos/protection'
 import { outpointOf, type ScriptType, type WalletUtxo } from '../utxos/types'
 import { type CoinAssets, maximumInscriptionsPerCoin } from '../utxos/wallet-coin'
-import { inputUpdate } from './psbt'
+import { createInputUpdateCache, type InputUpdateCache, inputUpdate } from './psbt'
 import {
   AssetAtRiskError,
   type AssetRisk,
@@ -961,8 +961,10 @@ export function preparedSitePsbt(
     )
   }
 
+  const cache = createInputUpdateCache()
+
   for (const { index, coin, sighashType } of site.signing) {
-    writeOwnFields(transaction, index, coin, sighashType, network)
+    writeOwnFields(transaction, index, coin, sighashType, network, cache)
   }
 
   return transaction
@@ -1025,11 +1027,12 @@ function writeOwnFields(
   coin: WalletUtxo,
   sighashType: number,
   network: BitcoinNetwork,
+  cache: InputUpdateCache,
 ): void {
   const cleared = Object.keys(transaction.getInput(index))
     .filter((name) => !preservedFields.has(name))
     .map((name) => [name, undefined])
-  const own = Object.entries(inputUpdate(coin, network)).filter(
+  const own = Object.entries(inputUpdate(coin, network, cache)).filter(
     ([name]) => !preservedFields.has(name),
   )
 

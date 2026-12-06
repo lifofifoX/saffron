@@ -534,12 +534,13 @@ function outpointsByTransaction(outpoints: readonly string[]) {
 export async function readPreviousValues(
   outpoints: readonly string[],
   network: WalletNetwork,
+  trackRead?: TrackChainRead,
 ): Promise<Map<string, bigint>> {
   const values = new Map<string, bigint>()
   if (outpoints.length === 0) return values
 
   const groups = [...outpointsByTransaction(outpoints)].slice(0, maximumOtherTransactions)
-  const { esplora } = await chainClients(network)
+  const { esplora } = await chainClients(network, trackRead)
   await mapWithConcurrency(groups, requestConcurrency, async ([txid, inputs]) => {
     const parent = await esplora.decodedTransaction(txid).catch((error: unknown) => {
       if (error instanceof ChainRequestError && error.status === 404) return null

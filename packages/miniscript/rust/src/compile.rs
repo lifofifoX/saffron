@@ -32,6 +32,10 @@ pub struct CompileRequest {
 }
 
 pub fn compile(request: &CompileRequest) -> Result<String> {
+    Ok(compile_descriptor(request)?.to_string())
+}
+
+pub fn compile_descriptor(request: &CompileRequest) -> Result<Descriptor<DescriptorPublicKey>> {
     let written = request.text.trim();
 
     check_written_dates(written)?;
@@ -45,24 +49,19 @@ pub fn compile(request: &CompileRequest) -> Result<String> {
     let refusal = |error, read_as| with_its_place(error, &text, &request.keys, read_as);
 
     if text.starts_with("tr(") || text.starts_with("wsh(") {
-        return Ok(Descriptor::<DescriptorPublicKey>::from_str(&text)
-            .map_err(|error| refusal(error, ReadAs::Miniscript))?
-            .to_string());
+        return Descriptor::<DescriptorPublicKey>::from_str(&text)
+            .map_err(|error| refusal(error, ReadAs::Miniscript));
     }
 
     let unspendable = unspendable_key(&keys, request.network)?;
-    let descriptor = match Concrete::<DescriptorPublicKey>::from_str(&text) {
-        Ok(policy) => from_policy(&policy, unspendable, request.context)?,
+    match Concrete::<DescriptorPublicKey>::from_str(&text) {
+        Ok(policy) => from_policy(&policy, unspendable, request.context),
         Err(policy_error) => match from_miniscript(&text, unspendable, request.context) {
-            Ok(descriptor) => descriptor,
-            Err(_) if !looks_like_miniscript(written) => {
-                return Err(refusal(policy_error, ReadAs::Policy));
-            }
-            Err(miniscript_error) => return Err(refusal(miniscript_error, ReadAs::Miniscript)),
+            Ok(descriptor) => Ok(descriptor),
+            Err(_) if !looks_like_miniscript(written) => Err(refusal(policy_error, ReadAs::Policy)),
+            Err(miniscript_error) => Err(refusal(miniscript_error, ReadAs::Miniscript)),
         },
-    };
-
-    Ok(descriptor.to_string())
+    }
 }
 
 // A key goes into the text as it is written, so before it does it must read as one key and
@@ -244,6 +243,10 @@ fn with_pk_for_pkh(
     let (body, _) = text
         .split_once('#')
         .ok_or_else(|| Error::new("The descriptor has no checksum"))?;
+
+    if !body.contains("pkh(") && !body.contains("pk_h(") {
+        return Ok(descriptor.clone());
+    }
 
     Ok(Descriptor::from_str(
         &body.replace("pkh(", "pk(").replace("pk_h(", "pk_k("),

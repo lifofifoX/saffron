@@ -55,9 +55,11 @@ async function answerOf(
 }
 
 async function catalog(env: Env, route: CollectionsRoute): Promise<Response> {
-  const answer = await env.COLLECTIONS.getByName(route.network).catalog()
+  const json = await env.COLLECTIONS.getByName(route.network).catalogJson()
 
-  return answer ? Response.json(answer) : failure(503, notReadyMessage)
+  return json !== null
+    ? new Response(json, { headers: { 'Content-Type': 'application/json' } })
+    : failure(503, notReadyMessage)
 }
 
 async function members(request: Request, env: Env, route: CollectionsRoute): Promise<Response> {

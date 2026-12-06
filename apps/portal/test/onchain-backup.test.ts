@@ -693,6 +693,20 @@ describe('looking a backup up on chain', () => {
       ...Object.fromEntries(
         [...reveals].flatMap(([txid, reveal]) => [
           [`GET http://esplora.test/tx/${txid}/hex`, () => new Response(reveal)],
+          [
+            `GET http://esplora.test/tx/${txid}/status`,
+            () =>
+              Response.json(
+                inBlocks.has(txid)
+                  ? {
+                      confirmed: true,
+                      block_height: 100,
+                      block_hash: '00'.repeat(32),
+                      block_time: 1_700_000_000,
+                    }
+                  : { confirmed: false },
+              ),
+          ],
           [`GET http://esplora.test/tx/${txid}`, knownTransaction(txid, inBlocks.has(txid))],
         ]),
       ),

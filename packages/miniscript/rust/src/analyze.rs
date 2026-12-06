@@ -5,12 +5,13 @@ use miniscript::policy::Liftable;
 use miniscript::{Descriptor, ForEachKey, Terminal};
 use serde::Serialize;
 
+use crate::derive::wallet_chain;
 use crate::error::{Error, Result};
 use crate::keys::{check_distinct, check_key, is_unspendable, key_info, KeyInfo, MAXIMUM_KEYS};
 use crate::network::Network;
-use crate::paths::{spend_paths, SpendPath, MAXIMUM_LEAVES};
+use crate::paths::{spend_paths_for_first, SpendPath, MAXIMUM_LEAVES};
 use crate::timelocks::{check_timelocks, check_written_dates};
-use crate::trial::signable_paths;
+use crate::trial::signable_paths_for_first;
 use crate::wallet_policy::{wallet_policy, WalletPolicy};
 
 pub const NO_LEAF: &str = "A Taproot wallet needs at least one script leaf";
@@ -49,7 +50,17 @@ pub struct Wallet {
 }
 
 pub fn analyze(text: &str, network: Network) -> Result<Analysis> {
-    let wallet = parse_wallet(text, network)?;
+    analyze_wallet(parse_wallet(text, network)?)
+}
+
+pub fn analyze_descriptor(
+    descriptor: Descriptor<DescriptorPublicKey>,
+    network: Network,
+) -> Result<Analysis> {
+    analyze_wallet(validate_wallet(descriptor, network)?)
+}
+
+fn analyze_wallet(wallet: Wallet) -> Result<Analysis> {
     let descriptor = wallet.descriptor.to_string();
     let (_, checksum) = descriptor
         .split_once('#')
@@ -65,8 +76,9 @@ pub fn analyze(text: &str, network: Network) -> Result<Analysis> {
     let change = single
         .next()
         .ok_or_else(|| Error::new("The descriptor has no change path"))?;
-    let paths = spend_paths(&wallet.descriptor, &wallet.keys)?;
-    let signable_paths = signable_paths(&wallet, &paths)?;
+    let first = wallet_chain(&wallet, 0)?.at(0)?;
+    let paths = spend_paths_for_first(&wallet.descriptor, &wallet.keys, &first)?;
+    let signable_paths = signable_paths_for_first(&first, &paths)?;
     let (output_type, internal_key) = match &wallet.descriptor {
         Descriptor::Tr(tr) => (
             OutputType::P2tr,
@@ -94,6 +106,13 @@ pub fn parse_wallet(text: &str, network: Network) -> Result<Wallet> {
 
     let descriptor = Descriptor::<DescriptorPublicKey>::from_str(text.trim())?;
 
+    validate_wallet(descriptor, network)
+}
+
+fn validate_wallet(
+    descriptor: Descriptor<DescriptorPublicKey>,
+    network: Network,
+) -> Result<Wallet> {
     let internal_key = match &descriptor {
         Descriptor::Tr(tr) => {
             if tr.tap_tree().is_none() {

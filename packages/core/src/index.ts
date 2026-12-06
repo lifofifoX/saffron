@@ -14,6 +14,7 @@ export {
   parseAddress,
 } from './addresses/parse'
 export { addressOfScript, type BareScript, bareScriptOf } from './addresses/script-address'
+export { scriptOutput } from './addresses/script-output'
 export { segwitAddress } from './addresses/segwit'
 export { addressForScriptType, singleAddressScriptTypes } from './addresses/single-address'
 export { type TaprootOutput, taprootOutput, toXOnlyPublicKey } from './addresses/taproot'
@@ -234,6 +235,7 @@ export {
   inputsByPreviousTransaction,
   needsPreviousTransaction,
   needsPreviousTransactionToBuild,
+  stripTransactionWitnesses,
   type VerifiedPreviousOutput,
   verifiedPreviousOutput,
 } from './transactions/psbt'

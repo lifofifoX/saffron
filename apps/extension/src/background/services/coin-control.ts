@@ -1,11 +1,16 @@
 import { buildNetwork } from '../../config/network'
 import { maximumCoinLabelLength } from '../../shared/coin-labels'
 import { updateWalletState } from '../state/state-store'
-import { type AccountState, accountStateFor, accountStateKey } from '../state/wallet-state'
+import {
+  type AccountState,
+  accountStateFor,
+  accountStateKey,
+  type WalletRecord,
+} from '../state/wallet-state'
 import { cancelSend } from './send'
 import { askSiteAgain } from './site-window'
 import { StaleReviewError } from './stale-review'
-import { invalidateSync, syncActiveWallet } from './sync'
+import { applyLockToSnapshot, syncActiveWallet } from './sync'
 import { requireActiveWallet } from './wallets'
 
 const outpointPattern = /^[0-9a-f]{64}:\d+$/
@@ -29,16 +34,20 @@ export function spendsLockedCoin(
 }
 
 export async function setOutpointLocked(outpoint: string, locked: boolean): Promise<void> {
-  await updateActiveAccount(outpoint, (accountState) => {
-    const others = accountState.lockedOutpoints.filter((existing) => existing !== outpoint)
+  const { record, accountState } = await updateActiveAccount(outpoint, (current) => {
+    const others = current.lockedOutpoints.filter((existing) => existing !== outpoint)
 
-    return { ...accountState, lockedOutpoints: locked ? [...others, outpoint] : others }
+    return { ...current, lockedOutpoints: locked ? [...others, outpoint] : others }
   })
 
   // A review built before the change could spend a coin the user just locked.
   // The lock is saved either way, and a failing sync shows its own error.
-  await cancelSend()
-  invalidateSync()
+  await Promise.all([
+    cancelSend(),
+    applyLockToSnapshot(record, buildNetwork(), accountState.lockedOutpoints).catch(
+      () => undefined,
+    ),
+  ])
   syncActiveWallet().catch(() => undefined)
 }
 
@@ -63,17 +72,18 @@ export async function setOutpointLabel(outpoint: string, label: string): Promise
 async function updateActiveAccount(
   outpoint: string,
   change: (accountState: AccountState) => AccountState,
-): Promise<void> {
+): Promise<{ record: WalletRecord; accountState: AccountState }> {
   if (!outpointPattern.test(outpoint)) throw new Error('Invalid outpoint')
 
   const record = await requireActiveWallet()
   const network = buildNetwork()
+  const accountState = await updateWalletState((state) => {
+    const next = change(accountStateFor(state, record.id, network))
 
-  await updateWalletState((state) => {
-    state.accountStates[accountStateKey(record.id, network)] = change(
-      accountStateFor(state, record.id, network),
-    )
+    state.accountStates[accountStateKey(record.id, network)] = next
 
-    return { state, result: undefined }
+    return { state, result: next }
   })
+
+  return { record, accountState }
 }

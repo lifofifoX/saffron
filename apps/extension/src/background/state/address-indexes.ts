@@ -41,3 +41,31 @@ export function awaitedChangeIndexes(accountState: AccountState): number[] {
 
   return indexes
 }
+
+// Unused receive indexes Saffron has already handed out or reserved for a payout, so a payment to
+// one is read on the first pass instead of triggering a second read after the scan.
+export function awaitedReceiveIndexes(accountState: AccountState): number[] {
+  const used = new Set(accountState.usedReceiveIndexes)
+  const candidates = new Set<number>()
+
+  if (accountState.issuedReceiveIndex >= 0 && !used.has(accountState.issuedReceiveIndex)) {
+    candidates.add(accountState.issuedReceiveIndex)
+  }
+  if (accountState.reservedReceiveIndex >= 0 && !used.has(accountState.reservedReceiveIndex)) {
+    candidates.add(accountState.reservedReceiveIndex)
+  }
+  for (const index of accountState.reservedReceiveIndexes) {
+    if (!used.has(index)) candidates.add(index)
+  }
+
+  return [...candidates]
+}
+
+// Unused ordinals indexes the user added beyond index 0 (which every sync already reads).
+export function awaitedOrdinalsIndexes(accountState: AccountState): number[] {
+  if (accountState.addedOrdinalsIndexes.length === 0) return []
+
+  const used = new Set(accountState.usedOrdinalsIndexes)
+
+  return accountState.addedOrdinalsIndexes.filter((index) => index > 0 && !used.has(index))
+}

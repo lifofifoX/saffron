@@ -173,7 +173,7 @@ test("the portal lists Saffron's miniscript wallets at sign-in, and sets each up
     // The wallet the portal added last is the active one.
     await popup.reload()
     await popup.getByRole('button', { name: 'Wallet 3' }).click()
-    await popup.getByRole('button', { name: 'Vault', exact: true }).click()
+    await popup.getByRole('button', { name: /^Vault(?:\s|$)/ }).click()
     await popup.getByRole('button', { name: 'Wallet details' }).click()
     await popup.getByRole('button', { name: 'Keys' }).click()
     await expect(popup.getByTestId('wallet-key')).toHaveText([/^Mine/, /^Lawyer/])

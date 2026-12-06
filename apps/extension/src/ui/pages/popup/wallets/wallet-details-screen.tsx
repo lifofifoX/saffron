@@ -16,15 +16,16 @@ import {
   scriptTypeNames,
 } from '@saffron/ui'
 import type { ComponentChild } from 'preact'
-import { useEffect, useId, useState } from 'preact/hooks'
+import { useEffect, useId, useLayoutEffect, useState } from 'preact/hooks'
 import { sharedWalletDisclosure } from '../../../../shared/portal-sharing'
 import type { BackupStep, MiniscriptDetails } from '../../../../shared/wallet-types'
 import { Fact, FactList } from '../../../components/fact-list'
 import { Screen } from '../../../components/screen'
+import { SyncingPlaceholder } from '../../../components/syncing-placeholder'
 import { describeHeldPaths, describeSoloKeys } from '../../../format/wallet-path'
 import { type PortalOpener, usePortalOpener } from '../../../hooks/portal-opener'
 import { appState, errorMessage, perform, snapshot } from '../../../stores/app'
-import { describeBackupOnChain, useBackupOnChain } from './backup-on-chain'
+import { describeBackupOnChain, type OnChainBackupState, useBackupOnChain } from './backup-on-chain'
 import { BackupPrompt } from './backup-prompt'
 import { type DetailsSheetKind, WalletDetailsSheet } from './wallet-details-sheets'
 
@@ -35,10 +36,12 @@ export function WalletDetailsScreen({ walletId }: { walletId: string }) {
   const [error, setError] = useState<string | null>(null)
   const [loads, setLoads] = useState(0)
   const portal = usePortalOpener(walletId)
+  // Start checking the on-chain backup right beside wallet.details instead of waiting for render.
+  const onChain = useBackupOnChain(walletId)
   const summary = appState.value?.wallets.find((wallet) => wallet.id === walletId)
   const title = summary?.name ?? 'Wallet'
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     let current = true
 
     perform('wallet.details', { walletId }).then(
@@ -84,7 +87,13 @@ export function WalletDetailsScreen({ walletId }: { walletId: string }) {
     )
   }
 
-  if (!details) return <Screen title={title}>{null}</Screen>
+  if (!details) {
+    return (
+      <Screen title={title}>
+        <SyncingPlaceholder />
+      </Screen>
+    )
+  }
 
   return (
     <WalletDetailsContent
@@ -92,6 +101,7 @@ export function WalletDetailsScreen({ walletId }: { walletId: string }) {
       walletId={walletId}
       title={title}
       details={details}
+      onChain={onChain}
       backupStep={summary?.backupStep ?? null}
       portal={portal}
       onReload={() => setLoads((count) => count + 1)}
@@ -103,6 +113,7 @@ type WalletDetailsContentProps = {
   walletId: string
   title: string
   details: MiniscriptDetails
+  onChain: OnChainBackupState
   backupStep: BackupStep | null
   portal: PortalOpener
   onReload: () => void
@@ -112,6 +123,7 @@ function WalletDetailsContent({
   walletId,
   title,
   details,
+  onChain,
   backupStep,
   portal,
   onReload,
@@ -119,7 +131,6 @@ function WalletDetailsContent({
   const [sheet, setSheet] = useState<DetailsSheetKind | null>(null)
   const [renaming, setRenaming] = useState<number | null>(null)
   const [renameError, setRenameError] = useState<string | null>(null)
-  const onChain = useBackupOnChain(walletId)
 
   useEffect(() => {
     if (details.portalLinked) setRenaming(null)

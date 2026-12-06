@@ -11,6 +11,7 @@ export const schema = `
   CREATE TABLE IF NOT EXISTS gallery_items (item TEXT NOT NULL, gallery INTEGER NOT NULL, PRIMARY KEY (item, gallery)) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS sales (sale_id TEXT PRIMARY KEY, slug TEXT, sold_at INTEGER NOT NULL) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS sales_by_slug ON sales (slug);
+  CREATE INDEX IF NOT EXISTS sales_by_sold_at ON sales (sold_at);
   CREATE TABLE IF NOT EXISTS pending_sales (sale_id TEXT PRIMARY KEY, slug TEXT, sold_at INTEGER NOT NULL) WITHOUT ROWID;
 `
 

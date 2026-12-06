@@ -1,6 +1,7 @@
-import { segwitAddress } from '../addresses/segwit'
+import { hex } from '@scure/base'
+import { segwitOutput } from '../addresses/segwit'
 import { taprootOutput } from '../addresses/taproot'
-import { childPublicKey, extendedPublicKeyAt } from '../keys/extended-keys'
+import { childPublicKey, extendedPublicKeysAt } from '../keys/extended-keys'
 import {
   type AddressChain,
   assertAddressIndex,
@@ -19,17 +20,19 @@ export type StandardAccount = {
 
 export type DerivedAddress = {
   address: string
+  scriptPubKey: string
   scriptType: ScriptType
   publicKey: Uint8Array
   path: string
 }
 
 export function createStandardAccount(seed: Uint8Array, network: BitcoinNetwork): StandardAccount {
-  return {
-    network,
-    ordinalsExtendedPublicKey: extendedPublicKeyAt(seed, ordinalsAccountPath(network)),
-    paymentExtendedPublicKey: extendedPublicKeyAt(seed, paymentAccountPath(network)),
-  }
+  const [ordinalsExtendedPublicKey, paymentExtendedPublicKey] = extendedPublicKeysAt(seed, [
+    ordinalsAccountPath(network),
+    paymentAccountPath(network),
+  ]) as [string, string]
+
+  return { network, ordinalsExtendedPublicKey, paymentExtendedPublicKey }
 }
 
 // The ordinals lane is the Taproot account's receive chain: index 0 is the first address, the one
@@ -39,9 +42,11 @@ export function ordinalsAddress(account: StandardAccount, index: number): Derive
 
   const chain = chainIndex('receive')
   const publicKey = childPublicKey(account.ordinalsExtendedPublicKey, chain, index)
+  const output = taprootOutput(publicKey, account.network)
 
   return {
-    address: taprootOutput(publicKey, account.network).address,
+    address: output.address,
+    scriptPubKey: hex.encode(output.scriptPubKey),
     scriptType: 'p2tr',
     publicKey,
     path: `${ordinalsAccountPath(account.network)}/${chain}/${index}`,
@@ -56,9 +61,11 @@ export function paymentAddress(
   assertAddressIndex(index)
 
   const publicKey = childPublicKey(account.paymentExtendedPublicKey, chainIndex(chain), index)
+  const output = segwitOutput(publicKey, account.network)
 
   return {
-    address: segwitAddress(publicKey, account.network),
+    address: output.address,
+    scriptPubKey: hex.encode(output.scriptPubKey),
     scriptType: 'p2wpkh',
     publicKey,
     path: `${paymentAccountPath(account.network)}/${chainIndex(chain)}/${index}`,

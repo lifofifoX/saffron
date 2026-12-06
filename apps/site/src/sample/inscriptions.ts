@@ -56,7 +56,7 @@ export const inscriptions: Inscription[] = [
     collection: 'taproot-wizards',
   },
   {
-    file: 'omb-red.jpg',
+    file: 'omb-red.webp',
     number: 89945,
     type: 'image/jpeg',
     sats: 8335,
@@ -110,7 +110,7 @@ export const inscriptions: Inscription[] = [
     collection: 'bitcoin-puppets',
   },
   {
-    file: 'omb-blue.jpg',
+    file: 'omb-blue.webp',
     number: 965232,
     type: 'image/jpeg',
     sats: 10000,
@@ -121,5 +121,5 @@ export const inscriptions: Inscription[] = [
 ]
 
 export function picture({ file, number, pixels }: Inscription): string {
-  return `<img src="assets/inscriptions/${file}" alt="Inscription #${number}" loading="lazy"${pixels ? ' class="pixels"' : ''}>`
+  return `<img src="assets/inscriptions/${file}" alt="Inscription #${number}" loading="lazy" decoding="async"${pixels ? ' class="pixels"' : ''}>`
 }

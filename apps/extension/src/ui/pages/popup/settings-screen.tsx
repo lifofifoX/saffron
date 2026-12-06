@@ -7,7 +7,7 @@ import {
   Notice,
   Select,
 } from '@saffron/ui'
-import { useEffect, useState } from 'preact/hooks'
+import { useLayoutEffect, useState } from 'preact/hooks'
 import { hasCollectionsApi } from '../../../config/collections'
 import { endpointsFor } from '../../../config/network'
 import { type AutoLock, autoLockChoices } from '../../../shared/auto-lock'
@@ -41,7 +41,7 @@ export function SettingsScreen() {
   const [resetOpen, setResetOpen] = useState(false)
   const settings = appState.value?.settings
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     refreshConnection()
   }, [settings?.network])
 

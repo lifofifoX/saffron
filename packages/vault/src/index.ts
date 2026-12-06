@@ -15,7 +15,13 @@ export {
   validatePassword,
 } from './password'
 export { isVaultRecord, prfSaltLength } from './record'
-export { openJson, sealJson } from './sealed-json'
+export {
+  type DataKeyInput,
+  importDataKey,
+  openJson,
+  sealJson,
+  sealJsonString,
+} from './sealed-json'
 export type {
   KdfParameters,
   KdfSettings,

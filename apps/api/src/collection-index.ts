@@ -8,6 +8,7 @@ import {
   defaultTimeoutMilliseconds,
   fetchWithoutRedirects,
   type MemberLookup,
+  mapWithConcurrency,
   readAnswer,
 } from '@saffron/chain'
 import { hex } from '@scure/base'
@@ -28,6 +29,7 @@ import { countSalesStatement, keptSalesStatement, schema } from './schema'
 // How long a sale counts toward `sales30d`.
 const salesWindowSeconds = 30 * 24 * 3_600
 const galleriesPerRound = 25
+const floorConcurrency = 4
 const galleryPaceMilliseconds = 2_000
 // A statement's bound text is limited, and an ID is about 70 bytes, so this many are 1.4 MB.
 const galleryItemsPerStatement = 20_000
@@ -50,14 +52,17 @@ type StateKey =
 // come from one list. Until the first such step, there is nothing to answer.
 export class CollectionIndex extends DurableObject<Env> {
   private roundRunning = false
+  private cachedCatalogJson: string | null = null
 
   constructor(context: DurableObjectState, env: Env) {
     super(context, env)
     this.sql.exec(schema)
   }
 
-  async catalog(): Promise<CollectionCatalog | null> {
+  async catalogJson(): Promise<string | null> {
     await this.start()
+
+    if (this.cachedCatalogJson !== null) return this.cachedCatalogJson
 
     const snapshot = this.snapshot()
 
@@ -66,8 +71,11 @@ export class CollectionIndex extends DurableObject<Env> {
     const collections = this.sql
       .exec<CollectionSummary>('SELECT slug, name, floor, sales30d FROM collections ORDER BY slug')
       .toArray()
+    const catalog: CollectionCatalog = { ...snapshot, collections }
 
-    return { ...snapshot, collections }
+    this.cachedCatalogJson = JSON.stringify(catalog)
+
+    return this.cachedCatalogJson
   }
 
   async members(lookups: MemberLookup[]): Promise<CollectionMembers | null> {
@@ -260,11 +268,14 @@ export class CollectionIndex extends DurableObject<Env> {
       if (await this.readSales(settings)) break
     }
 
+    const floorReads = await mapWithConcurrency(
+      chunksOf(slugs, maximumFloorSlugs),
+      floorConcurrency,
+      (batch, signal) => floorsOf(settings.marketUrl, settings.marketApiKey, batch, signal),
+    )
     const floors = new Map<string, number | null>()
 
-    for (const batch of chunksOf(slugs, maximumFloorSlugs)) {
-      const read = await floorsOf(settings.marketUrl, settings.marketApiKey, batch)
-
+    for (const read of floorReads) {
       for (const [slug, floor] of read) floors.set(slug, floor)
     }
 
@@ -326,8 +337,14 @@ export class CollectionIndex extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       if (applyStaged) this.applyStaged()
 
-      for (const [slug, floor] of floors) {
-        this.sql.exec('UPDATE collections SET floor = ? WHERE slug = ?', floor, slug)
+      if (floors.size > 0) {
+        this.sql.exec(
+          `UPDATE collections
+           SET floor = json_extract(entry.value, '$[1]')
+           FROM json_each(?) AS entry
+           WHERE collections.slug = json_extract(entry.value, '$[0]')`,
+          JSON.stringify([...floors.entries()]),
+        )
       }
 
       this.sql.exec('INSERT OR IGNORE INTO sales SELECT sale_id, slug, sold_at FROM pending_sales')
@@ -336,6 +353,7 @@ export class CollectionIndex extends DurableObject<Env> {
       this.sql.exec(countSalesStatement)
       this.put('asOf', String(now))
     })
+    this.cachedCatalogJson = null
   }
 
   private applyStaged(): void {

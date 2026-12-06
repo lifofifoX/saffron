@@ -1,4 +1,6 @@
+import { createEsploraClient, createOrdClient } from '@saffron/chain'
 import type { WalletAnalysis, WalletBackup } from '@saffron/miniscript'
+import { esploraUrl, ordUrl } from '../config'
 import { foldProposals } from '../events/proposals'
 import {
   foldEvents,
@@ -6,10 +8,12 @@ import {
   type StatementWallet,
   type WalletState,
 } from '../events/wallet-events'
+import { chainProblem } from '../setup/chain-checks'
 import { isKeptWallet, isTakenWithoutSetup } from '../setup/kept-wallet'
-import { buildWallet, compileOnce } from '../setup/wallet-setup'
-import type { OpenProposal, ProposalView } from './proposal-views'
-import { type CoinTotals, coinTotals, spendingLoader } from './spending'
+import { compileOnce } from '../setup/wallet-setup'
+import { type OpenProposal, type ProposalView, viewProposals } from './proposal-views'
+import { type CoinTotals, coinTotals } from './spending'
+import { readWallet } from './wallet-read'
 
 // What the start page says of a wallet, from this member's own reads, as its page would.
 export type WalletSummary =
@@ -45,19 +49,29 @@ export async function summarizeWallet(
     return { kind: 'keys', filled: slots.filter(Boolean).length, slots: slots.length }
   }
 
-  const { analysis } = await buildWallet(setup, compiled)
-  const spending = await spendingLoader(analysis, setup.network)(
-    foldProposals(events, analysis, state),
-    0,
-  )
+  const analysis = await compiled()
+  const readers = {
+    esplora: createEsploraClient(esploraUrl(setup.network)),
+    ord: createOrdClient(ordUrl(setup.network)),
+  }
+  const read = await readWallet(analysis, setup.network, readers)
+  const problem = chainProblem(setup, read)
 
-  if (!spending) throw new Error('The wallet read stopped')
+  if (problem) throw new Error(problem)
+
+  const views = await viewProposals(foldProposals(events, analysis, state), {
+    analysis,
+    network: setup.network,
+    read,
+    esplora: readers.esplora,
+    ord: readers.ord,
+  })
 
   return {
     kind: 'read',
-    totals: coinTotals(spending),
-    waitingOnYou: waitingOn(spending.views, analysis, state, me).length,
-    ready: spending.views.filter((view) => view.status.kind === 'ready').length,
+    totals: coinTotals({ read }),
+    waitingOnYou: waitingOn(views, analysis, state, me).length,
+    ready: views.filter((view) => view.status.kind === 'ready').length,
   }
 }
 

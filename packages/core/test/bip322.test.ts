@@ -274,6 +274,17 @@ describe('signBip322Simple', () => {
     )
   })
 
+  it('returns false for an invalid 33-byte P2WPKH witness public key', () => {
+    const [segwitSignature = new Uint8Array()] = witnessOf(sign('Hello World', segwitAddress))
+    const allZero = new Uint8Array(33)
+    const zeroX = Uint8Array.from([0x02, ...new Array<number>(32).fill(0)])
+
+    expect(verify('Hello World', segwitAddress, signatureOf([segwitSignature, allZero]))).toBe(
+      false,
+    )
+    expect(verify('Hello World', segwitAddress, signatureOf([segwitSignature, zeroX]))).toBe(false)
+  })
+
   it('refuses a key that does not sign for the address', () => {
     expect(() => sign('Hello World', segwitAddress, otherKey.privateKey)).toThrow(
       'This private key does not sign for this address',

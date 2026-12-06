@@ -25,6 +25,7 @@ import {
   lastRecoverableIndex,
   outpointOf,
   type ProtectionContext,
+  protectionReasons,
   type UsedIndexes,
   type WalletUtxo,
   walletCoin,
@@ -38,8 +39,13 @@ import type {
   WalletNetwork,
   WalletSnapshot,
 } from '../../shared/wallet-types'
-import { awaitedChangeIndexes, storedUsedIndexes } from '../state/address-indexes'
-import { storeSnapshot } from '../state/snapshot-store'
+import {
+  awaitedChangeIndexes,
+  awaitedOrdinalsIndexes,
+  awaitedReceiveIndexes,
+  storedUsedIndexes,
+} from '../state/address-indexes'
+import { patchSnapshot, storeSnapshot } from '../state/snapshot-store'
 import { loadWalletState } from '../state/state-store'
 import {
   type AccountState,
@@ -121,6 +127,7 @@ export type WalletCoins = ChainTip & {
 // checks them again.
 type CoinRead = WalletCoins & {
   histories: AddressHistory[]
+  listed: ReadonlyMap<string, EsploraTransaction>
   walletAddressList: WalletAddress[]
   accept: () => Promise<void>
 }
@@ -170,6 +177,58 @@ export async function syncActiveWallet(): Promise<SyncResult> {
 export function invalidateSync(): void {
   generation += 1
   results.clear()
+}
+
+// Rebuilds lock-dependent fields on the kept snapshot from the warm sync result so toggling a coin
+// lock reflects immediately in session storage before the follow-up network sync lands.
+export async function applyLockToSnapshot(
+  record: WalletRecord,
+  network: WalletNetwork,
+  lockedOutpoints: readonly string[],
+): Promise<void> {
+  const warm = results.get(accountStateKey(record.id, network))
+
+  invalidateSync()
+  if (!warm) return
+
+  const patchGeneration = generation
+  const context: ProtectionContext = { lockedOutpoints: new Set(lockedOutpoints) }
+  const [bumps, openings] = await Promise.all([
+    bumpCoins(record, warm.utxos, context, warm),
+    readOpenings(record, warm.utxos, context, warm),
+  ])
+
+  if (generation !== patchGeneration) return
+
+  const balances = computeBalances(warm.utxos, context)
+  const { activity } = buildActivity(
+    warm.activitySource.histories,
+    warm.activitySource.ownAddresses,
+    warm.tipHeight,
+    { sent: warm.activitySource.bumps.sent, ...bumps },
+  )
+
+  await patchSnapshot({ walletId: record.id, network }, (current) => {
+    if (generation !== patchGeneration || current.syncedAt !== warm.syncedAt) return null
+
+    const protectedByOutpoint = new Set<string>()
+    const utxos = current.utxos.map((item, position) => {
+      const coin = warm.utxos[position]
+      if (!coin || outpointOf(coin) !== item.outpoint) {
+        if (item.protectionReasons.length > 0) protectedByOutpoint.add(item.outpoint)
+        return item
+      }
+      const reasons = protectionReasons(coin, context)
+      if (reasons.length > 0) protectedByOutpoint.add(item.outpoint)
+      return { ...item, plain: bumps.feeCoins.has(item.outpoint), protectionReasons: reasons }
+    })
+    const inscriptions = current.inscriptions.map((item) => {
+      const next = protectedByOutpoint.has(item.outpoint)
+      return item.protected === next ? item : { ...item, protected: next }
+    })
+
+    return { ...current, balances, utxos, inscriptions, activity, refresh: openings.refresh }
+  })
 }
 
 export const otherWalletMessage = 'Saffron switched wallets. Try again.'
@@ -530,7 +589,17 @@ async function readWallet(
   const accountState = accountStateFor(state, record.id, networkName)
   const [
     previous,
-    { addresses, used, histories, walletAddressList, tipHeight, tipMedianTime, utxos, accept },
+    {
+      addresses,
+      used,
+      histories,
+      listed,
+      walletAddressList,
+      tipHeight,
+      tipMedianTime,
+      utxos,
+      accept,
+    },
   ] = await Promise.all([
     readStorage<WalletSnapshot>('session', sessionKeys.snapshot(record.id, networkName)),
     readCoins(record, networkName, state, clients),
@@ -588,10 +657,7 @@ async function readWallet(
       tipMedianTime,
       addresses,
       used,
-      pastRecipients: pastRecipients(
-        histories.flatMap(({ transactions }) => transactions),
-        ownAddresses,
-      ),
+      pastRecipients: pastRecipients([...listed.values()], ownAddresses),
       utxos,
       snapshot,
       activitySource,
@@ -617,15 +683,34 @@ async function readCoins(
     walletAddresses(record, network),
   ])
   const storedUsed = storedUsedIndexes(accountState)
-  // The change a broadcast of the wallet's own paid is read with the addresses known used, so the
-  // sync after a send reads once.
-  const awaitedChange = awaitedChangeIndexes(accountState).map((index) => ({
-    index,
-    walletAddress: addresses.payment('change', index),
-  }))
+  // Addresses already handed out, reserved or added (change after a send, Receive or payout
+  // addresses, added ordinals addresses) are read alongside the ones known used, so a payment to
+  // any of them reads once instead of forcing a second pass after the scan.
+  const awaitedReceive =
+    addresses.layout === 'lanes'
+      ? awaitedReceiveIndexes(accountState).map((index) => ({
+          index,
+          walletAddress: addresses.payment('receive', index),
+        }))
+      : []
+  const awaitedChange =
+    addresses.layout === 'lanes'
+      ? awaitedChangeIndexes(accountState).map((index) => ({
+          index,
+          walletAddress: addresses.payment('change', index),
+        }))
+      : []
+  const awaitedOrdinals = addresses.ordinalsChain
+    ? awaitedOrdinalsIndexes(accountState).map((index) => ({
+        index,
+        walletAddress: addresses.ordinals(index),
+      }))
+    : []
   const knownAddresses = [
     ...usedWalletAddresses(addresses, storedUsed),
+    ...awaitedReceive.map(({ walletAddress }) => walletAddress),
     ...awaitedChange.map(({ walletAddress }) => walletAddress),
+    ...awaitedOrdinals.map(({ walletAddress }) => walletAddress),
   ]
   const readStartedAt = performance.now()
   const [earlyRead, scan] = await Promise.all([
@@ -642,14 +727,15 @@ async function readCoins(
       .filter(({ stats }) => transactionCountOf(stats) > 0)
       .map(({ walletAddress }) => walletAddress.address),
   )
+  const paidIndexes = (entries: readonly { index: number; walletAddress: WalletAddress }[]) =>
+    entries
+      .filter(({ walletAddress }) => paidEarly.has(walletAddress.address))
+      .map(({ index }) => index)
   const readUsed = {
     ...storedUsed,
-    change: [
-      ...storedUsed.change,
-      ...awaitedChange
-        .filter(({ walletAddress }) => paidEarly.has(walletAddress.address))
-        .map(({ index }) => index),
-    ],
+    receive: [...storedUsed.receive, ...paidIndexes(awaitedReceive)],
+    change: [...storedUsed.change, ...paidIndexes(awaitedChange)],
+    ordinals: [...storedUsed.ordinals, ...paidIndexes(awaitedOrdinals)],
   }
   // The addresses already known used are read while the scan runs, and a sync shows that read
   // unless the scan makes it wrong or old. A scan that found an address the read didn't show used
@@ -676,13 +762,11 @@ async function readCoins(
       for (const utxo of utxos) allOutpoints.add(outpointOf(utxo))
     }
 
-    await releaseReplacedSpends(
+    const pending = await releaseReplacedSpends(
       scope,
       allOutpoints,
       async (txid) => (await esplora.transaction(txid)) !== null,
     )
-
-    const pending = await pendingOutpoints(scope)
     const unspent: UnspentCoin[] = []
     const coins: EsploraUtxo[] = []
 
@@ -698,7 +782,7 @@ async function readCoins(
     const listed = listedTransactionMap(histories)
     const spent = await countedSpentCoins(histories, coins, esplora, listed)
 
-    return { histories, unspent, spent, rivals: rivalTransactions(histories, listed) }
+    return { histories, listed, unspent, spent, rivals: rivalTransactions(histories, listed) }
   }
   const besideScan = await countedIn(readBesideScan)
   // Each address is read at its own moment, so a coin that moved between two of them meanwhile can
@@ -721,7 +805,7 @@ async function readCoins(
 
   if (!settled) throw new Error(movedCoinsMessage)
 
-  const { histories, unspent } = counted
+  const { histories, listed, unspent } = counted
 
   // The tip is read after the histories, so no block they list is above it. Keeping the reads that
   // session storage lacks overlaps with the tip and ord requests.
@@ -741,10 +825,8 @@ async function readCoins(
 
   const coinbases = new Set<string>()
 
-  for (const { transactions } of histories) {
-    for (const transaction of transactions) {
-      if (transaction.isCoinbase) coinbases.add(transaction.txid)
-    }
+  for (const transaction of listed.values()) {
+    if (transaction.isCoinbase) coinbases.add(transaction.txid)
   }
   const utxos = unspent.map(({ utxo, walletAddress }, position) =>
     walletCoin(
@@ -763,6 +845,7 @@ async function readCoins(
     addresses,
     used,
     histories,
+    listed,
     walletAddressList,
     ...chainTipOf(tip),
     utxos,

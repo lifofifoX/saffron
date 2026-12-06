@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use miniscript::bitcoin::consensus::encode::serialize_hex;
 use miniscript::bitcoin::psbt::{Input, Psbt};
@@ -6,17 +8,17 @@ use miniscript::bitcoin::secp256k1::Secp256k1;
 use miniscript::bitcoin::sighash::{EcdsaSighashType, TapSighashType};
 use miniscript::bitcoin::taproot::LeafVersion;
 use miniscript::bitcoin::transaction::Version;
-use miniscript::bitcoin::{PublicKey, XOnlyPublicKey};
+use miniscript::bitcoin::{PublicKey, ScriptBuf, XOnlyPublicKey};
 use miniscript::descriptor::DefiniteDescriptorKey;
 use miniscript::psbt::PsbtExt;
 use miniscript::{Descriptor, ForEachKey, ToPublicKey};
 use serde::{Deserialize, Serialize};
 
-use crate::analyze::parse_wallet;
-use crate::derive::{no_chain, wallet_chains, Chain};
+use crate::cache::{chain_for, spend_paths_for};
+use crate::derive::{no_chain, Address, Chain};
 use crate::error::{Error, Result};
 use crate::network::Network;
-use crate::paths::{leaf_hash, spend_paths, Branch, SpendPath};
+use crate::paths::{leaf_hash, Branch, SpendPath};
 use crate::secrets::{path_secrets, put_secrets};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -67,7 +69,7 @@ pub(crate) struct Spend {
     pub psbt: Psbt,
     pub definite: Vec<Descriptor<DefiniteDescriptorKey>>,
     pub keys: Vec<Vec<PublicKey>>, // each input's keys, by their position in the wallet
-    pub change: Chain,
+    pub change: Arc<Chain>,
 }
 
 // Fills each input with exactly what the chosen path needs, and nothing else.
@@ -268,9 +270,7 @@ pub fn finalize(request: &FinalizeRequest) -> Result<Finalized> {
 }
 
 pub(crate) fn prepare(request: &PsbtRequest) -> Result<Spend> {
-    let wallet = parse_wallet(&request.descriptor, request.network)?;
-
-    if !spend_paths(&wallet.descriptor, &wallet.keys)?.contains(&request.path) {
+    if !spend_paths_for(&request.descriptor, request.network)?.contains(&request.path) {
         return Err(Error::new(
             "The spend path is not one of this wallet's paths",
         ));
@@ -280,41 +280,54 @@ pub(crate) fn prepare(request: &PsbtRequest) -> Result<Spend> {
 
     check_transaction(&psbt, &request.path, &request.inputs)?;
 
-    let mut chains = wallet_chains(&wallet)?;
-    let (definite, keys) = request
-        .inputs
-        .iter()
-        .map(|input| {
-            let address = chains
-                .get(input.chain)
-                .ok_or_else(|| no_chain(input.chain))?
-                .at(input.index)?;
-            let previous_output = psbt.inputs[input.input_index]
-                .witness_utxo
-                .as_ref()
-                .ok_or_else(|| {
-                    Error::new(format!(
-                        "Input {} has no previous output",
-                        input.input_index
-                    ))
-                })?;
+    let chains = [
+        chain_for(&request.descriptor, request.network, 0)?,
+        chain_for(&request.descriptor, request.network, 1)?,
+    ];
+    let mut derived: HashMap<(usize, u32), (Address, ScriptBuf)> = HashMap::new();
+    let mut definite = Vec::with_capacity(request.inputs.len());
+    let mut keys = Vec::with_capacity(request.inputs.len());
 
-            if previous_output.script_pubkey != address.descriptor.script_pubkey() {
-                return Err(Error::new(format!(
-                    "Input {} is not at this wallet's address {}/{}",
-                    input.input_index, input.chain, input.index
-                )));
+    for input in &request.inputs {
+        let chain = chains
+            .get(input.chain)
+            .ok_or_else(|| no_chain(input.chain))?;
+        let (address, script_pubkey) = match derived.entry((input.chain, input.index)) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                let address = chain.at(input.index)?;
+                let script = address.descriptor.script_pubkey();
+                slot.insert((address, script))
             }
+        };
+        let previous_output = psbt.inputs[input.input_index]
+            .witness_utxo
+            .as_ref()
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "Input {} has no previous output",
+                    input.input_index
+                ))
+            })?;
 
-            Ok((address.descriptor, address.keys))
-        })
-        .collect::<Result<(Vec<_>, Vec<_>)>>()?;
+        if previous_output.script_pubkey != *script_pubkey {
+            return Err(Error::new(format!(
+                "Input {} is not at this wallet's address {}/{}",
+                input.input_index, input.chain, input.index
+            )));
+        }
+
+        definite.push(address.descriptor.clone());
+        keys.push(address.keys.clone());
+    }
+
+    let [_, change] = chains;
 
     Ok(Spend {
         psbt,
         definite,
         keys,
-        change: chains.swap_remove(1),
+        change,
     })
 }
 

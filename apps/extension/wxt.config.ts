@@ -31,6 +31,8 @@ export default defineConfig({
     return {
       name: 'Saffron',
       description: 'Bitcoin wallet with first-class ordinals support',
+      // The build's target below: an older Chrome is refused at install, not left unable to parse it.
+      minimum_chrome_version: '129',
       permissions: ['storage', 'alarms', 'idle', 'offscreen', 'clipboardWrite'],
       host_permissions: hostPermissions(mode),
       // Custom endpoints ask for their own hosts when they are saved.
@@ -87,8 +89,8 @@ export default defineConfig({
     resolve: { alias: ledgerAliases },
     define: buildDefine(env.mode),
     // Chrome preloads modules itself, so no page loads the script that does it in a browser that
-    // can't.
-    build: { modulePreload: { polyfill: false } },
+    // can't. Target Chrome 129 (already required by our CSS) to avoid downleveling modern syntax.
+    build: { target: 'chrome129', modulePreload: { polyfill: false } },
   }),
   hooks: {
     'build:before': (wxt) => requireManifestKey(wxt.config.manifest.key),

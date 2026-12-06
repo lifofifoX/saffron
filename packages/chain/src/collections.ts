@@ -168,7 +168,7 @@ export async function readCollectionMembers(
   const answers = await mapWithConcurrency(
     chunksOf(lookups, maximumMemberLookups),
     requestConcurrency,
-    (asked) => membersOf(fetcher, url, asked),
+    (asked, signal) => membersOf(fetcher, url, asked, signal),
   )
   const [first] = answers
 
@@ -185,6 +185,7 @@ async function membersOf(
   fetcher: Fetcher,
   url: string,
   asked: readonly MemberLookup[],
+  signal?: AbortSignal,
 ): Promise<CollectionMembers> {
   const answer = await serverAnswer(
     fetcher,
@@ -193,6 +194,7 @@ async function membersOf(
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
       body: JSON.stringify({ inscriptions: asked }),
+      ...(signal ? { signal } : {}),
     },
     maximumMembersAnswerBytes,
     server,

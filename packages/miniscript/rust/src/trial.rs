@@ -7,16 +7,14 @@ use miniscript::bitcoin::{PublicKey, Sequence, XOnlyPublicKey};
 use miniscript::descriptor::DefiniteDescriptorKey;
 use miniscript::{hash256, Descriptor, Preimage32, Satisfier, ToPublicKey};
 
-use crate::analyze::Wallet;
-use crate::derive::wallet_chain;
+use crate::derive::Address;
 use crate::error::Result;
 use crate::paths::{Branch, HashKind, SpendPath};
 use crate::psbt::{path_signers, TAPROOT_SIGHASH, WSH_SIGHASH};
 
 // The paths a spend can be finalized along once their signers have signed and, for a hash lock,
 // the secret is given.
-pub fn signable_paths(wallet: &Wallet, paths: &[SpendPath]) -> Result<Vec<usize>> {
-    let first = wallet_chain(wallet, 0)?.at(0)?;
+pub fn signable_paths_for_first(first: &Address, paths: &[SpendPath]) -> Result<Vec<usize>> {
     let mut signable = Vec::new();
 
     for (position, path) in paths.iter().enumerate() {

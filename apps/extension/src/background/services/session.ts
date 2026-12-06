@@ -1,8 +1,10 @@
 import {
   addPasskey as addPasskeyEnvelope,
   createVault as createVaultRecord,
+  type DataKeyInput,
   decodeDataKey,
   encodeDataKey,
+  importDataKey,
   isVaultRecord,
   removePasskey as removePasskeyEnvelope,
   removePassword as removePasswordEnvelope,
@@ -14,7 +16,7 @@ import {
 } from '@saffron/vault'
 import { base64 } from '@scure/base'
 import { lockedOperations, type OperationName, passiveOperations } from '../../messaging/operations'
-import { localKeys, sessionKeys, survivesLock } from '../../shared/storage-keys'
+import { clearedOnLockKeys, localKeys, sessionKeys } from '../../shared/storage-keys'
 import type {
   IdentityProof,
   PasskeyEnrollmentRequest,
@@ -24,8 +26,8 @@ import {
   readStorage,
   readStorageEntries,
   removeStorage,
-  storageKeys,
   writeStorage,
+  writeStorageEntries,
 } from '../storage/extension-storage'
 import { loadSettings } from './settings'
 
@@ -39,6 +41,11 @@ export class LockedError extends Error {
 export type UnlockedSession = {
   vaultId: string
   dataKey: Uint8Array
+  cryptoKey?: Promise<CryptoKey>
+}
+
+export function sessionSealKey(session: UnlockedSession): Promise<DataKeyInput> | DataKeyInput {
+  return session.cryptoKey ?? session.dataKey
 }
 
 const lockListeners = new Set<() => void>()
@@ -46,6 +53,54 @@ const unlockListeners = new Set<() => void>()
 let lockCount = 0
 let locksUnderWay = 0
 let sessionTurn: Promise<unknown> = Promise.resolve()
+let cachedCryptoKey: { encoded: string; key: Promise<CryptoKey> } | null = null
+
+export function waitForSessionTurn(): Promise<unknown> {
+  return sessionTurn
+}
+
+export function parseVaultRecord(record: unknown): VaultRecord | null {
+  if (record === null || record === undefined) return null
+  if (!isVaultRecord(record)) throw new Error('The stored vault is damaged')
+
+  return record
+}
+
+export function vaultStatusFrom(record: VaultRecord | null, unlocked: boolean): VaultStatus {
+  if (!record) return { exists: false, unlocked: false, hasPassword: false, passkeys: [] }
+
+  return {
+    exists: true,
+    unlocked,
+    hasPassword: record.password !== null,
+    passkeys: record.passkeys.map((passkey) => ({
+      credentialId: passkey.credentialId,
+      prfSalt: passkey.prfSalt,
+      label: passkey.label,
+      createdAt: passkey.createdAt,
+    })),
+  }
+}
+
+function cryptoKeyFor(encoded: string, dataKey: Uint8Array): Promise<CryptoKey> {
+  if (locksUnderWay > 0) return importDataKey(dataKey)
+  if (cachedCryptoKey?.encoded === encoded) return cachedCryptoKey.key
+
+  const key = importDataKey(dataKey).catch((error: unknown) => {
+    if (cachedCryptoKey?.key === key) cachedCryptoKey = null
+    throw error
+  })
+
+  cachedCryptoKey = { encoded, key }
+
+  return key
+}
+
+export function sessionFromStored(vaultId: string, encoded: string): UnlockedSession {
+  const dataKey = decodeDataKey(encoded)
+
+  return { vaultId, dataKey, cryptoKey: cryptoKeyFor(encoded, dataKey) }
+}
 
 // Orders session publication, locking and grant commits. An unlock whose KDF finished after a
 // lock never writes a fresh session key behind it.
@@ -83,12 +138,7 @@ export function onUnlock(listener: () => void): void {
 }
 
 export async function loadVaultRecord(): Promise<VaultRecord | null> {
-  const record = await readStorage<unknown>('local', localKeys.vault)
-
-  if (record === null) return null
-  if (!isVaultRecord(record)) throw new Error('The stored vault is damaged')
-
-  return record
+  return parseVaultRecord(await readStorage<unknown>('local', localKeys.vault))
 }
 
 export async function vaultStatus(): Promise<VaultStatus> {
@@ -99,19 +149,7 @@ export async function vaultStatus(): Promise<VaultStatus> {
     readStorage<string>('session', sessionKeys.dataKey),
   ])
 
-  if (!record) return { exists: false, unlocked: false, hasPassword: false, passkeys: [] }
-
-  return {
-    exists: true,
-    unlocked: dataKey !== null,
-    hasPassword: record.password !== null,
-    passkeys: record.passkeys.map((passkey) => ({
-      credentialId: passkey.credentialId,
-      prfSalt: passkey.prfSalt,
-      label: passkey.label,
-      createdAt: passkey.createdAt,
-    })),
-  }
+  return vaultStatusFrom(record, dataKey !== null)
 }
 
 export async function createVault(password: string): Promise<void> {
@@ -267,10 +305,15 @@ export async function confirmIdentity(proof: IdentityProof): Promise<void> {
   if (!opensSession) throw new TamperedVaultError(otherKeyMessage)
 }
 
-// The time of its first activity is kept before the key, so a session is never read without one.
+// Written together so a session is never observed without its first activity timestamp.
 async function activateSession(dataKey: Uint8Array): Promise<void> {
-  await recordActivity()
-  await writeStorage('session', sessionKeys.dataKey, encodeDataKey(dataKey))
+  const encoded = encodeDataKey(dataKey)
+
+  await writeStorageEntries('session', {
+    [sessionKeys.lastActivityAt]: Date.now(),
+    [sessionKeys.dataKey]: encoded,
+  })
+  cachedCryptoKey = null
 
   for (const listener of unlockListeners) listener()
 }
@@ -280,16 +323,13 @@ async function activateSession(dataKey: Uint8Array): Promise<void> {
 // sees it (watchForLock): one under way while it runs, and one that ended since it began.
 export function lock(): Promise<void> {
   locksUnderWay += 1
+  cachedCryptoKey = null
 
   return inSessionTurn(async () => {
     try {
-      const keys = await storageKeys('session')
-
-      await removeStorage(
-        'session',
-        keys.filter((key) => !survivesLock(key)),
-      )
+      await removeStorage('session', clearedOnLockKeys)
     } finally {
+      cachedCryptoKey = null
       locksUnderWay -= 1
       lockCount += 1
     }
@@ -299,23 +339,19 @@ export function lock(): Promise<void> {
 }
 
 export async function requireSession(): Promise<UnlockedSession> {
+  return (await unlockedRecord()).session
+}
+
+async function unlockedRecord(): Promise<{ record: VaultRecord; session: UnlockedSession }> {
+  const locksBefore = lockCount
   const [encoded, record] = await Promise.all([
     readStorage<string>('session', sessionKeys.dataKey),
     loadVaultRecord(),
   ])
 
-  if (!encoded || !record) throw new LockedError()
+  if (!encoded || !record || lockCount !== locksBefore) throw new LockedError()
 
-  return { vaultId: record.vaultId, dataKey: decodeDataKey(encoded) }
-}
-
-async function unlockedRecord(): Promise<{ record: VaultRecord; session: UnlockedSession }> {
-  const session = await requireSession()
-  const record = await loadVaultRecord()
-
-  if (!record) throw new LockedError()
-
-  return { record, session }
+  return { record, session: sessionFromStored(record.vaultId, encoded) }
 }
 
 function enroll(

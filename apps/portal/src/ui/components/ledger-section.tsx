@@ -1,8 +1,6 @@
-import { withLedger } from '@saffron/ledger'
 import { Button } from '@saffron/ui'
 import { useState } from 'preact/hooks'
 import type { SetupEvent } from '../../events/wallet-events'
-import { registeredWallet, showAddressZero } from '../../ledger/ledger-wallet'
 import type { BuiltWallet } from '../../setup/wallet-setup'
 import { errorMessage } from '../error-message'
 
@@ -20,6 +18,10 @@ export function LedgerButton({ setup, wallet, onOutcome }: LedgerButtonProps) {
     setWorking(true)
 
     try {
+      const [{ withLedger }, { registeredWallet, showAddressZero }] = await Promise.all([
+        import('@saffron/ledger'),
+        import('../../ledger/ledger-wallet'),
+      ])
       await withLedger(setup.network, 'allowed-or-pick', async (session) =>
         showAddressZero(
           session,

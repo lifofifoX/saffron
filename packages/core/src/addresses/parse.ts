@@ -26,14 +26,11 @@ const outputTypes: Partial<Record<DecodedAddress['type'], OutputType>> = {
 
 export function parseAddress(address: string, network: BitcoinNetwork): ParsedAddress {
   const coder = Address(network.addressFormat)
-  const decoded = decodeAddress(coder, address.trim())
-  const outputType = outputTypes[decoded.type]
-
-  if (!outputType) throw new InvalidAddressError(`Unsupported address type: ${decoded.type}`)
+  const { decoded, scriptPubKey, outputType } = decodeValidated(coder, address.trim())
 
   return {
     address: coder.encode(decoded),
-    scriptPubKey: OutScript.encode(decoded),
+    scriptPubKey,
     outputType,
   }
 }
@@ -49,15 +46,24 @@ export function addressOrNull(address: string, network: BitcoinNetwork): ParsedA
   }
 }
 
-function decodeAddress(coder: AddressCoder, address: string): DecodedAddress {
+function decodeValidated(
+  coder: AddressCoder,
+  address: string,
+): { decoded: DecodedAddress; scriptPubKey: Uint8Array; outputType: OutputType } {
+  let decoded: DecodedAddress
+  let scriptPubKey: Uint8Array
+
   try {
-    const decoded = coder.decode(address)
-
+    decoded = coder.decode(address)
     // A Taproot address whose key is no point on the curve decodes, but has no script.
-    OutScript.encode(decoded)
-
-    return decoded
+    scriptPubKey = OutScript.encode(decoded)
   } catch (error) {
     throw new InvalidAddressError('Not a valid Bitcoin address', { cause: error })
   }
+
+  const outputType = outputTypes[decoded.type]
+
+  if (!outputType) throw new InvalidAddressError(`Unsupported address type: ${decoded.type}`)
+
+  return { decoded, scriptPubKey, outputType }
 }

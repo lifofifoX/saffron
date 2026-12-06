@@ -26,11 +26,13 @@ const defaultSettings: Omit<Settings, 'network'> = {
 const switchedOffListeners = new Set<() => void>()
 let pendingChange: Promise<unknown> = Promise.resolve()
 
+export function settingsFromStored(stored: Partial<Settings> | null | undefined): Settings {
+  return withBuildPortals({ ...defaultSettings, ...stored, network: buildNetwork() })
+}
+
 // The network is the build's, whatever an earlier build stored as one.
 export async function loadSettings(): Promise<Settings> {
-  const stored = await readStorage<Partial<Settings>>('local', localKeys.settings)
-
-  return withBuildPortals({ ...defaultSettings, ...stored, network: buildNetwork() })
+  return settingsFromStored(await readStorage<Partial<Settings>>('local', localKeys.settings))
 }
 
 // A portal only another build may trust, such as a local one a development build trusted, is

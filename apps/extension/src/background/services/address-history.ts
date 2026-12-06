@@ -5,14 +5,12 @@ import {
   type EsploraTransaction,
   type EsploraUtxo,
   historyLength,
-  mapWithConcurrency,
   requestConcurrency,
   statsConcurrency,
   transactionCountOf,
 } from '@saffron/chain'
 import { outpointOf } from '@saffron/core'
 import { sessionKeys } from '../../shared/storage-keys'
-import { decodeBigintJson, encodeBigintJson } from '../storage/bigint-json'
 import { readStorage, removeStorage, writeSession } from '../storage/extension-storage'
 import { LockedError, onLock, requireSession, watchForLock } from './session'
 import type { WalletAddress } from './wallet-addresses'
@@ -36,7 +34,21 @@ type LiveCache = { scope: string; histories: Promise<HistoryCache>; unsaved: boo
 
 export type TakenCache = { live: LiveCache; histories: HistoryCache; lockedSince: () => boolean }
 
-type KeptReads = { scope: string; reads: [string, CachedHistory][] }
+type SerializedUtxo = Omit<EsploraUtxo, 'value'> & { value: string }
+
+type SerializedTransaction = Omit<EsploraTransaction, 'inputs' | 'outputs'> & {
+  inputs: { outpoint: string | null; address: string | null; value: string }[]
+  outputs: { address: string | null; value: string }[]
+}
+
+type SerializedHistory = {
+  stats: EsploraAddressStats
+  utxos: SerializedUtxo[]
+  transactions: SerializedTransaction[]
+  newCoins: SerializedUtxo[]
+}
+
+type SerializedKeptReads = { scope: string; reads: [string, SerializedHistory][] }
 
 // Session storage holds 10 MB by Chrome's count, which takes a string at a byte a character and
 // the kept snapshots at about three times their JSON, so up to 9 MB. Whoever pays an address picks
@@ -76,28 +88,82 @@ export async function forgetLastReads(): Promise<void> {
   await removeStorage('session', sessionKeys.lastReads)
 }
 
-// Every address's stats are read first, more at a time than the coins and histories they then
-// call for, since a stats answer is small whatever the address holds.
-export async function loadHistories(
+// Each address's stats are read with the wider stats pool, and any address whose read is missing
+// or stale immediately enters the narrower history pool while the rest of the stats run.
+export function loadHistories(
   cache: TakenCache,
   addresses: WalletAddress[],
   esplora: EsploraClient,
 ): Promise<AddressHistory[]> {
-  const stats = await mapWithConcurrency(addresses, statsConcurrency, ({ address }) =>
-    esplora.addressStats(address),
-  )
+  if (addresses.length === 0) return Promise.resolve([])
 
-  return mapWithConcurrency(
-    addresses.map((walletAddress, position) => ({
-      walletAddress,
-      stats: stats[position] as EsploraAddressStats,
-    })),
-    requestConcurrency,
-    async ({ walletAddress, stats }) => ({
-      walletAddress,
-      ...(await loadHistory(walletAddress.address, stats, esplora, cache)),
-    }),
-  )
+  return new Promise((resolve, reject) => {
+    const results = new Array<AddressHistory>(addresses.length)
+    const pending: {
+      position: number
+      walletAddress: WalletAddress
+      stats: EsploraAddressStats
+    }[] = []
+    let nextStats = 0
+    let runningHistories = 0
+    let remaining = addresses.length
+    let stopped = false
+
+    const fail = (error: unknown) => {
+      if (stopped) return
+      stopped = true
+      reject(error)
+    }
+
+    const complete = (position: number, entry: AddressHistory) => {
+      if (stopped) return
+      results[position] = entry
+      remaining -= 1
+      if (remaining === 0) resolve(results)
+    }
+
+    const pumpHistories = () => {
+      while (!stopped && runningHistories < requestConcurrency && pending.length > 0) {
+        const item = pending.shift()
+        if (!item) break
+        runningHistories += 1
+        loadHistory(item.walletAddress.address, item.stats, esplora, cache).then((history) => {
+          runningHistories -= 1
+          complete(item.position, { walletAddress: item.walletAddress, ...history })
+          pumpHistories()
+        }, fail)
+      }
+    }
+
+    const statsWorker = async () => {
+      try {
+        while (!stopped && nextStats < addresses.length) {
+          const position = nextStats
+          nextStats += 1
+          const walletAddress = addresses[position] as WalletAddress
+          const stats = await esplora.addressStats(walletAddress.address)
+
+          if (stopped) return
+
+          const cached = cache.histories.get(walletAddress.address)
+
+          if (cached && isCurrent(cached, stats)) {
+            complete(position, { walletAddress, ...cached })
+            continue
+          }
+
+          pending.push({ position, walletAddress, stats })
+          pumpHistories()
+        }
+      } catch (error) {
+        fail(error)
+      }
+    }
+
+    const workerCount = Math.min(statsConcurrency, addresses.length)
+
+    for (let worker = 0; worker < workerCount; worker += 1) void statsWorker()
+  })
 }
 
 // The coins the reads count that are spent, by outpoint. Each address is read at its own moment,
@@ -248,9 +314,14 @@ function takeKeptReads(scope: string): LiveCache {
 
 async function readKeptReads(scope: string): Promise<HistoryCache> {
   const encoded = await readStorage<string>('session', sessionKeys.lastReads)
-  const kept = encoded === null ? null : decodeBigintJson<KeptReads>(encoded)
 
-  return new Map(kept?.scope === scope ? kept.reads : [])
+  if (encoded === null) return new Map()
+
+  const kept = JSON.parse(encoded) as SerializedKeptReads
+
+  if (kept.scope !== scope) return new Map()
+
+  return new Map(kept.reads.map(([address, history]) => [address, deserializeHistory(history)]))
 }
 
 // A lock lists what it removes before it removes it, so reads written while one is under way would
@@ -258,17 +329,62 @@ async function readKeptReads(scope: string): Promise<HistoryCache> {
 async function keepReads(cache: TakenCache): Promise<void> {
   if (!isKept(cache)) return
 
-  const kept: KeptReads = { scope: cache.live.scope, reads: [...cache.histories] }
-  const encoded = encodeBigintJson(kept)
+  const header = `{"scope":${JSON.stringify(cache.live.scope)},"reads":[`
+  const pairs: string[] = []
+  let totalLength = header.length + 2
 
-  if (encoded.length > keptReadCharacters) {
-    await removeStorage('session', sessionKeys.lastReads)
-    return
+  for (const [address, history] of cache.histories) {
+    const pair = `[${JSON.stringify(address)},${JSON.stringify(serializeHistory(history))}]`
+
+    totalLength += pair.length + (pairs.length > 0 ? 1 : 0)
+
+    if (totalLength > keptReadCharacters) {
+      await removeStorage('session', sessionKeys.lastReads)
+      return
+    }
+
+    pairs.push(pair)
   }
+
+  const encoded = `${header}${pairs.join(',')}]}`
 
   await writeSession(sessionKeys.lastReads, encoded)
 
   if (!isKept(cache)) await removeStorage('session', sessionKeys.lastReads)
+}
+
+function serializeUtxo(utxo: EsploraUtxo): SerializedUtxo {
+  return { ...utxo, value: utxo.value.toString() }
+}
+
+function deserializeUtxo(utxo: SerializedUtxo): EsploraUtxo {
+  return { ...utxo, value: BigInt(utxo.value) }
+}
+
+function serializeHistory(history: CachedHistory): SerializedHistory {
+  return {
+    stats: history.stats,
+    utxos: history.utxos.map(serializeUtxo),
+    transactions: history.transactions.map((transaction) => ({
+      ...transaction,
+      inputs: transaction.inputs.map((input) => ({ ...input, value: input.value.toString() })),
+      outputs: transaction.outputs.map((output) => ({ ...output, value: output.value.toString() })),
+    })),
+    newCoins: history.newCoins.map(serializeUtxo),
+  }
+}
+
+function deserializeHistory(history: SerializedHistory): CachedHistory {
+  return {
+    stats: history.stats,
+    utxos: history.utxos.map(deserializeUtxo),
+    transactions: history.transactions.map((transaction) => ({
+      ...transaction,
+      inputs: transaction.inputs.map((input) => ({ ...input, value: BigInt(input.value) })),
+      outputs: transaction.outputs.map((output) => ({ ...output, value: BigInt(output.value) })),
+    })),
+    newCoins: history.newCoins.map(deserializeUtxo),
+  }
 }
 
 // A cache that a lock, a wallet's removal or another scope's read dropped keeps nothing.

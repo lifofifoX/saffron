@@ -177,7 +177,7 @@ export const handlers: OperationHandlers = {
   'settings.setAutoLock': withoutResult(({ minutes }) => setAutoLockMinutes(minutes)),
   'settings.setToolbarOpens': withoutResult(async ({ surface }) => {
     await setToolbarOpens(surface)
-    await applyToolbarSurface()
+    await applyToolbarSurface(surface)
   }),
   'settings.setDefaultPortal': withoutResult(({ origin }) => setDefaultPortal(origin)),
   'settings.forgetPortal': withoutResult(({ origin }) => forgetPortal(origin)),

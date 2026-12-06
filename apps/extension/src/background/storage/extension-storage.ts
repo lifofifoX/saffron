@@ -64,8 +64,17 @@ export function sessionUpdatesSettled(): Promise<unknown> {
   return Promise.all(sessionUpdates.values())
 }
 
-export async function storageKeys(area: StorageArea): Promise<string[]> {
-  return Object.keys(await browser.storage[area].get(null))
+export async function writeStorageEntries(
+  area: StorageArea,
+  entries: Record<string, unknown>,
+): Promise<void> {
+  await browser.storage[area].set(entries)
+}
+
+export async function storageBytesInUse(area: StorageArea, keys: string[]): Promise<number> {
+  if (keys.length === 0) return 0
+
+  return browser.storage[area].getBytesInUse(keys)
 }
 
 // Which of the keys an area holds, asked without reading a value, which for a snapshot can be

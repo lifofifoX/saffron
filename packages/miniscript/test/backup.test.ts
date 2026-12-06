@@ -1,4 +1,13 @@
-import { backupLookupTag, extendedKeyPublicKey, networks, publicKeysAt } from '@saffron/core'
+import { chacha20, chacha20poly1305 } from '@noble/ciphers/chacha.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { concatBytes, utf8ToBytes } from '@noble/hashes/utils.js'
+import {
+  backupLookupTag,
+  extendedKeyPublicKey,
+  networks,
+  publicKeysAt,
+  toXOnlyPublicKey,
+} from '@saffron/core'
 import { HDKey } from '@scure/bip32'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
@@ -13,10 +22,13 @@ import {
   openBackup,
   openFoundBackup,
   openingPublicKeys,
+  restoresFrom,
   shownKeyNames,
   startsAsEncryptedBackupText,
   type WalletAnalysis,
 } from '../src'
+import { backupSecrets, encodeSecrets } from '../src/bip138'
+import { compactSize, encodeDerivationPaths, encodePayload } from '../src/bip138-encoding'
 import { loadEngine, testKey } from './fixtures'
 
 const testVersions = { private: 0x04358394, public: 0x043587cf }
@@ -359,4 +371,123 @@ describe('backups on chain', () => {
     ).toBeNull()
     expect(kept(writtenBackup(analysis, { publicKeys }))).toBeNull()
   })
+
+  it('rejects a backup with an earlier Poly1305-colliding secret slot for another cosigner', () => {
+    const analysis = wallet()
+    const publicKeys = openingPublicKeys(analysis, 'regtest')
+    const filedUnder = backupLookupTags(analysis, 'regtest')
+    const { decryptionSecret: k1, individualSecrets } = backupSecrets(publicKeys)
+    const targetKey = publicKeys[1] as Uint8Array
+    const tagHash = sha256(utf8ToBytes('BIP138_INDIVIDUAL_SECRET'))
+    const k2 = sha256(concatBytes(tagHash, tagHash, toXOnlyPublicKey(targetKey))) // slot = 00..00, sorts first
+    const baseContents = [
+      { kind: 'descriptor' as const, text: analysis.descriptor },
+      {
+        kind: 'vendor' as const,
+        tag: utf8ToBytes('saffron'),
+        data: utf8ToBytes(JSON.stringify(detailsOf(analysis))),
+      },
+    ]
+    const probe = encodePayload([
+      ...baseContents,
+      { kind: 'vendor', tag: utf8ToBytes('pad'), data: new Uint8Array(16) },
+    ])
+    const payload = encodePayload([
+      ...baseContents,
+      {
+        kind: 'vendor',
+        tag: utf8ToBytes('pad'),
+        data: new Uint8Array(16 + ((16 - (probe.length % 16)) % 16)),
+      },
+    ])
+    const { nonce, ciphertext } = collidingCiphertext(payload, k1, k2)
+    const text = encryptedBackupText(
+      concatBytes(
+        utf8ToBytes('BIP138'),
+        Uint8Array.of(0x01),
+        encodeDerivationPaths([]),
+        encodeSecrets([new Uint8Array(32), ...individualSecrets]),
+        Uint8Array.of(0x01),
+        nonce,
+        compactSize(ciphertext.length),
+        ciphertext,
+      ),
+    )
+    const found = { inscriptionId: 'salamander', text, filedUnder }
+    const spendable = analysis.keys.filter((key) => !key.unspendable)
+
+    expect(
+      restoresFrom(found, spendable[0] as WalletAnalysis['keys'][number], analysis, 'regtest'),
+    ).toBe(true)
+    expect(
+      restoresFrom(found, spendable[1] as WalletAnalysis['keys'][number], analysis, 'regtest'),
+    ).toBe(false)
+    expect(keptBackup([found], analysis, 'regtest')).toBeNull()
+  })
 })
+
+function collidingCiphertext(
+  payload: Uint8Array,
+  k1: Uint8Array,
+  k2: Uint8Array,
+): { nonce: Uint8Array; ciphertext: Uint8Array } {
+  const p = (1n << 130n) - 5n
+  const mask128 = (1n << 128n) - 1n
+  const clampMask = 0x0ffffffc0ffffffc0ffffffc0fffffffn
+  const mod = (value: bigint) => ((value % p) + p) % p
+  const modPow = (base: bigint, exp: bigint) => {
+    let result = 1n
+    let factor = mod(base)
+    for (let bits = exp; bits > 0n; bits >>= 1n) {
+      if (bits & 1n) result = (result * factor) % p
+      factor = (factor * factor) % p
+    }
+    return result
+  }
+  const readLe = (bytes: Uint8Array) => {
+    let value = 0n
+    for (let i = bytes.length - 1; i >= 0; i--) value = (value << 8n) | BigInt(bytes[i] as number)
+    return value
+  }
+  const writeLe16 = (value: bigint) =>
+    Uint8Array.from({ length: 16 }, (_, i) => Number((value >> BigInt(i * 8)) & 0xffn))
+  const polyAcc = (ct: Uint8Array, r: bigint) => {
+    let acc = 0n
+    for (let offset = 0; offset < ct.length; offset += 16) {
+      const block = new Uint8Array(16)
+      block.set(ct.subarray(offset, Math.min(offset + 16, ct.length)))
+      acc = ((acc + readLe(block) + (1n << 128n)) * r) % p
+    }
+    const lengths = new Uint8Array(16)
+    new DataView(lengths.buffer).setBigUint64(8, BigInt(ct.length), true)
+    return ((acc + readLe(lengths) + (1n << 128n)) * r) % p
+  }
+  const blockOffset = payload.length - 16
+
+  for (let attempt = 1; attempt < 256; attempt++) {
+    const nonce = Uint8Array.of(attempt, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
+    const otk1 = chacha20(k1, nonce, new Uint8Array(32))
+    const otk2 = chacha20(k2, nonce, new Uint8Array(32))
+    const r1 = readLe(otk1.subarray(0, 16)) & clampMask
+    const s1 = readLe(otk1.subarray(16, 32))
+    const r2 = readLe(otk2.subarray(0, 16)) & clampMask
+    const s2 = readLe(otk2.subarray(16, 32))
+    const ct = chacha20poly1305(k1, nonce).encrypt(payload).slice(0, payload.length)
+    ct.fill(0, blockOffset, blockOffset + 16)
+    const h1 = polyAcc(ct, r1)
+    const h2 = polyAcc(ct, r2)
+    const diff = mod(modPow(r1, 2n) - modPow(r2, 2n))
+    if (diff === 0n) continue
+    const x = mod(mod(s2 - s1 + h2 - h1) * modPow(diff, p - 2n))
+    if (x >= 1n << 128n) continue
+    ct.set(writeLe16(x), blockOffset)
+    const tag1 = (polyAcc(ct, r1) + s1) & mask128
+    const tag2 = (polyAcc(ct, r2) + s2) & mask128
+    if (tag1 !== tag2) continue
+    const ciphertext = concatBytes(ct, writeLe16(tag1))
+    chacha20poly1305(k1, nonce).decrypt(ciphertext)
+    chacha20poly1305(k2, nonce).decrypt(ciphertext)
+    return { nonce, ciphertext }
+  }
+  throw new Error('Could not find a Poly1305 collision')
+}

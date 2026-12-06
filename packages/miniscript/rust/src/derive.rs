@@ -1,11 +1,12 @@
 use miniscript::bitcoin::bip32::ChildNumber;
 use miniscript::bitcoin::secp256k1::Secp256k1;
-use miniscript::bitcoin::PublicKey;
+use miniscript::bitcoin::{Address as BitcoinAddress, PublicKey};
 use miniscript::descriptor::{DefiniteDescriptorKey, DescriptorPublicKey};
 use miniscript::{Descriptor, MiniscriptKey, ToPublicKey, TranslateErr, Translator};
 use serde::{Deserialize, Serialize};
 
-use crate::analyze::{parse_wallet, Wallet};
+use crate::analyze::Wallet;
+use crate::cache::chain_for;
 use crate::error::{Error, Result};
 use crate::network::Network;
 
@@ -26,19 +27,22 @@ pub struct DerivedScript {
 }
 
 pub fn derive(request: &DeriveRequest) -> Result<Vec<DerivedScript>> {
-    let wallet = parse_wallet(&request.descriptor, request.network)?;
-    let chain = wallet_chain(&wallet, request.chain)?;
+    let chain = chain_for(&request.descriptor, request.network, request.chain)?;
+    let network = request.network.bitcoin();
 
     request
         .indexes
         .iter()
         .map(|index| {
             let descriptor = chain.at(*index)?.descriptor;
+            let script = descriptor.script_pubkey();
+            let address = BitcoinAddress::from_script(&script, network)
+                .map_err(|error| Error::new(error.to_string()))?;
 
             Ok(DerivedScript {
                 index: *index,
-                address: descriptor.address(request.network.bitcoin())?.to_string(),
-                script_pub_key: descriptor.script_pubkey().to_hex_string(),
+                address: address.to_string(),
+                script_pub_key: script.to_hex_string(),
             })
         })
         .collect()
@@ -91,11 +95,6 @@ pub fn wallet_chain(wallet: &Wallet, chain: usize) -> Result<Chain> {
         descriptor,
         keys: steps.into_iter().map(|(_, stepped)| stepped).collect(),
     })
-}
-
-// Receive and change: every key ends in /<0;1>/*.
-pub fn wallet_chains(wallet: &Wallet) -> Result<Vec<Chain>> {
-    (0..2).map(|chain| wallet_chain(wallet, chain)).collect()
 }
 
 pub fn no_chain(chain: usize) -> Error {

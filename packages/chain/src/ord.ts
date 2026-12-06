@@ -6,6 +6,7 @@ import {
   defaultTimeoutMilliseconds,
   type Fetcher,
   joinUrl,
+  mergeSignals,
   parseAnswer,
   requestText,
   type TrackChainRead,
@@ -87,12 +88,24 @@ export function createOrdClient(
     const url = joinUrl(baseUrl, path)
 
     return parseAnswer<Value>(
-      await trackRead(() => requestText(fetcher, url, init, timeoutMilliseconds)),
+      await trackRead((signal) => {
+        const combined = mergeSignals(init.signal, signal)
+
+        return requestText(
+          fetcher,
+          url,
+          combined ? { ...init, signal: combined } : init,
+          timeoutMilliseconds,
+        )
+      }),
     )
   }
 
-  function getJson<Value>(path: string): Promise<Value> {
-    return requestJson<Value>(path, { headers: jsonHeaders })
+  function getJson<Value>(path: string, signal?: AbortSignal): Promise<Value> {
+    return requestJson<Value>(
+      path,
+      signal ? { headers: jsonHeaders, signal } : { headers: jsonHeaders },
+    )
   }
 
   // One request per 100 items, 6 at a time; ord answers each batch in the order asked.
@@ -100,22 +113,27 @@ export function createOrdClient(
     path: string,
     requested: readonly string[],
     read: (batch: unknown[], asked: string[]) => Item[],
+    parentSignal?: AbortSignal,
   ): Promise<Item[]> {
     const batches = await mapWithConcurrency(
       chunksOf(requested, batchSize),
       requestConcurrency,
-      (asked) =>
-        requestJson<unknown>(path, {
+      (asked, batchSignal) => {
+        const signal = mergeSignals(parentSignal, batchSignal)
+
+        return requestJson<unknown>(path, {
           method: 'POST',
           headers: { ...jsonHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify(asked),
+          ...(signal ? { signal } : {}),
         }).then((batch) => {
           if (!Array.isArray(batch) || batch.length !== asked.length) {
             throw new ChainError(`ord returned invalid ${path} from ${baseUrl}`)
           }
 
           return read(batch, asked)
-        }),
+        })
+      },
     )
 
     return batches.flat()
@@ -124,35 +142,52 @@ export function createOrdClient(
   function readOutputs<Item>(
     outpoints: string[],
     read: (output: OrdOutput, raw: RawOrdOutput) => Item,
+    signal?: AbortSignal,
   ) {
-    return postBatches('outputs', outpoints, (batch, asked) =>
-      batch.map((value, position) => {
-        const raw = value as RawOrdOutput
-        const output = toOutput(raw, baseUrl)
+    return postBatches(
+      'outputs',
+      outpoints,
+      (batch, asked) =>
+        batch.map((value, position) => {
+          const raw = value as RawOrdOutput
+          const output = toOutput(raw, baseUrl)
 
-        if (output.outpoint !== asked[position]) throw invalidOutputs(baseUrl)
+          if (output.outpoint !== asked[position]) throw invalidOutputs(baseUrl)
 
-        return read(output, raw)
-      }),
+          return read(output, raw)
+        }),
+      signal,
     )
   }
 
   async function marketOutputs(outpoints: string[], network: string) {
-    const statusPromise = getJson<RawOrdStatus>('status')
-    const outputsPromise = readOutputs(outpoints, (output, raw) => ({ output, raw }))
+    const controller = new AbortController()
+    const statusPromise = getJson<RawOrdStatus>('status', controller.signal)
+    const outputsPromise = readOutputs(
+      outpoints,
+      (output, raw) => ({ output, raw }),
+      controller.signal,
+    )
 
     // Prevent an unhandled rejection if status fails first while outputs are still in flight.
     outputsPromise.catch(() => undefined)
 
-    const status = await statusPromise
+    let status: RawOrdStatus
 
-    if (isObject(status) && status.unrecoverably_reorged === true) {
-      throw new ChainError('The ord server reported an unrecoverable chain reorganization.')
-    }
-    if (!isObject(status) || status.chain !== network || status.inscription_index !== true) {
-      throw new ChainError(
-        'Market packages require ord on this network with inscription indexing enabled.',
-      )
+    try {
+      status = await statusPromise
+
+      if (isObject(status) && status.unrecoverably_reorged === true) {
+        throw new ChainError('The ord server reported an unrecoverable chain reorganization.')
+      }
+      if (!isObject(status) || status.chain !== network || status.inscription_index !== true) {
+        throw new ChainError(
+          'Market packages require ord on this network with inscription indexing enabled.',
+        )
+      }
+    } catch (error) {
+      controller.abort()
+      throw error
     }
 
     return (await outputsPromise).map(({ output, raw }) => {

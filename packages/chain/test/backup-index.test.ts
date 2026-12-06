@@ -50,6 +50,7 @@ function revealCarrying(tags: string[], inBlock = true) {
     ...reveal,
     routes: {
       [`http://esplora/tx/${txid}/hex`]: { body: reveal.hex },
+      [`http://esplora/tx/${txid}/status`]: { body: status },
       [`http://esplora/tx/${txid}`]: { body: transaction },
     },
   }

@@ -104,8 +104,8 @@ export function backupReveal(
 }
 
 // The backup a reveal inscribed and burned, or null for any other transaction.
-export function readBackupInscription(transactionHex: string): BackupInscription | null {
-  const transaction = decodedTransaction(transactionHex)
+export function readBackupInscription(source: string | Transaction): BackupInscription | null {
+  const transaction = typeof source === 'string' ? decodedTransaction(source) : source
 
   if (!transaction || transaction.inputsLength === 0 || transaction.outputsLength === 0) return null
 

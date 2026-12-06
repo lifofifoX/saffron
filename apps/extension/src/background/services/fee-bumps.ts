@@ -37,9 +37,9 @@ import {
   choosePath,
   coinOnPath,
   currentCoins,
+  filterSpendable,
   type PathChoice,
   requireSecrets,
-  spendableCoins,
 } from './spend-paths'
 import {
   outpointsOf,
@@ -110,19 +110,18 @@ async function planReplacement(
   requirePathCovers(choice, inputs, sync)
 
   const kept = kind === 'speed-up' ? keptChange(sync, sent, outputs) : null
-  const [parent, { context }, change] = await Promise.all([
+  const [parent, current, change] = await Promise.all([
     unconfirmedParent(sync.network, inputs),
     currentCoins(sync, choice),
     kept ?? changeTarget(sync),
   ])
+  const { context } = current
 
   requireUnlocked(outpointsOf(stuck), context)
 
   const [replacedInputs, candidates] = await Promise.all([
     withLegacyPreviousTransactions(inputs, sync.network),
-    spendableCoins(sync, request.feeRate, choice).then((coins) =>
-      withLegacyPreviousTransactions(coins, sync.network),
-    ),
+    withLegacyPreviousTransactions(filterSpendable(current, request.feeRate), sync.network),
   ])
   const replacedSend: ReplacedSend = {
     inputs: replacedInputs,
@@ -176,10 +175,8 @@ export async function planChild(sync: SyncResult, request: BumpRequest): Promise
 
   await requireConfirmedInputs(sync.network, stuck)
 
-  const [{ utxos, context }, next] = await Promise.all([
-    currentCoins(sync, choice),
-    changeTarget(sync),
-  ])
+  const [current, next] = await Promise.all([currentCoins(sync, choice), changeTarget(sync)])
+  const { utxos, context } = current
   const paid = utxos
     .filter((utxo) => utxo.txid === request.txid)
     .sort((first, second) => first.vout - second.vout)
@@ -194,9 +191,7 @@ export async function planChild(sync: SyncResult, request: BumpRequest): Promise
   const targets = await childTargets(sync, coin, next)
   const [child, candidates] = await Promise.all([
     withLegacyPreviousTransactions([coin], sync.network),
-    spendableCoins(sync, request.feeRate, choice).then((coins) =>
-      withLegacyPreviousTransactions(coins, sync.network),
-    ),
+    withLegacyPreviousTransactions(filterSpendable(current, request.feeRate), sync.network),
   ])
   const plan = buildChild({
     coin: child[0] ?? coin,
@@ -241,12 +236,11 @@ export async function planConsolidation(
 
   requireSecrets(choice, request.preimages)
 
-  const [{ context }, change, spendable] = await Promise.all([
-    currentCoins(sync, choice),
-    changeTarget(sync),
-    spendableCoins(sync, request.feeRate, choice),
-  ])
-  const coins = spendable.filter((coin) => isPlainCoin(coin, context))
+  const [current, change] = await Promise.all([currentCoins(sync, choice), changeTarget(sync)])
+  const { context } = current
+  const coins = filterSpendable(current, request.feeRate).filter((coin) =>
+    isPlainCoin(coin, context),
+  )
   const plan = buildConsolidation({
     coins: await withLegacyPreviousTransactions(coins, sync.network),
     feeRate: request.feeRate,

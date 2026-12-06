@@ -188,7 +188,21 @@ function actioned(media: ComponentChild, label: string, onClick: () => void) {
 // drew could never answer. A teardown removes every sandbox frame in the page, then frames those
 // again under a new key. So does a change of theme or palette, which would otherwise load the page
 // again in the same frame, where an SVG being drawn could no longer answer.
+const noopLookAgain = () => undefined
+
 function InscriptionFrame(props: InscriptionFrameProps) {
+  if (props.variant === 'full') {
+    return (
+      <span class="block size-full">
+        <NearSandboxFrame {...props} lookAgain={noopLookAgain} />
+      </span>
+    )
+  }
+
+  return <LazyInscriptionFrame {...props} />
+}
+
+function LazyInscriptionFrame(props: InscriptionFrameProps) {
   const { target, near, lookAgain } = useNearView<HTMLSpanElement>()
 
   return (

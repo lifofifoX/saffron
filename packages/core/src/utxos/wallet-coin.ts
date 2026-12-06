@@ -10,7 +10,12 @@ const coinbaseMaturity = 100
 
 export type ChainCoin = { txid: string; vout: number; value: bigint; blockHeight: number | null }
 
-export type CoinAddress = { address: string; role: AddressRole; spend: Spend }
+export type CoinAddress = {
+  address: string
+  scriptPubKey?: string
+  role: AddressRole
+  spend: Spend
+}
 
 export type CoinAssets = { indexed: boolean; inscriptions: string[]; hasRunes?: boolean }
 
@@ -28,7 +33,8 @@ export function walletCoin(
     vout: coin.vout,
     value: coin.value,
     address: address.address,
-    scriptPubKey: hex.encode(parseAddress(address.address, network).scriptPubKey),
+    scriptPubKey:
+      address.scriptPubKey ?? hex.encode(parseAddress(address.address, network).scriptPubKey),
     role: address.role,
     spend: address.spend,
     confirmations,

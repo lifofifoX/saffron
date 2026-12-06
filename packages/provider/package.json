@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Types and error codes for window.saffron, the provider the Saffron wallet injects",
   "type": "module",
+  "sideEffects": false,
   "license": "MIT",
   "files": [
     "dist"

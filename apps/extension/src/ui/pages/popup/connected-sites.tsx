@@ -1,6 +1,6 @@
 import { groupClass, Notice } from '@saffron/ui'
-import { useEffect, useState } from 'preact/hooks'
-import { appState, errorMessage, perform } from '../../stores/app'
+import { useLayoutEffect, useState } from 'preact/hooks'
+import { activeNetwork, activeWalletId, errorMessage, perform } from '../../stores/app'
 import { SettingsSection } from './settings-section'
 
 // Sites connected to the active wallet on this network. Disconnecting one takes effect at once;
@@ -8,22 +8,31 @@ import { SettingsSection } from './settings-section'
 export function ConnectedSites() {
   const [sites, setSites] = useState<string[] | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const walletId = appState.value?.activeWalletId
-  const network = appState.value?.settings.network
+  const walletId = activeWalletId.value
+  const network = activeNetwork.value
 
-  async function run(action: () => Promise<unknown>) {
+  async function run(action: () => Promise<unknown>, isCurrent = () => true) {
     setError(null)
 
     try {
       await action()
-      setSites(await perform('sites.list', null))
+      const loaded = await perform('sites.list', null)
+      if (isCurrent()) setSites(loaded)
     } catch (caught) {
-      setError(errorMessage(caught))
+      if (isCurrent()) setError(errorMessage(caught))
     }
   }
 
-  useEffect(() => {
-    if (walletId) run(async () => undefined)
+  useLayoutEffect(() => {
+    let active = true
+    if (walletId)
+      run(
+        async () => undefined,
+        () => active,
+      )
+    return () => {
+      active = false
+    }
   }, [walletId, network])
 
   if (!walletId || sites === null) return null

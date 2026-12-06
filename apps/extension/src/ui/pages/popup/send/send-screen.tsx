@@ -19,11 +19,20 @@ import { customRateAdvice, FeePicker } from '../../../components/fee-picker'
 import { Screen } from '../../../components/screen'
 import { useSecrets } from '../../../components/secret-fields'
 import { SyncErrorCard } from '../../../components/sync-error-card'
+import { parseFeeRate } from '../../../format/fee-rate'
 import { useMaximumAmount } from '../../../hooks/maximum-amount'
 import { usePeriodicSync } from '../../../hooks/periodic-sync'
 import { usePortalOpener } from '../../../hooks/portal-opener'
 import { useReadAhead } from '../../../hooks/read-ahead'
-import { activeWallet, errorMessage, perform, snapshot, syncError } from '../../../stores/app'
+import {
+  activeWallet,
+  errorMessage,
+  perform,
+  snapshot,
+  snapshotSyncedAt,
+  syncError,
+} from '../../../stores/app'
+import { recentFeeOptions } from '../../../stores/fee-estimates'
 import { currentScreen, navigateFrom } from '../../../stores/navigation'
 import {
   bitcoinDraftKey,
@@ -46,7 +55,7 @@ export function SendScreen() {
   const change = (fields: Partial<SendDraft>) => updateDraft(bitcoinDraftKey, fields)
   // The path picker is off screen while choosing coins. Its available balance belongs to the
   // snapshot we left, and a restored coin picker has not read the path yet.
-  const syncedAt = snapshot.value?.syncedAt
+  const syncedAt = snapshotSyncedAt.value
   const [pickerVisit, setPickerVisit] = useState<{ syncedAt?: number | undefined } | null>(
     coinPicker ? {} : null,
   )
@@ -58,7 +67,11 @@ export function SendScreen() {
     'bitcoin',
     { autoFocus: pickerVisit === null, disabled: preparing || portal.opening },
   )
-  const [feeRate, setFeeRate] = useState<number | null>(null)
+  const [feeRate, setFeeRate] = useState<number | null>(() =>
+    fee.speed === 'custom'
+      ? parseFeeRate(fee.customRate)
+      : (recentFeeOptions()?.[fee.speed] ?? null),
+  )
   const [problem, setProblem] = useState<string | null>(null)
   const [spendOption, setSpendOption] = useState<SpendOption | null>(null)
   const [cosignedPath, setCosignedPath] = useState<CosignedPath | null>(null)

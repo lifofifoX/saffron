@@ -24,7 +24,7 @@ const keyInputWeights: Record<ScriptType, number> = {
   p2pkh: 592,
 }
 
-const outputWeights: Record<OutputType, number> = {
+export const outputWeights: Record<OutputType, number> = {
   p2tr: 172,
   p2wpkh: 124,
   p2wsh: 172,
@@ -51,9 +51,11 @@ export function isValidFeeRate(feeRate: number): boolean {
   return feeRate >= minimumFeeRate && feeRate <= maximumFeeRate
 }
 
-export const feeRateRange = `Enter a rate from ${minimumFeeRate} to ${maximumFeeRate.toLocaleString('en-US')} sat/vB`
+const maximumFeeRateText = String(maximumFeeRate).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 
-export const feesOutOfRangeMessage = `Esplora's fee estimates are past the highest rate Saffron allows, ${maximumFeeRate.toLocaleString('en-US')} sat/vB.`
+export const feeRateRange = `Enter a rate from ${minimumFeeRate} to ${maximumFeeRateText} sat/vB`
+
+export const feesOutOfRangeMessage = `Esplora's fee estimates are past the highest rate Saffron allows, ${maximumFeeRateText} sat/vB.`
 
 // Estimates come from a server, so each is checked as a rate a send may use before it's offered.
 export function checkFeeOptions(options: { slow: number; normal: number; fast: number }): void {
@@ -105,15 +107,15 @@ export function inputWeight(spend: Spend): number {
     : requiredScriptPath(spend).inputWeight
 }
 
-function transactionWeight(
-  inputs: readonly (Spend | null)[],
-  outputWeights: readonly number[],
+export function weightFromTotals(
+  inputCount: number,
+  witnesslessInputCount: number,
+  inputsWeight: number,
+  outputCount: number,
+  outputsWeight: number,
 ): number {
-  const witnesslessInputCount = inputs.filter(isWitnessless).length
-  const hasWitness = witnesslessInputCount < inputs.length
-  const baseBytes = 8 + compactSizeLength(inputs.length) + compactSizeLength(outputWeights.length)
-  const inputsWeight = sum(inputs.map((spend) => (spend ? inputWeight(spend) : bareInputWeight)))
-  const outputsWeight = sum(outputWeights)
+  const hasWitness = witnesslessInputCount < inputCount
+  const baseBytes = 8 + compactSizeLength(inputCount) + compactSizeLength(outputCount)
 
   if (!hasWitness) return baseBytes * 4 + inputsWeight + outputsWeight
 
@@ -121,8 +123,25 @@ function transactionWeight(
   return baseBytes * 4 + 2 + witnesslessInputCount + inputsWeight + outputsWeight
 }
 
-function isWitnessless(spend: Spend | null): boolean {
+export function isWitnessless(spend: Spend | null): boolean {
   return spend === null || (spend.kind === 'key' && spend.scriptType === 'p2pkh')
+}
+
+function transactionWeight(
+  inputs: readonly (Spend | null)[],
+  outputWeights: readonly number[],
+): number {
+  const witnesslessInputCount = inputs.filter(isWitnessless).length
+  const inputsWeight = sum(inputs.map((spend) => (spend ? inputWeight(spend) : bareInputWeight)))
+  const outputsWeight = sum(outputWeights)
+
+  return weightFromTotals(
+    inputs.length,
+    witnesslessInputCount,
+    inputsWeight,
+    outputWeights.length,
+    outputsWeight,
+  )
 }
 
 // Fee rates are applied at 0.001 sat/vB precision so fractional rates don't pick up float error.

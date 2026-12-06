@@ -174,8 +174,9 @@ describe('address history', () => {
     await loadHistories(await historyCache('scope'), addresses, esplora)
 
     expect(most).toEqual({ stats: statsConcurrency, coins: requestConcurrency })
-    // No address's coins are asked for until every address's stats are.
-    expect(asked.indexOf('coins')).toBe(addresses.length)
+    // Coins start as soon as the first stale stats resolve, without waiting for every address's stats.
+    expect(asked.indexOf('coins')).toBeGreaterThan(0)
+    expect(asked.indexOf('coins')).toBeLessThan(addresses.length)
   })
 
   it('takes no cache once Saffron locked while it checked the session', async () => {

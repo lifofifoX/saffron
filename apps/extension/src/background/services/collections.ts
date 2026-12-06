@@ -43,8 +43,7 @@ onCollectionsSwitchedOff(forgetReads)
 // what it answers with the wallet's snapshot, or why it didn't answer. A page hears of either as
 // the snapshot changes. This is never part of a sync: a wallet syncs and sends with the API down.
 export async function refreshCollections(): Promise<void> {
-  const record = await requireActiveWallet()
-  const settings = await loadSettings()
+  const [record, settings] = await Promise.all([requireActiveWallet(), loadSettings()])
   const apiUrl = collectionsApiFor(settings, settings.network)
 
   if (!apiUrl) return

@@ -168,6 +168,7 @@ export function createEsploraClient(
   trackRead: TrackChainRead = untrackedRead,
 ): EsploraClient {
   const trackHex: TrackChainRead = (read) => trackRead(read, 'transaction-hex')
+  const inFlightTransactions = new Map<string, Promise<VerifiedTransaction>>()
 
   function readText(path: string, init: RequestInit = {}, track = trackRead): Promise<string> {
     return readTextWithRetries(
@@ -180,25 +181,42 @@ export function createEsploraClient(
     )
   }
 
-  async function verifiedTransaction(txid: string) {
-    const raw = (await readText(`tx/${txid}/hex`, {}, trackHex)).trim()
-    const transaction = transactionWithId(raw, txid)
+  function verifiedTransaction(txid: string): Promise<VerifiedTransaction> {
+    const active = inFlightTransactions.get(txid)
 
-    if (!transaction) throw invalidTransaction(baseUrl)
+    if (active) return active
 
-    return { raw, transaction }
+    const reading = (async () => {
+      const raw = (await readText(`tx/${txid}/hex`, {}, trackHex)).trim()
+      const transaction = transactionWithId(raw, txid)
+
+      if (!transaction) throw invalidTransaction(baseUrl)
+
+      return { raw, transaction }
+    })().finally(() => {
+      inFlightTransactions.delete(txid)
+    })
+
+    inFlightTransactions.set(txid, reading)
+
+    return reading
   }
 
-  async function getJson<Value>(path: string): Promise<Value> {
-    return parseAnswer<Value>(await readText(path))
+  async function getJson<Value>(path: string, signal?: AbortSignal): Promise<Value> {
+    return parseAnswer<Value>(await readText(path, signal ? { signal } : {}))
   }
 
   // Sent as plain text, so a web page asks without a CORS preflight. Electrs reads the JSON anyway.
-  async function postJson<Value>(path: string, body: unknown): Promise<Value> {
-    const init = {
+  async function postJson<Value>(
+    path: string,
+    body: unknown,
+    signal?: AbortSignal,
+  ): Promise<Value> {
+    const init: RequestInit = {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
       body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
     }
 
     return parseAnswer<Value>(await readText(path, init))
@@ -347,9 +365,10 @@ export function createEsploraClient(
 
   async function addressesTransactions(
     addresses: readonly string[],
+    signal?: AbortSignal,
   ): Promise<EsploraTransaction[]> {
     return toTransactionList(
-      await postJson<unknown>(`addresses/txs?${pageQuery}`, addresses),
+      await postJson<unknown>(`addresses/txs?${pageQuery}`, addresses, signal),
       baseUrl,
     )
   }
@@ -357,12 +376,12 @@ export function createEsploraClient(
   // An empty page means no transaction touches any address still asked about. Otherwise each asked
   // address the page touches is used, and only the others are asked about again, so an address
   // with a long history never makes the scan page, whatever page size the server keeps.
-  async function usedInBatch(batch: readonly string[]): Promise<string[]> {
+  async function usedInBatch(batch: readonly string[], signal?: AbortSignal): Promise<string[]> {
     const used: string[] = []
     let unresolved = batch
 
     while (unresolved.length > 0) {
-      const transactions = await addressesTransactions(unresolved)
+      const transactions = await addressesTransactions(unresolved, signal)
 
       if (transactions.length === 0) return used
 
@@ -484,8 +503,8 @@ export function createEsploraClient(
       const answers = await mapWithConcurrency(
         chunksOf(txids, outspendsBatchSize),
         requestConcurrency,
-        async (batch) => {
-          const raw = await getJson<unknown>(`txs/outspends?txids=${batch.join(',')}`)
+        async (batch, signal) => {
+          const raw = await getJson<unknown>(`txs/outspends?txids=${batch.join(',')}`, signal)
 
           if (!Array.isArray(raw) || raw.length !== batch.length || !raw.every(Array.isArray)) {
             throw invalidSpender(baseUrl)
@@ -579,23 +598,26 @@ function chainAfter(
   return position === -1 ? [] : chainRun.slice(position + 1)
 }
 
+function invalidStats(baseUrl: string): ChainError {
+  return new ChainError(`Esplora returned invalid address stats from ${baseUrl}`)
+}
+
+function statCount(value: unknown, baseUrl: string): number {
+  if (isCount(value)) return value
+
+  throw invalidStats(baseUrl)
+}
+
 // A missing or negative count would read as an unused address and drop its coins.
 function toStats(raw: RawStats | undefined, baseUrl: string): EsploraStats {
-  const invalid = new ChainError(`Esplora returned invalid address stats from ${baseUrl}`)
-  const count = (value: unknown) => {
-    if (isCount(value)) return value
-
-    throw invalid
-  }
-
-  if (typeof raw !== 'object' || raw === null) throw invalid
+  if (typeof raw !== 'object' || raw === null) throw invalidStats(baseUrl)
 
   return {
-    transactionCount: count(raw.tx_count),
-    fundedOutputCount: count(raw.funded_txo_count),
-    fundedSum: count(raw.funded_txo_sum),
-    spentOutputCount: count(raw.spent_txo_count),
-    spentSum: count(raw.spent_txo_sum),
+    transactionCount: statCount(raw.tx_count, baseUrl),
+    fundedOutputCount: statCount(raw.funded_txo_count, baseUrl),
+    fundedSum: statCount(raw.funded_txo_sum, baseUrl),
+    spentOutputCount: statCount(raw.spent_txo_count, baseUrl),
+    spentSum: statCount(raw.spent_txo_sum, baseUrl),
   }
 }
 
@@ -627,20 +649,20 @@ function toTransactionList(raw: unknown, baseUrl: string): EsploraTransaction[] 
 }
 
 function toTransaction(raw: RawTransaction, baseUrl: string): EsploraTransaction {
-  const invalid = invalidTransaction(baseUrl)
-
-  if (typeof raw !== 'object' || raw === null) throw invalid
+  if (typeof raw !== 'object' || raw === null) throw invalidTransaction(baseUrl)
 
   const { txid, status, weight, vin, vout } = raw
 
-  if (typeof txid !== 'string' || !txidPattern.test(txid)) throw invalid
-  if (!isCount(weight) || weight === 0) throw invalid
-  if (!Array.isArray(vin) || !Array.isArray(vout)) throw invalid
+  if (typeof txid !== 'string' || !txidPattern.test(txid)) throw invalidTransaction(baseUrl)
+  if (!isCount(weight) || weight === 0) throw invalidTransaction(baseUrl)
+  if (!Array.isArray(vin) || !Array.isArray(vout)) throw invalidTransaction(baseUrl)
 
   const isCoinbase = vin[0]?.is_coinbase === true
   const blockTime = isConfirmed(status, baseUrl) ? status?.block_time : null
 
-  if (blockTime !== undefined && blockTime !== null && !isCount(blockTime)) throw invalid
+  if (blockTime !== undefined && blockTime !== null && !isCount(blockTime)) {
+    throw invalidTransaction(baseUrl)
+  }
 
   return {
     txid,
@@ -652,32 +674,36 @@ function toTransaction(raw: RawTransaction, baseUrl: string): EsploraTransaction
     inputs: vin.map((input) =>
       isCoinbase
         ? { outpoint: null, address: null, value: 0n }
-        : { outpoint: spentOutpoint(input, invalid), ...outputOf(input?.prevout, invalid) },
+        : { outpoint: spentOutpoint(input, baseUrl), ...outputOf(input?.prevout, baseUrl) },
     ),
-    outputs: vout.map((output) => outputOf(output, invalid)),
+    outputs: vout.map((output) => outputOf(output, baseUrl)),
   }
 }
 
 function spentOutpoint(
   raw: { txid?: unknown; vout?: unknown } | null | undefined,
-  invalid: Error,
+  baseUrl: string,
 ): string {
   const { txid, vout } = raw ?? {}
 
-  if (typeof txid !== 'string' || !txidPattern.test(txid) || !isCount(vout)) throw invalid
+  if (typeof txid !== 'string' || !txidPattern.test(txid) || !isCount(vout)) {
+    throw invalidTransaction(baseUrl)
+  }
 
   return outpointOf({ txid, vout })
 }
 
 function outputOf(
   raw: RawOutput | null | undefined,
-  invalid: Error,
+  baseUrl: string,
 ): { address: string | null; value: bigint } {
-  if (typeof raw !== 'object' || raw === null || !isCount(raw.value)) throw invalid
+  if (typeof raw !== 'object' || raw === null || !isCount(raw.value)) {
+    throw invalidTransaction(baseUrl)
+  }
 
   const address = raw.scriptpubkey_address ?? null
 
-  if (address !== null && typeof address !== 'string') throw invalid
+  if (address !== null && typeof address !== 'string') throw invalidTransaction(baseUrl)
 
   return { address, value: BigInt(raw.value) }
 }

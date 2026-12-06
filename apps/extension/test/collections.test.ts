@@ -6,6 +6,7 @@ import {
 } from '@saffron/chain'
 import { maximumInscriptionsPerCoin } from '@saffron/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { appState } from '../src/background/services/app-state'
 import {
   maximumLookupsPerRead,
@@ -353,9 +354,76 @@ describe('a read that fails', () => {
 
     expect(await syncAndRefresh()).toMatchObject({ failure: invalidListMessage, groups: [] })
   })
+
+  it('retries when writing the updated snapshot fails', async () => {
+    await inscribe('first wizard', [wizardsParent])
+    await syncActiveWallet()
+
+    const setSpy = vi
+      .spyOn(fakeBrowser.storage.session, 'set')
+      .mockRejectedValueOnce(new Error('quota'))
+
+    await expect(refreshCollections()).rejects.toThrow(
+      'This wallet has more data than Saffron can keep.',
+    )
+    setSpy.mockRestore()
+
+    await refreshCollections()
+    expect(await keptCollections()).toMatchObject({ failure: null, total: '150000' })
+  })
 })
 
 describe('a read under way', () => {
+  it('refreshes newly synced inscriptions while sealing the snapshot to local storage is still running', async () => {
+    await inscribe('first wizard', [wizardsParent])
+    await syncAndRefresh()
+
+    const { id } = await requireActiveWallet()
+    const sealedKey = localKeys.sealedSnapshot(id, 'regtest')
+    const originalLocalSet = fakeBrowser.storage.local.set.bind(fakeBrowser.storage.local)
+    let sealingStarted = () => {}
+    const waitForSealing = new Promise<void>((resolve) => {
+      sealingStarted = resolve
+    })
+    let releaseSealing = () => {}
+    const waitForRelease = new Promise<void>((resolve) => {
+      releaseSealing = resolve
+    })
+    const localSetSpy = vi
+      .spyOn(fakeBrowser.storage.local, 'set')
+      .mockImplementation(async (items) => {
+        if (Object.hasOwn(items, sealedKey)) {
+          sealingStarted()
+          await waitForRelease
+        }
+        return originalLocalSet(items)
+      })
+    let syncing: Promise<unknown> = Promise.resolve()
+    let refreshing: Promise<unknown> = Promise.resolve()
+
+    try {
+      await inscribe('second wizard', [wizardsParent])
+      syncing = syncActiveWallet()
+
+      await waitForSealing
+      refreshing = refreshCollections()
+
+      await vi.waitFor(() => expect(api.askedIds()).toHaveLength(2))
+      releaseSealing()
+      await Promise.all([syncing, refreshing])
+    } finally {
+      releaseSealing()
+      localSetSpy.mockRestore()
+      await Promise.allSettled([syncing, refreshing])
+    }
+
+    expect(await keptCollections()).toMatchObject({
+      failure: null,
+      total: '300000',
+      groups: [{ count: 2 }],
+    })
+  })
+
   it('is shared by a second request for it', async () => {
     await inscribe('first wizard', [wizardsParent])
     await syncActiveWallet()

@@ -1,4 +1,4 @@
-import { canUseLedger } from '@saffron/ledger'
+import { canUseLedger } from '@saffron/ledger/support'
 import { Button, DownloadIcon, downloadFile, Notice } from '@saffron/ui'
 import { useState } from 'preact/hooks'
 import type { SetupEvent } from '../../events/wallet-events'

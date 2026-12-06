@@ -1,4 +1,5 @@
 import { signal } from '@preact/signals'
+import { mapWithConcurrency } from '@saffron/chain'
 import { useEffect } from 'preact/hooks'
 import { currentSession, onSessionEnd, type PortalSession } from '../account/session'
 import { keptWallet } from '../account/wallet-list'
@@ -39,7 +40,9 @@ onSessionEnd(() => {
   if (walletSummaries.value.size > 0) walletSummaries.value = new Map()
 })
 
-// One wallet at a time, so a long list doesn't connect to every wallet and read each at once.
+const summaryConcurrency = 3
+
+// Bounded concurrency so several wallets load quickly without flooding the relay or Esplora.
 export function useWalletSummaries(
   wallets: readonly { secret: string }[],
   session: PortalSession,
@@ -60,32 +63,30 @@ export function useWalletSummaries(
       walletSummaries.value = new Map()
     }
 
-    const readAll = async () => {
-      for (const secret of secrets.split('\n').filter(Boolean)) {
+    const list = secrets.split('\n').filter(Boolean)
+
+    void mapWithConcurrency(list, summaryConcurrency, async (secret) => {
+      if (!live()) return
+
+      // A wallet read before shows that read until the next lands, so its row keeps its place.
+      if (walletSummaries.value.get(secret)?.kind !== 'read') set(secret, { kind: 'reading' })
+
+      try {
+        const { walletId, me, events, skipped } = await readEvents(secret, session)
+
+        // The list's copy went with the session, and without it the wallet these events build
+        // would be read unchecked.
         if (!live()) return
 
-        // A wallet read before shows that read until the next lands, so its row keeps its place.
-        if (walletSummaries.value.get(secret)?.kind !== 'read') set(secret, { kind: 'reading' })
+        const kept = keptWallet(secret)
+        const wallet = { portal: portalOrigin(), walletId }
+        const summary = await summarizeWallet(events, wallet, me, kept, skipped)
 
-        try {
-          const { walletId, me, events, skipped } = await readEvents(secret, session)
-
-          // The list's copy went with the session, and without it the wallet these events build
-          // would be read unchecked.
-          if (!live()) return
-
-          const kept = keptWallet(secret)
-          const wallet = { portal: portalOrigin(), walletId }
-          const summary = await summarizeWallet(events, wallet, me, kept, skipped)
-
-          set(secret, { kind: 'read', summary })
-        } catch (caught) {
-          set(secret, { kind: 'failed', message: errorMessage(caught) })
-        }
+        set(secret, { kind: 'read', summary })
+      } catch (caught) {
+        set(secret, { kind: 'failed', message: errorMessage(caught) })
       }
-    }
-
-    readAll()
+    })
 
     return () => {
       current = false
