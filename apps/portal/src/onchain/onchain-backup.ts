@@ -178,19 +178,27 @@ export async function finishBackup(
 
 type RevealedBackup = { inscriptionId: string; confirmed: boolean }
 
-// Reveals the commit coin while Esplora lists it, after a reveal went out too: that one was
-// dropped, or the payment it spent was replaced. The reveal's inscription ID is kept before its
-// broadcast, so one that may have gone out is found again once the coin is no longer listed.
+// A reveal Esplora knows is the backup, and whatever else pays the address since stays unspent: one
+// backup takes one reveal. One Esplora doesn't know was dropped, or the payment it spent was
+// replaced, so the commit coin Esplora lists is revealed again. The reveal's inscription ID is kept
+// before its broadcast, so one that may have gone out is found again.
 async function reveal(
   checksum: string,
   pending: PendingReveal,
   network: MiniscriptNetwork,
 ): Promise<RevealedBackup | null> {
   const esplora = esploraOf(network)
-  const utxos = await esplora.addressUtxos(pending.address)
-  const coin = utxos.find((utxo) => utxo.value === pending.amount)
+  const earlier = await revealedEarlier(checksum, pending, esplora)
 
-  if (!coin) return revealedEarlier(checksum, pending, esplora)
+  if (earlier) return earlier
+
+  const utxos = await esplora.addressUtxos(pending.address)
+  const paid = utxos.filter((utxo) => utxo.value === pending.amount)
+  // The payment Saffron answered with, ahead of anyone else's of the same amount. One that replaced
+  // it has another ID.
+  const coin = paid.find((utxo) => utxo.txid === pending.commitTxid) ?? paid[0]
+
+  if (!coin) return null
 
   const { hex, inscriptionId } = backupReveal(
     { ...pending, network: networks[network] },

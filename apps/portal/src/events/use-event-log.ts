@@ -11,6 +11,7 @@ import { isTransactionEvent } from './transaction-events'
 import { connectWallet, type WalletConnection } from './wallet-connection'
 import {
   foldEvents,
+  holdsKey,
   isMember,
   type MemberEvent,
   type PostedEvent,
@@ -166,7 +167,7 @@ export function useEventLog(secret: string, session: PortalSession): EventLog {
 
       if (problem) throw new Error(problem)
 
-      if (event.kind === 'key' && slots.some((slot) => slot?.key === event.key)) {
+      if (event.kind === 'key' && holdsKey(slots, event.key)) {
         throw new Error('This key already fills another slot. Each slot needs a key of its own.')
       }
 
@@ -177,7 +178,9 @@ export function useEventLog(secret: string, session: PortalSession): EventLog {
       sentKeys.current.set(event.slot, { key: event.key, source: event.source })
 
       if (latest.setup) {
-        await rememberMyKey(secret, latest.setup.name, { slot: event.slot, key: event.key })
+        const myKey = { slot: event.slot, key: event.key }
+
+        await rememberMyKey(secret, latest.setup.name, myKey, session.account)
       }
     },
     retry: () => {

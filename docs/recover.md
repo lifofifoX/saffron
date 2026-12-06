@@ -12,6 +12,7 @@ They need Bitcoin Core 29.0 or later, the first to import a descriptor whose key
 - The block height the wallet was created at: `createdAtHeight` in the JSON of the backup's `saffron` vendor item, which a BIP138 tool opens.
   Without it, use 0, and the rescan reads the whole chain.
   Saffron writes 0 for a wallet added from its descriptor, which doesn't say.
+  Use 0 too with a backup read from chain that you didn't inscribe yourself, unless you know a height before the wallet's first coin: anyone who knows the wallet's keys can inscribe a backup of it that names a later block.
 - A synced Bitcoin Core node that still has every block since then (not pruned past it).
 - A spend path you can complete: enough cosigners, its timelock passed, and no hash lock (Bitcoin Core has no command to add a secret to a PSBT).
 
@@ -50,6 +51,8 @@ Words in capitals are yours to fill in.
    bitcoin-cli -rpcwallet=recovery rescanblockchain HEIGHT
    bitcoin-cli -rpcwallet=recovery getbalances
    ```
+
+   If the balance is short of the wallet's, HEIGHT may be later than its first coin: rescan from 0.
 
 4. Lock the coins at receive index 0, the first address `deriveaddresses` lists.
    List that address's coins, lock each one, and check the locks:

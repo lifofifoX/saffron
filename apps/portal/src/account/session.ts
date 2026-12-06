@@ -24,6 +24,12 @@ export function signedInSession(): PortalSession {
   return currentSession.value
 }
 
+// Work that takes a while goes by the session that asked for it, and shows what it made only to
+// that session: the tab may be signed out, or signed in as another account, by the time it ends.
+export function requireStillSignedIn(session: PortalSession): void {
+  if (currentSession.value?.session !== session.session) throw new Error(signInFirstMessage)
+}
+
 // Signing in with Saffron is what makes Saffron trust this portal.
 export function signedInWithSaffron(): boolean {
   const session = currentSession.value
@@ -51,6 +57,22 @@ export function endSession(ended: PortalSession): void {
   currentSession.value = null
 
   for (const listener of endListeners) listener()
+}
+
+// Every tab shares this browser's storage, so a session another tab signed out, or the relay ended
+// there, ends in this tab too. A sign-in in another tab leaves this tab's session as it is: both
+// stay good at the relay.
+export function followOtherTabs(): void {
+  window.addEventListener('storage', (event) => {
+    if (event.key === storageKey && event.newValue === null) endRemovedSession(event.oldValue)
+  })
+}
+
+export function endRemovedSession(removed: string | null): void {
+  const session = currentSession.value
+  const ended = parsePortalSession(JSON.parse(removed ?? 'null'))
+
+  if (session && ended?.session === session.session) endSession(session)
 }
 
 // The session kept in this browser, which may be another tab's since.

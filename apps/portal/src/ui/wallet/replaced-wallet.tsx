@@ -1,6 +1,6 @@
 import { Button, Notice } from '@saffron/ui'
 import { useEffect, useState } from 'preact/hooks'
-import { signedInSession } from '../../account/session'
+import { requireStillSignedIn, signedInSession } from '../../account/session'
 import {
   anotherWalletMessage,
   keepBackup,
@@ -47,11 +47,21 @@ export function ReplacedWallet({ secret }: { secret: string }) {
   function setUp() {
     if (!copy) return
 
+    // The session that asked, whoever is signed in by the time the list has the copy.
+    const session = signedInSession()
+
     setWorking(true)
     setError(null)
-    keepBackup(secret, copy)
-      .then(() => setUpAtNewLink({ backup: copy, myKeys: listed?.myKeys ?? [] }, signedInSession()))
-      .then(showWallet)
+    keepBackup(secret, copy, session.account)
+      .then(() => {
+        requireStillSignedIn(session)
+
+        return setUpAtNewLink({ backup: copy, myKeys: listed?.myKeys ?? [] }, session)
+      })
+      .then((link) => {
+        requireStillSignedIn(session)
+        showWallet(link)
+      })
       .catch((caught: unknown) => {
         setError(errorMessage(caught))
         setWorking(false)

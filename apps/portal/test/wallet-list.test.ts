@@ -4,6 +4,7 @@ import { base64urlnopad } from '@scure/base'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { readWalletList, writeWalletList } from '../src/account/account-api'
 import { forgetSaffronWallets, keepSaffronWallets } from '../src/account/saffron-wallets'
+import { endSession, signInFirstMessage, startSession } from '../src/account/session'
 import {
   anotherWalletMessage,
   busyListMessage,
@@ -126,6 +127,61 @@ describe('the wallet list', () => {
     await forgetWallet(treasury)
 
     expect(walletList.value).toEqual([{ ...other, backup: null }])
+  })
+
+  // A wallet's secret opens it, so one account's never lands in the list of the next to sign in.
+  it("leaves a change asked of one account's list out of the next account's", async () => {
+    relayList()
+    await loadWalletList(addressSession)
+
+    const changes = [rememberWallet(treasury, 'Treasury'), rememberWallet(vault, 'Vault')]
+
+    await loadWalletList(saffronSession)
+
+    for (const change of changes) await expect(change).rejects.toThrow(signInFirstMessage)
+
+    expect(walletList.value).toEqual([])
+    expect(writeWalletList).not.toHaveBeenCalled()
+  })
+
+  // The list holds each wallet's secret, and its store the session and the list key.
+  it('goes with its session, and shows nothing a read still under way brings', async () => {
+    vi.mocked(readWalletList).mockResolvedValue(await vaultList(1))
+    startSession(saffronSession)
+    await loadWalletList(saffronSession)
+    endSession(saffronSession)
+
+    expect(walletList.value).toEqual([])
+    expect(walletListState.value).toEqual({ kind: 'loading', account: null })
+
+    startSession(saffronSession)
+
+    const reading = loadWalletList(saffronSession)
+
+    endSession(saffronSession)
+    await reading
+
+    expect(walletList.value).toEqual([])
+    await expect(rememberWallet(treasury, 'Treasury')).rejects.toThrow(signInFirstMessage)
+    expect(writeWalletList).not.toHaveBeenCalled()
+  })
+
+  // A write the relay never answers has no deadline.
+  it("keeps the next account's changes from waiting behind a write still under way", async () => {
+    relayList()
+    vi.mocked(writeWalletList).mockReturnValue(new Promise(() => {}))
+    startSession(saffronSession)
+    await loadWalletList(saffronSession)
+    rememberWallet(treasury, 'Treasury')
+    await vi.waitFor(() => expect(writeWalletList).toHaveBeenCalled())
+    endSession(saffronSession)
+    startSession(addressSession)
+    await loadWalletList(addressSession)
+    await rememberWallet(vault, 'Vault')
+
+    expect(walletList.value.map((wallet) => wallet.name)).toEqual(['Vault'])
+
+    endSession(addressSession)
   })
 
   it('keeps the wallet as its events build it', async () => {

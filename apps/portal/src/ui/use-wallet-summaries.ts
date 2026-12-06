@@ -1,7 +1,7 @@
 import { signal } from '@preact/signals'
 import { mapWithConcurrency } from '@saffron/chain'
 import { useEffect } from 'preact/hooks'
-import type { PortalSession } from '../account/session'
+import { currentSession, onSessionEnd, type PortalSession } from '../account/session'
 import { keptWallet } from '../account/wallet-list'
 import { portalOrigin } from '../config'
 import { readEvents } from '../events/read-events'
@@ -34,10 +34,11 @@ export function clearWalletSummary(secret: string): void {
   walletSummaries.value = next
 }
 
-export function clearWalletSummaries(): void {
+// The summaries go with the session, however it ends: each is kept under its wallet's secret.
+onSessionEnd(() => {
   lastSession = null
   if (walletSummaries.value.size > 0) walletSummaries.value = new Map()
-}
+})
 
 const summaryConcurrency = 3
 
@@ -50,8 +51,11 @@ export function useWalletSummaries(
 
   useEffect(() => {
     let current = true
+    // Preact runs this effect's cleanup only after the paint that follows a sign-out, so a read
+    // that ends in between goes by its session too, and puts no wallet's secret back.
+    const live = () => current && currentSession.value?.session === session.session
     const set = (secret: string, state: SummaryState) => {
-      if (current) recordWalletSummary(secret, state)
+      if (live()) recordWalletSummary(secret, state)
     }
 
     if (lastSession !== session) {
@@ -62,13 +66,18 @@ export function useWalletSummaries(
     const list = secrets.split('\n').filter(Boolean)
 
     void mapWithConcurrency(list, summaryConcurrency, async (secret) => {
-      if (!current) return
+      if (!live()) return
 
       // A wallet read before shows that read until the next lands, so its row keeps its place.
       if (walletSummaries.value.get(secret)?.kind !== 'read') set(secret, { kind: 'reading' })
 
       try {
         const { walletId, me, events, skipped } = await readEvents(secret, session)
+
+        // The list's copy went with the session, and without it the wallet these events build
+        // would be read unchecked.
+        if (!live()) return
+
         const kept = keptWallet(secret)
         const wallet = { portal: portalOrigin(), walletId }
         const summary = await summarizeWallet(events, wallet, me, kept, skipped)

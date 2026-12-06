@@ -24,7 +24,7 @@ Saffron splits a wallet's addresses by purpose, where a site may expect one addr
 | `getAccounts()` / `requestAccounts()` | `[ordinalsAddress]`: the wallet's primary protected address, Taproot for a recovery phrase or Ledger wallet. Use it for identity and for inscriptions. While confirmed history no longer reaches the chosen address, Saffron uses the first protected address. |
 | `getPublicKey()` | That address's public key: 33 bytes, compressed, in hex. |
 | `getAddresses()` | `[{ address, publicKey, purpose: 'ordinals' }, { address, publicKey, purpose: 'payment' }]`. The payment entry is the current fresh receive address. |
-| `getBitcoinUtxos()` | `{ txid, vout, satoshis, scriptPk, address, pubkey }[]`: the plain bitcoin a send may spend, from every payment address. Coins at the ordinals address, coins the user locked, unconfirmed coins and coins carrying inscriptions never appear. |
+| `getBitcoinUtxos()` | `{ txid, vout, satoshis, scriptPk, address, pubkey }[]`: the plain bitcoin a send may spend, from every payment address. Coins at the ordinals address, coins the user locked, unconfirmed coins and coins carrying inscriptions never appear. Saffron doesn't recognise runes, so a coin carrying them is listed as plain bitcoin. |
 
 A site can request an ordinary payment address only within the confirmed Bitcoin recovery window.
 A new WBIP connection checks the requested addresses before saving the site’s grant.

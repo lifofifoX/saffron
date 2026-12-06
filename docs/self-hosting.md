@@ -38,6 +38,10 @@ Otherwise add the domain in the Cloudflare dashboard (the Worker's **Settings**,
 PORTAL_ORIGIN=https://portal.example.com pnpm --filter @saffron/relay deploy:worker
 ```
 
+Turn on **Always Use HTTPS** for the domain's zone (**SSL/TLS**, then **Edge Certificates**), so nobody loads the portal or signs in over plain HTTP.
+It covers every name in the zone.
+Browsers reach a `workers.dev` address over HTTPS alone, as they do every `.dev` name.
+
 - Each origin is its own portal: an account and its list belong to the origin it signed in at.
 - Members' key proofs name the origin too, and count at no other.
 - So pick the domain before members set wallets up there.

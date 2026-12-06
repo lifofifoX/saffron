@@ -1,7 +1,7 @@
 import { canUseLedger } from '@saffron/ledger/support'
 import { Button, groupClass, Notice, TextInput } from '@saffron/ui'
 import { useState } from 'preact/hooks'
-import { signedInSession } from '../../account/session'
+import { requireStillSignedIn, signedInSession } from '../../account/session'
 import { type OpenedBackup, openWithKey, openWithLedger } from '../../setup/open-backup'
 import { restoreWallet } from '../../setup/restore'
 import { errorMessage } from '../error-message'
@@ -22,7 +22,18 @@ export function OpenBackup({ file, onCancel }: OpenBackupProps) {
     setError(null)
 
     try {
-      showWallet(await restoreWallet(await read(), signedInSession()))
+      // The session that asked, whoever is signed in by the time the backup is read, which a Ledger
+      // can keep waiting: it is asked for again before anything is written, and before the wallet
+      // shows.
+      const session = signedInSession()
+      const opened = await read()
+
+      requireStillSignedIn(session)
+
+      const secret = await restoreWallet(opened, session)
+
+      requireStillSignedIn(session)
+      showWallet(secret)
     } catch (caught) {
       setError(errorMessage(caught))
     } finally {

@@ -44,6 +44,7 @@ describe("the portal's _headers", () => {
       '/assets/main-CFkW-71k.js',
     ])
     expect(rules.get('/*')?.some((header) => header.startsWith('Cache-Control'))).toBe(false)
+    expect(rules.get('/*')).toContain('Strict-Transport-Security: max-age=31536000')
     expect(rules.get('/assets/main-CFkW-71k.js')).toEqual([keptForAYear])
     expect(rules.get('/assets/engine-D7CAmn_m.wasm')).toEqual([keptForAYear])
     expect(rules.get('/assets/%40ledger-BVENWq41.js')).toEqual([keptForAYear])

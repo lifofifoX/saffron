@@ -16,7 +16,6 @@ import { WalletMenu } from './wallet-menu'
 type TopBarProps = {
   session: Pick<PortalSession, 'account' | 'fingerprint'>
   route: Route
-  signingOut: boolean
   onSignOut: () => void
   onForget: (secret: string) => void
 }
@@ -24,7 +23,7 @@ type TopBarProps = {
 // The workspace header. On desktop (lg+) the brand home link lives in VaultRail, so this bar
 // focuses on the open wallet's identity, urgent signature count, theme toggle, and signed-in
 // account. On narrower viewports the brand link and quick-switcher button appear right here.
-export function TopBar({ session, route, signingOut, onSignOut, onForget }: TopBarProps) {
+export function TopBar({ session, route, onSignOut, onForget }: TopBarProps) {
   const shown =
     route.kind === 'wallet'
       ? walletList.value.find((wallet) => walletIdOf(wallet.secret) === route.walletId)
@@ -87,7 +86,7 @@ export function TopBar({ session, route, signingOut, onSignOut, onForget }: TopB
           <SearchIcon size={14} />
         </button>
         <ThemeToggle />
-        <AccountMenu session={session} signingOut={signingOut} onSignOut={onSignOut} />
+        <AccountMenu session={session} onSignOut={onSignOut} />
       </div>
     </header>
   )
