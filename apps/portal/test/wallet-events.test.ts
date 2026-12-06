@@ -74,6 +74,17 @@ describe('wallet events', () => {
     expect(state.slots).toEqual([{ key, source: 'saffron' }, null, null])
   })
 
+  // The engine refuses a wallet that lists a key twice, which would leave it unbuildable for good.
+  it('keeps a key written with another origin out of a second slot', () => {
+    const state = foldWallet([
+      setup,
+      { kind: 'key', slot: 0, key, source: 'saffron' },
+      { kind: 'key', slot: 1, key: key.replace('4ba43603', '00000000'), source: 'pasted' },
+    ])
+
+    expect(state.slots).toEqual([{ key, source: 'saffron' }, null, null])
+  })
+
   it('reads only well-formed events', () => {
     expect(parseWalletEvent(JSON.parse(JSON.stringify(setup)))).toEqual(setup)
     expect(parseWalletEvent({ kind: 'key', slot: 1, key, source: 'pasted' })).toEqual({

@@ -423,6 +423,28 @@ describe('finishing a backup on chain', () => {
     expect(pendingReveals(checksum)).toEqual([pending])
   })
 
+  it("reveals Saffron's payment, not another coin of its amount at the same address", async () => {
+    const pending = { ...newPending(), commitTxid }
+    const { inscriptionId } = revealOf(pending)
+    const coin = { vout: 1, value: Number(pending.amount), status: { confirmed: false } }
+
+    savePendingReveal(checksum, pending)
+    serve({
+      [`GET http://esplora.test/address/${pending.address}/utxo`]: () =>
+        Response.json([
+          { ...coin, txid: 'cd'.repeat(32) },
+          { ...coin, txid: commitTxid },
+        ]),
+      'POST http://esplora.test/tx': acceptedBroadcast,
+      'POST http://relay.test/backups/regtest': taken,
+    })
+
+    expect(await finishBackup(checksum, 'regtest', 0)).toBeNull()
+    expect(pendingReveals(checksum)).toEqual([
+      { ...pending, attemptedInscriptionId: inscriptionId, inscriptionId },
+    ])
+  })
+
   it('reveals whichever of two payments Esplora shows, and keeps the keys of both', async () => {
     const first = newPending()
     const second = newPending()

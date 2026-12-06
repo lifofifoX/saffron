@@ -66,9 +66,10 @@ export class Account extends DurableObject<Env> {
       expiresAt,
     )
 
-    if ((await this.ctx.storage.getAlarm()) === null) {
-      await this.ctx.storage.setAlarm(nonceExpiresAt)
-    }
+    // The alarm already set may be a session's end, a month away.
+    const alarm = await this.ctx.storage.getAlarm()
+
+    if (alarm === null || alarm > nonceExpiresAt) await this.ctx.storage.setAlarm(nonceExpiresAt)
 
     return { ok: true, answer: { session, expiresAt } }
   }

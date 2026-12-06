@@ -509,6 +509,18 @@ describe('stored wallet state', () => {
     await expect(reading).rejects.toBeInstanceOf(LockedError)
   })
 
+  it("hands over no wallet's key that Saffron locked while reading", async () => {
+    const id = (await loadWalletState()).activeWalletId ?? ''
+    const read = holdRead(localKeys.walletSecret(id))
+    const reading = loadWalletSecret(id)
+
+    await read.held
+    await lock()
+    read.release()
+
+    await expect(reading).rejects.toBeInstanceOf(LockedError)
+  })
+
   it('keeps no send plan, nor its secrets, that Saffron locked while storing', async () => {
     chain.fund(await paymentAddress('receive', 0), 50_000n)
 

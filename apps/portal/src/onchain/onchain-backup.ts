@@ -188,7 +188,10 @@ async function reveal(
 ): Promise<RevealedBackup | null> {
   const esplora = esploraOf(network)
   const utxos = await esplora.addressUtxos(pending.address)
-  const coin = utxos.find((utxo) => utxo.value === pending.amount)
+  const paid = utxos.filter((utxo) => utxo.value === pending.amount)
+  // The payment Saffron answered with, ahead of anyone else's of the same amount. One that replaced
+  // it has another ID.
+  const coin = paid.find((utxo) => utxo.txid === pending.commitTxid) ?? paid[0]
 
   if (!coin) return revealedEarlier(checksum, pending, esplora)
 

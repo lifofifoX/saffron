@@ -4,6 +4,7 @@ import { base64urlnopad } from '@scure/base'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { readWalletList, writeWalletList } from '../src/account/account-api'
 import { forgetSaffronWallets, keepSaffronWallets } from '../src/account/saffron-wallets'
+import { signInFirstMessage } from '../src/account/session'
 import {
   anotherWalletMessage,
   busyListMessage,
@@ -126,6 +127,21 @@ describe('the wallet list', () => {
     await forgetWallet(treasury)
 
     expect(walletList.value).toEqual([{ ...other, backup: null }])
+  })
+
+  // A wallet's secret opens it, so one account's never lands in the list of the next to sign in.
+  it("leaves a change asked of one account's list out of the next account's", async () => {
+    relayList()
+    await loadWalletList(addressSession)
+
+    const changes = [rememberWallet(treasury, 'Treasury'), rememberWallet(vault, 'Vault')]
+
+    await loadWalletList(saffronSession)
+
+    for (const change of changes) await expect(change).rejects.toThrow(signInFirstMessage)
+
+    expect(walletList.value).toEqual([])
+    expect(writeWalletList).not.toHaveBeenCalled()
   })
 
   it('keeps the wallet as its events build it', async () => {

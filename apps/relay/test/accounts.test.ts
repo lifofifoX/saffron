@@ -56,6 +56,7 @@ describe('accounts', () => {
       "default-src 'none'; frame-ancestors 'none'",
     )
     expect(first.headers.get('Referrer-Policy')).toBe('no-referrer')
+    expect(first.headers.get('Strict-Transport-Security')).toBe('max-age=31536000')
     expect(first.headers.get('X-Content-Type-Options')).toBe('nosniff')
     expect(await first.json()).toMatchObject({ session: expect.stringMatching(/^[\w-]{43}$/) })
 

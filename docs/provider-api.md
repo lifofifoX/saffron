@@ -199,6 +199,7 @@ Build PSBTs from it.
 
 - A `Utxo` is `{ txid, vout, satoshis, scriptPk, address, pubkey }`.
 - It leaves out coins at the ordinals address, and coins that are locked, unconfirmed or carrying inscriptions.
+- Saffron doesn't support runes, so a coin carrying them is listed as plain bitcoin.
 - `cursor` and `size` page as `getInscriptions` does.
 - A miniscript wallet answers `4200`.
 

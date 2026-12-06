@@ -51,6 +51,8 @@ export function portalHeaders(mode: string, files: readonly string[]): string {
     `  Content-Security-Policy: ${policy}`,
     '  Referrer-Policy: no-referrer',
     '  X-Content-Type-Options: nosniff',
+    // A browser that loaded the portal over HTTPS asks for it over nothing else for a year.
+    '  Strict-Transport-Security: max-age=31536000',
     // A page that opened the portal's tab keeps no handle to it, so it can't send it on to
     // an invite link once the user has signed in.
     '  Cross-Origin-Opener-Policy: same-origin',

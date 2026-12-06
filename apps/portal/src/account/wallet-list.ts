@@ -181,11 +181,12 @@ export function myKeysOf(secret: string): ReadonlyMap<number, string> {
 }
 
 // One change at a time. A list another browser wrote first takes the change on top, once.
-// Setting a wallet up takes a while, and the account may sign out and another sign in meanwhile,
-// so a set-up names the account it works for: a list that is another's by then takes nothing.
+// A change is for the account whose list it was asked of: that account may sign out and another
+// sign in while the change waits its turn, and a list that is another's by then takes nothing.
+// Setting a wallet up takes a while before it asks, so a set-up names the account it works for.
 function changeList(
   change: (wallets: ListedWallet[]) => ListedWallet[],
-  account?: string,
+  account = store?.account,
 ): Promise<void> {
   const changed = changing.then(() => applyChange(change, account))
 
@@ -196,12 +197,11 @@ function changeList(
 
 async function applyChange(
   change: (wallets: ListedWallet[]) => ListedWallet[],
-  account?: string,
+  account: string | undefined,
 ): Promise<void> {
   const target = store
 
-  if (!target) throw new Error(signInFirstMessage)
-  if (account !== undefined && target.account !== account) throw new Error(signInFirstMessage)
+  if (!target || target.account !== account) throw new Error(signInFirstMessage)
 
   const first = await writeChange(target, stored, change)
 

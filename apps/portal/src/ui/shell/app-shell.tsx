@@ -36,10 +36,11 @@ export function AppShell({ session, route, children }: AppShellProps) {
 
     try {
       await signOut(session)
-      clearWalletSummaries()
     } catch (caught) {
       setProblem(errorMessage(caught))
       setSigningOut(false)
+    } finally {
+      clearWalletSummaries()
     }
   }
 

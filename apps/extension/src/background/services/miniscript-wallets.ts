@@ -113,7 +113,7 @@ export async function addMiniscriptWallet(options: MiniscriptImport): Promise<Wa
   }
 
   const nextAccount = Math.max(
-    parent.nextMiniscriptAccount ?? 0,
+    0,
     ...localKeys.map((position) => accountOf(analysis, position, network) + 1),
   )
 
@@ -122,8 +122,12 @@ export async function addMiniscriptWallet(options: MiniscriptImport): Promise<Wa
       ...current,
       wallets: [
         ...current.wallets.map((wallet) =>
+          // The counter only grows, past whatever another wallet added meanwhile moved it to.
           wallet.id === parent.id && wallet.kind === 'mnemonic'
-            ? { ...wallet, nextMiniscriptAccount: nextAccount }
+            ? {
+                ...wallet,
+                nextMiniscriptAccount: Math.max(wallet.nextMiniscriptAccount ?? 0, nextAccount),
+              }
             : wallet,
         ),
         record,
