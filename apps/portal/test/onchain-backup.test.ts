@@ -199,18 +199,37 @@ describe('finishing a backup on chain', () => {
       savePendingReveal(checksum, pending)
 
       const requests = serve({
-        [`GET http://esplora.test/address/${pending.address}/utxo`]: noCoin,
         [`GET http://esplora.test/tx/${txid}`]: knownTransaction(txid),
         'POST http://relay.test/backups/regtest': taken,
       })
 
       expect(await finishBackup(checksum, 'regtest', 0)).toBeNull()
       expect(requests.map(({ route }) => route)).toEqual([
-        `GET http://esplora.test/address/${pending.address}/utxo`,
         `GET http://esplora.test/tx/${txid}`,
         'POST http://relay.test/backups/regtest',
       ])
       expect(pendingReveals(checksum)).toEqual([pending])
+    })
+
+    // Anyone who sees the commit address can pay it its amount again, and one backup takes one
+    // reveal.
+    it("spends no other coin of the commit's amount on a second reveal", async () => {
+      const pending = revealed(newPending())
+      const txid = revealTxid(pending)
+      const other = { txid: 'cd'.repeat(32), vout: 0, value: Number(pending.amount) }
+
+      savePendingReveal(checksum, pending)
+
+      const requests = serve({
+        [`GET http://esplora.test/address/${pending.address}/utxo`]: () =>
+          Response.json([{ ...other, status: { confirmed: false } }]),
+        [`GET http://esplora.test/tx/${txid}`]: knownTransaction(txid, true),
+        'POST http://esplora.test/tx': acceptedBroadcast,
+        'POST http://relay.test/backups/regtest': taken,
+      })
+
+      expect(await finishBackup(checksum, 'regtest', 0)).toBe(pending.inscriptionId)
+      expect(requests.map(({ route }) => route)).not.toContain('POST http://esplora.test/tx')
     })
 
     it('forgets the key once a block holds it', async () => {

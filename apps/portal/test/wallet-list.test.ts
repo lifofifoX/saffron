@@ -4,7 +4,7 @@ import { base64urlnopad } from '@scure/base'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { readWalletList, writeWalletList } from '../src/account/account-api'
 import { forgetSaffronWallets, keepSaffronWallets } from '../src/account/saffron-wallets'
-import { signInFirstMessage } from '../src/account/session'
+import { endSession, signInFirstMessage, startSession } from '../src/account/session'
 import {
   anotherWalletMessage,
   busyListMessage,
@@ -141,6 +141,28 @@ describe('the wallet list', () => {
     for (const change of changes) await expect(change).rejects.toThrow(signInFirstMessage)
 
     expect(walletList.value).toEqual([])
+    expect(writeWalletList).not.toHaveBeenCalled()
+  })
+
+  // The list holds each wallet's secret, and its store the session and the list key.
+  it('goes with its session, and shows nothing a read still under way brings', async () => {
+    vi.mocked(readWalletList).mockResolvedValue(await vaultList(1))
+    startSession(saffronSession)
+    await loadWalletList(saffronSession)
+    endSession(saffronSession)
+
+    expect(walletList.value).toEqual([])
+    expect(walletListState.value).toEqual({ kind: 'loading', account: null })
+
+    startSession(saffronSession)
+
+    const reading = loadWalletList(saffronSession)
+
+    endSession(saffronSession)
+    await reading
+
+    expect(walletList.value).toEqual([])
+    await expect(rememberWallet(treasury, 'Treasury')).rejects.toThrow(signInFirstMessage)
     expect(writeWalletList).not.toHaveBeenCalled()
   })
 

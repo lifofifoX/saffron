@@ -9,7 +9,7 @@ import { openJson, sealJson } from '../sealing'
 import { normalizedKey } from '../setup/key-expression'
 import { readWalletList, writeWalletList } from './account-api'
 import { saffronBackup } from './saffron-wallets'
-import { type PortalSession, signInFirstMessage } from './session'
+import { onSessionEnd, type PortalSession, signInFirstMessage } from './session'
 
 // The account's miniscript wallets, newest first, with the keys it added to each and the wallet as its
 // backup keeps it, once every key is in, so a wallet the relay no longer has can be set up again. A
@@ -74,6 +74,14 @@ export async function loadWalletList(session: PortalSession): Promise<void> {
     walletListState.value = { kind: 'failed', account, message: textOf(error) }
   }
 }
+
+// The list goes with its session: the wallets' secrets, and the store that holds the session and
+// the list key. A read or a change still under way finds no store, and shows and writes nothing.
+onSessionEnd(() => {
+  store = null
+  show({ version: 0, wallets: [] })
+  walletListState.value = { kind: 'loading', account: null }
+})
 
 // A link the list takes brings the wallet Saffron keeps it for as its copy, and that wallet's
 // name. An entry still without a copy takes it too, and so does one whose copy is another wallet,

@@ -1,6 +1,6 @@
 import { signal } from '@preact/signals'
 import { useEffect } from 'preact/hooks'
-import type { PortalSession } from '../account/session'
+import { onSessionEnd, type PortalSession } from '../account/session'
 import { keptWallet } from '../account/wallet-list'
 import { portalOrigin } from '../config'
 import { readEvents } from '../events/read-events'
@@ -33,10 +33,11 @@ export function clearWalletSummary(secret: string): void {
   walletSummaries.value = next
 }
 
-export function clearWalletSummaries(): void {
+// The summaries go with the session, however it ends: each is kept under its wallet's secret.
+onSessionEnd(() => {
   lastSession = null
   if (walletSummaries.value.size > 0) walletSummaries.value = new Map()
-}
+})
 
 // One wallet at a time, so a long list doesn't connect to every wallet and read each at once.
 export function useWalletSummaries(

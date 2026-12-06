@@ -175,18 +175,19 @@ describe("a wallet's secret from its ID", () => {
     expect(first.walletSecret(walletIdOf(opened))).toBeNull()
   })
 
-  it("signs out of this browser when the relay can't be told", async () => {
+  // A tab closed while the relay is slow would otherwise leave the session for the next to open.
+  it('signs out of this browser before the relay answers, and when it never does', async () => {
     const opened = newWalletSecret()
     const first = await loaded()
     const { deleteSession } = await import('../src/account/account-api')
     const { signOut } = await import('../src/account/sign-in')
     const { currentSession, startSession } = await import('../src/account/session')
 
-    vi.mocked(deleteSession).mockRejectedValueOnce(new Error("Can't reach the relay"))
+    vi.mocked(deleteSession).mockReturnValueOnce(new Promise(() => {}))
     startSession(addressSession)
     first.noteOpenedWallet(opened)
+    signOut(addressSession)
 
-    await expect(signOut(addressSession)).rejects.toThrow("Can't reach the relay")
     expect(currentSession.value).toBeNull()
     expect(localStorage.getItem('saffron-portal-session')).toBeNull()
     expect(first.walletSecret(walletIdOf(opened))).toBeNull()

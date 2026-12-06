@@ -6,12 +6,11 @@ import { MenuButton, MenuPanel, menuItemClass } from '../components/menu'
 
 type AccountMenuProps = {
   session: Pick<PortalSession, 'account' | 'fingerprint'>
-  signingOut: boolean
   onSignOut: () => void
 }
 
 // The signed-in account pill in the workspace header, opening sign-out.
-export function AccountMenu({ session, signingOut, onSignOut }: AccountMenuProps) {
+export function AccountMenu({ session, onSignOut }: AccountMenuProps) {
   const id = useId()
   const { source, identifier } = accountLabel(session)
 
@@ -41,7 +40,6 @@ export function AccountMenu({ session, signingOut, onSignOut }: AccountMenuProps
           <button
             type="button"
             role="menuitem"
-            disabled={signingOut}
             class={menuItemClass}
             onClick={() => {
               close()
