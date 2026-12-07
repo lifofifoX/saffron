@@ -20,6 +20,7 @@ import { providerHandlers } from '../src/background/provider/provider-handlers'
 import { maximumSighashTypes, maximumToSignInputs } from '../src/background/provider/psbt-params'
 import { chainFailure } from '../src/background/provider/site-failures'
 import { pausedSiteMessage } from '../src/background/provider/site-pauses'
+import { siteProblemOf } from '../src/background/provider/site-problems'
 import { setOutpointLocked } from '../src/background/services/coin-control'
 import { readListingCoins } from '../src/background/services/listing-coins'
 import { localPayouts } from '../src/background/services/local-payouts'
@@ -2233,15 +2234,16 @@ describe('previous transaction and batch signing fast paths', () => {
     await readPreviousOutputs([cached], 'regtest')
     chain.drop(cachedId)
 
-    const active = Array.from({ length: statsConcurrency - 1 }, () =>
+    const active = Array.from({ length: statsConcurrency }, () =>
       chain.fund(externalAddress, 10_000n),
     )
     const queued = chain.fund(externalAddress, 11_000n)
     const [queuedId] = queued.split(':')
-    // Fill the remaining status slots and leave one hex slot so the cached parent's existence check runs.
+    // Fill all status slots once cached/status releases its worker, and hold the initial hex slots
+    // until cached/hex is queued so it deterministically takes the freed slot.
     const heldStatuses = active.map((point) => chain.hold(`tx/${point.split(':')[0]}/status`))
     const heldHexes = active
-      .slice(0, requestConcurrency - 1)
+      .slice(0, requestConcurrency)
       .map((point) => chain.hold(`tx/${point.split(':')[0]}/hex`))
     const missing = chain.hold(`tx/${cachedId}/hex`)
     let failed = false
@@ -2252,7 +2254,9 @@ describe('previous transaction and batch signing fast paths', () => {
         failed = true
       })
 
-    await Promise.all([missing.held, heldStatuses[0]?.held, ...heldHexes.map((read) => read.held)])
+    await Promise.all([heldStatuses.at(-1)?.held, ...heldHexes.map((read) => read.held)])
+    heldHexes.pop()?.release()
+    await missing.held
     missing.release()
     await new Promise((resolve) => setTimeout(resolve, 0))
     // Give the other workers a chance to take another item while one active read still waits.
@@ -2307,6 +2311,64 @@ describe('previous transaction and batch signing fast paths', () => {
 
     const downloads = chain.requests.slice(before).filter((url) => url.endsWith('/hex'))
     expect(downloads).toHaveLength(requestConcurrency)
+  })
+
+  it('preserves the spent-root invalid-params refusal when ord reports a confirmed spend before outspends', async () => {
+    const spent = chain.fund(externalAddress, 12_000n)
+    chain.spend(spent)
+    const roots = [
+      spent,
+      ...Array.from({ length: 2 * requestConcurrency - 1 }, () =>
+        chain.fund(externalAddress, 10_000n),
+      ),
+    ]
+    const txids = roots.map((root) => root.split(':')[0])
+    const spenders = chain.hold(`txs/outspends?txids=${txids.join(',')}`)
+    const heldHexes = Array.from({ length: requestConcurrency }, () => chain.hold('/hex'))
+    const ordOutputs = chain.hold('/outputs')
+    const before = chain.requests.length
+    const reading = readPreviousOutputs(roots, 'regtest', { marketRoots: true }).catch(
+      (error: unknown) => error,
+    )
+
+    await Promise.all([spenders.held, ordOutputs.held, ...heldHexes.map((read) => read.held)])
+    ordOutputs.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // Releasing an active hex while outspends is still in flight must not start queued downloads.
+    heldHexes.pop()?.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    spenders.release()
+    for (const read of heldHexes) read.release()
+
+    expect(siteProblemOf(await reading)).toMatchObject({
+      code: providerErrorCodes.invalidParams,
+      message: 'A market package root is already spent.',
+    })
+    const downloads = chain.requests.slice(before).filter((url) => url.endsWith('/hex'))
+    expect(downloads).toHaveLength(requestConcurrency)
+  })
+
+  it('releases status workers for cached unconfirmed parents before downloading their hex', async () => {
+    const cached = Array.from({ length: statsConcurrency }, () =>
+      chain.fund(externalAddress, 10_000n, { confirmed: false }),
+    )
+    await readPreviousOutputs(cached, 'regtest')
+    const freshConfirmed = chain.fund(externalAddress, 11_000n)
+    const before = chain.requests.length
+    const heldHexes = Array.from({ length: requestConcurrency }, () => chain.hold('/hex'))
+    const ordOutputs = chain.hold('/outputs')
+    const reading = readPreviousOutputs([...cached, freshConfirmed], 'regtest')
+
+    // All cached unconfirmed parents release their status workers immediately so the 19th
+    // confirmed parent's status check and the ord read start while all hex slots are still held.
+    await Promise.all([ordOutputs.held, ...heldHexes.map((read) => read.held)])
+    const inFlight = chain.requests.slice(before)
+    ordOutputs.release()
+    for (const read of heldHexes) read.release()
+
+    expect((await reading).size).toBe(cached.length + 1)
+    expect(inFlight).toContain(`${esploraUrl}tx/${freshConfirmed.split(':')[0]}/status`)
+    expect(inFlight.filter((url) => url.endsWith('/hex'))).toHaveLength(requestConcurrency)
   })
 
   it('stops queued funding downloads when the outspend check finds a spent market root', async () => {
@@ -2839,6 +2901,26 @@ describe('a listing reviewed against its own coins', () => {
 
     expect(view).toMatchObject({ kind: 'sign-psbt', psbts: [{ listings: [{ outpoint }] }] })
     expect(chain.requests.slice(before)).toEqual([])
+  })
+
+  it('reuses the listing outpoints scanned for the popup hint when the sync is stale', async () => {
+    const outpoint = chain.fund(await ordinalsAddress(0), 2_000n)
+    chain.inscribe(outpoint, fakeInscriptionId('reused listing hint'))
+    const listed = await coin(outpoint)
+    const psbt = listingOf(listed, await paymentAddress('receive', 1))
+
+    const getInput = vi.spyOn(Transaction.prototype, 'getInput')
+    try {
+      await approved('signPsbt', { psbt })
+      const freshCalls = getInput.mock.calls.length
+
+      getInput.mockClear()
+      invalidateSync()
+      await approved('signPsbt', { psbt })
+      expect(getInput.mock.calls.length).toBe(freshCalls)
+    } finally {
+      getInput.mockRestore()
+    }
   })
 
   it('refuses a coin something spent since the last sync', async () => {

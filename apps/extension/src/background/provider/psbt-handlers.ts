@@ -113,21 +113,33 @@ export async function signPsbtsForSite(
   await requireKeyWalletUnlessLocked(origin)
 
   let calls: SitePsbtCall[] = []
+  let cachedListing: readonly string[] | null | undefined
   let shown: { view: ReturnType<typeof psbtView>; reviewed: ReviewedPsbt[] } | null = null
+  const listing = () => {
+    if (cachedListing === undefined) cachedListing = broadcast ? null : listingOutpoints(calls)
+    return cachedListing
+  }
 
   return requestApproval(
     {
       origin,
       reasonsFor: 'any site',
       viewKind: 'sign-psbt',
-      viewHint: () =>
-        !broadcast && (listingOutpoints(calls)?.length ?? 0) > 0 ? 'listing' : undefined,
+      viewHint: () => ((listing()?.length ?? 0) > 0 ? 'listing' : undefined),
       check: async () => {
         calls = readCalls()
+        cachedListing = undefined
       },
       view: async () => {
         const { record, network } = await siteKeyWallet(origin)
-        const reviewed = await reviewedOrRefused(record, network, calls, broadcast)
+        const reviewed = await reviewedOrRefused(
+          record,
+          network,
+          calls,
+          broadcast,
+          undefined,
+          cachedListing,
+        )
 
         if (broadcast) requireCompleted(reviewed)
 

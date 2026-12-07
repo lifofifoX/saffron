@@ -164,6 +164,7 @@ export async function reviewSitePsbts(
   requests: readonly SitePsbtRequest[],
   forBroadcast = false,
   maximumAgeMilliseconds = maximumSyncAgeMilliseconds,
+  precomputedListing?: readonly string[] | null,
 ): Promise<ReviewedPsbt[]> {
   const { scanned } = accountStateFor(await loadWalletState(), record.id, network)
   const readsInputs =
@@ -171,7 +172,11 @@ export async function reviewSitePsbts(
     record.kind !== 'miniscript' &&
     scanned &&
     !freshSyncResult(record.id, network, maximumAgeMilliseconds)
-  const listing = readsInputs ? listingOutpoints(requests) : null
+  const listing = readsInputs
+    ? precomputedListing !== undefined
+      ? precomputedListing
+      : listingOutpoints(requests)
+    : null
   const read: CoinsRead = listing
     ? await readListingCoins(record, network, listing)
     : await siteSync(record, network, maximumAgeMilliseconds)
@@ -845,15 +850,25 @@ async function loadPreviousOutputs(
     }
   }
 
+  const hexQueue: GroupedEntry[] = [...uncachedEntries]
+  const hexWaiters: (() => void)[] = []
+  let statusesDone = false
+  let stopHexDownloads = false
+  const wakeHex = () => {
+    for (const wake of hexWaiters.splice(0)) wake()
+  }
+
   const readStatus = async (entry: GroupedEntry) => {
     const status = await esplora.transactionStatus(entry.txid).catch(rethrowAsChainRead)
     statuses.set(entry.txid, status)
     recordStatus(entry.txid, entry.inputs, status)
 
     // tx/<txid>/status returns confirmed: false even for unknown txids, so unconfirmed cached
-    // entries still confirm existence through tx/<txid>/hex (sharing the hex download gate).
+    // entries still confirm existence through tx/<txid>/hex without holding a status worker.
     if (entry.cached && !status.confirmed) {
-      decodedOutputs.set(entry.txid, await readDecodedOutputs(entry.txid, entry.inputs))
+      hexQueue.unshift(entry)
+      wakeHex()
+      return
     }
 
     finishEntry(entry)
@@ -864,6 +879,32 @@ async function loadPreviousOutputs(
     finishEntry(entry)
   }
 
+  const readHexQueue = async () => {
+    const worker = async () => {
+      while (!stopHexDownloads) {
+        const entry = hexQueue.shift()
+        if (entry) {
+          try {
+            await readHex(entry)
+          } catch (error) {
+            stopHexDownloads = true
+            wakeHex()
+            throw error
+          }
+          continue
+        }
+        if (statusesDone) return
+        await new Promise<void>((resolve) => {
+          hexWaiters.push(resolve)
+        })
+      }
+    }
+
+    await Promise.all(
+      Array.from({ length: Math.min(requestConcurrency, allEntries.length) }, worker),
+    )
+  }
+
   async function requireUnspentRoots() {
     const spenders = await esplora.outputSpenders(outpoints).catch(rethrowAsChainRead)
     if (outpoints.some((outpoint) => spenders.get(outpoint) !== null)) {
@@ -871,13 +912,34 @@ async function loadPreviousOutputs(
     }
   }
 
+  const readStatuses = mapWithConcurrency(allEntries, statsConcurrency, readStatus)
+    .catch((error: unknown) => {
+      stopHexDownloads = true
+      throw error
+    })
+    .finally(() => {
+      statusesDone = true
+      wakeHex()
+    })
+  const unspentRoots = marketRoots ? requireUnspentRoots() : null
+  // When ord rejects a market root first (e.g. raw.spent === true), stop queued hex downloads at
+  // once but let Esplora's outspend check finish so a spent root stays -32602 rather than -1003.
+  const verifiedOrdAssets = unspentRoots
+    ? ordAssets.catch(async (error: unknown) => {
+        stopHexDownloads = true
+        wakeHex()
+        await unspentRoots
+        throw error
+      })
+    : ordAssets
+
   // Run tiny status checks at statsConcurrency independently of full hex downloads so ord reads
   // start as soon as statuses finish, and reject immediately into withFundingReads if ord refuses.
   const [, , assets] = await Promise.all([
-    mapWithConcurrency(allEntries, statsConcurrency, readStatus),
-    mapWithConcurrency(uncachedEntries, requestConcurrency, readHex),
-    ordAssets,
-    marketRoots ? requireUnspentRoots() : null,
+    readStatuses,
+    readHexQueue(),
+    verifiedOrdAssets,
+    unspentRoots,
   ])
 
   return new Map(
