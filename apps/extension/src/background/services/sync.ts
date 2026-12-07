@@ -39,12 +39,7 @@ import type {
   WalletNetwork,
   WalletSnapshot,
 } from '../../shared/wallet-types'
-import {
-  awaitedChangeIndexes,
-  awaitedOrdinalsIndexes,
-  awaitedReceiveIndexes,
-  storedUsedIndexes,
-} from '../state/address-indexes'
+import { awaitedChangeIndexes, storedUsedIndexes } from '../state/address-indexes'
 import { patchSnapshot, storeSnapshot } from '../state/snapshot-store'
 import { loadWalletState } from '../state/state-store'
 import {
@@ -247,14 +242,21 @@ export function lastSyncResult(): Promise<SyncResult> {
   return recentSyncResult(Number.POSITIVE_INFINITY)
 }
 
+// A wallet's sync when it is no older than this, with nothing read.
+export function freshSyncResult(
+  walletId: string,
+  network: WalletNetwork,
+  maximumAgeMilliseconds: number,
+): SyncResult | null {
+  const cached = results.get(accountStateKey(walletId, network))
+
+  return cached && Date.now() - cached.syncedAt < maximumAgeMilliseconds ? cached : null
+}
+
 export async function recentSyncResult(maximumAgeMilliseconds: number): Promise<SyncResult> {
   const record = await requireActiveWallet()
-  const network = buildNetwork()
-  const cached = results.get(accountStateKey(record.id, network))
 
-  if (cached && Date.now() - cached.syncedAt < maximumAgeMilliseconds) return cached
-
-  return syncActiveWallet()
+  return freshSyncResult(record.id, buildNetwork(), maximumAgeMilliseconds) ?? syncActiveWallet()
 }
 
 // The chain's tip as a wallet's last read had it, if it was read since Saffron unlocked.
@@ -683,16 +685,8 @@ async function readCoins(
     walletAddresses(record, network),
   ])
   const storedUsed = storedUsedIndexes(accountState)
-  // Addresses already handed out, reserved or added (change after a send, Receive or payout
-  // addresses, added ordinals addresses) are read alongside the ones known used, so a payment to
-  // any of them reads once instead of forcing a second pass after the scan.
-  const awaitedReceive =
-    addresses.layout === 'lanes'
-      ? awaitedReceiveIndexes(accountState).map((index) => ({
-          index,
-          walletAddress: addresses.payment('receive', index),
-        }))
-      : []
+  // Change addresses a broadcast of the wallet's own took are read alongside the ones known used,
+  // so the sync after a send finds its change on the first pass instead of after the scan.
   const awaitedChange =
     addresses.layout === 'lanes'
       ? awaitedChangeIndexes(accountState).map((index) => ({
@@ -700,25 +694,17 @@ async function readCoins(
           walletAddress: addresses.payment('change', index),
         }))
       : []
-  const awaitedOrdinals = addresses.ordinalsChain
-    ? awaitedOrdinalsIndexes(accountState).map((index) => ({
-        index,
-        walletAddress: addresses.ordinals(index),
-      }))
-    : []
   const knownAddresses = [
     ...usedWalletAddresses(addresses, storedUsed),
-    ...awaitedReceive.map(({ walletAddress }) => walletAddress),
     ...awaitedChange.map(({ walletAddress }) => walletAddress),
-    ...awaitedOrdinals.map(({ walletAddress }) => walletAddress),
   ]
   const readStartedAt = performance.now()
-  const [earlyRead, scan] = await Promise.all([
-    loadHistories(cache, knownAddresses, esplora),
+  const [scan, earlyRead] = await Promise.all([
     discoverUsedIndexes(addresses, accountState, esplora).then((found) => ({
       used: found,
       endedAt: performance.now(),
     })),
+    loadHistories(cache, knownAddresses, esplora),
   ])
   const { used } = scan
   const walletAddressList = usedWalletAddresses(addresses, used)
@@ -727,15 +713,14 @@ async function readCoins(
       .filter(({ stats }) => transactionCountOf(stats) > 0)
       .map(({ walletAddress }) => walletAddress.address),
   )
-  const paidIndexes = (entries: readonly { index: number; walletAddress: WalletAddress }[]) =>
-    entries
-      .filter(({ walletAddress }) => paidEarly.has(walletAddress.address))
-      .map(({ index }) => index)
   const readUsed = {
     ...storedUsed,
-    receive: [...storedUsed.receive, ...paidIndexes(awaitedReceive)],
-    change: [...storedUsed.change, ...paidIndexes(awaitedChange)],
-    ordinals: [...storedUsed.ordinals, ...paidIndexes(awaitedOrdinals)],
+    change: [
+      ...storedUsed.change,
+      ...awaitedChange
+        .filter(({ walletAddress }) => paidEarly.has(walletAddress.address))
+        .map(({ index }) => index),
+    ],
   }
   // The addresses already known used are read while the scan runs, and a sync shows that read
   // unless the scan makes it wrong or old. A scan that found an address the read didn't show used

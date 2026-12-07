@@ -124,7 +124,14 @@ export function createFakeChain() {
 
     nextFundingId += 1
 
-    const transactionHex = rawTransaction(fakeTxid(fundingId), outputs)
+    // A coinbase names no coin, and the height it writes keeps each one's txid its own.
+    const transactionHex = coinbase
+      ? rawTransaction(
+          coinbaseInput.outpoint,
+          outputs,
+          Uint8Array.of(fundingId & 0xff, fundingId >> 8),
+        )
+      : rawTransaction(`${fakeTxid(fundingId)}:0`, outputs)
     const txid = transactionIdOf(transactionHex)
     const value = outputs.reduce((sum, output) => sum + output.value, 0n)
     const input = coinbase
@@ -164,7 +171,7 @@ export function createFakeChain() {
   ): string {
     const coin = coinAt(outpoint)
     const outputs = [{ address, value: coin.value - 1_000n }]
-    const transactionHex = rawTransaction(outpoint.split(':')[0] ?? '', outputs)
+    const transactionHex = rawTransaction(outpoint, outputs)
     const txid = transactionIdOf(transactionHex)
 
     transactions.set(txid, {
@@ -644,17 +651,17 @@ function fakeTxid(id: number): string {
   return id.toString(16).padStart(64, 'f')
 }
 
-// A legacy one-input transaction paying the given outputs.
-function rawTransaction(previousTxid: string, outputs: FakeOutput[]): string {
+// A legacy one-input transaction spending the outpoint and paying the given outputs.
+function rawTransaction(
+  outpoint: string,
+  outputs: FakeOutput[],
+  finalScriptSig = new Uint8Array(),
+): string {
+  const [txid = '', index = '0'] = outpoint.split(':')
   const raw = RawOldTx.encode({
     version: 2,
     inputs: [
-      {
-        txid: hex.decode(previousTxid),
-        index: 0,
-        finalScriptSig: new Uint8Array(),
-        sequence: 0xffffffff,
-      },
+      { txid: hex.decode(txid), index: Number(index), finalScriptSig, sequence: 0xffffffff },
     ],
     outputs: outputs.map((output) => ({
       amount: output.value,

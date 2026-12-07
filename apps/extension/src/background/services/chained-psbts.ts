@@ -43,7 +43,11 @@ export type BatchOutput = {
 // parseRequest takes the transaction this pass decoded, once the coins its inputs derive from
 // earlier PSBTs are known, so linking the batch decodes no PSBT a second time.
 export async function reviewChainedPsbts<
-  T extends { psbt: Uint8Array; toSign: readonly ToSignInput[] | null },
+  T extends {
+    psbt: Uint8Array
+    transaction?: ReturnType<typeof readPsbt>
+    toSign: readonly ToSignInput[] | null
+  },
   P,
   R extends Review,
 >(
@@ -67,7 +71,7 @@ export async function reviewChainedPsbts<
   const parentTxids: string[] = []
   if (requests.length === 1) {
     const only = requests.map((request) =>
-      parseRequest(request, readPsbt(request.psbt), batchOutputs),
+      parseRequest(request, request.transaction ?? readPsbt(request.psbt), batchOutputs),
     )
     return { reviews: await reviewGroup(only, batchOutputs), parentTxids }
   }
@@ -77,7 +81,7 @@ export async function reviewChainedPsbts<
   const reviews: R[] = []
   let start = 0
   for (const [position, request] of requests.entries()) {
-    const transaction = readPsbt(request.psbt)
+    const transaction = request.transaction ?? readPsbt(request.psbt)
     const suppliedTxids = new Set<string>()
     const inputs = Array.from({ length: transaction.inputsLength }, (_, index) => {
       const {

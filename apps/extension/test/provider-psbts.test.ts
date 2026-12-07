@@ -21,6 +21,7 @@ import { maximumSighashTypes, maximumToSignInputs } from '../src/background/prov
 import { chainFailure } from '../src/background/provider/site-failures'
 import { pausedSiteMessage } from '../src/background/provider/site-pauses'
 import { setOutpointLocked } from '../src/background/services/coin-control'
+import { readListingCoins } from '../src/background/services/listing-coins'
 import { localPayouts } from '../src/background/services/local-payouts'
 import * as miniscriptAddressService from '../src/background/services/miniscript-addresses'
 import { recordPendingSpends } from '../src/background/services/pending-spends'
@@ -39,7 +40,7 @@ import { lock, unlock } from '../src/background/services/session'
 import { siteWindow } from '../src/background/services/site-window'
 import { invalidateSync, recentSyncResult, syncActiveWallet } from '../src/background/services/sync'
 import { addPrivateKeyWallet, requireActiveWallet } from '../src/background/services/wallets'
-import { loadWalletState } from '../src/background/state/state-store'
+import { loadWalletState, updateAccountState } from '../src/background/state/state-store'
 import { maximumSyncAgeMilliseconds } from '../src/shared/sync-age'
 import { esploraUrl, externalAddress, type FakeChain, fakeInscriptionId } from './fake-chain'
 import {
@@ -2290,6 +2291,33 @@ describe('previous transaction and batch signing fast paths', () => {
     expect(downloads).toHaveLength(requestConcurrency)
   })
 
+  it("stops a listing's queued funding reads when its tip read fails", async () => {
+    const inputs = Array.from({ length: 2 * requestConcurrency }, () =>
+      chain.fund(externalAddress, 10_000n),
+    )
+    const fundings = inputs.map((input) => `${esploraUrl}tx/${input.split(':')[0]}`)
+    const held = fundings.slice(0, requestConcurrency).map((url) => chain.hold(url))
+    const answerRequest = chain.fetch.getMockImplementation()
+    chain.fetch.mockImplementation(async (url, init) =>
+      String(url).endsWith('/blocks')
+        ? new Response('Forbidden', { status: 403 })
+        : (answerRequest?.(url, init) ?? Response.error()),
+    )
+    const before = chain.requests.length
+    const result = expect(
+      readListingCoins(await requireActiveWallet(), 'regtest', inputs),
+    ).rejects.toThrow()
+
+    await Promise.all(held.map((read) => read.held))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    for (const read of held) read.release()
+    await result
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    const started = chain.requests.slice(before).filter((url) => fundings.includes(url))
+    expect(started).toHaveLength(requestConcurrency)
+  })
+
   it('shares the hex download limit between cached mempool parents and uncached parents', async () => {
     const cached = Array.from({ length: 19 }, () =>
       chain.fund(externalAddress, 10_000n, { confirmed: false }),
@@ -2720,5 +2748,136 @@ describe('previous transaction and batch signing fast paths', () => {
     await shared.decodedTransaction(txid)
     await shared.decodedTransaction(txid)
     expect(calls).toBe(3)
+  })
+})
+
+describe('a listing reviewed against its own coins', () => {
+  function listingOf(listed: WalletUtxo, payout: string) {
+    return psbtHex((transaction) => {
+      transaction.addInput(inputOf(listed, { sighashType: listingSighash }))
+      pay(transaction, payout, 50_000n)
+    })
+  }
+
+  it("reads the coin it lists and none of the wallet's addresses", async () => {
+    chain.fund(await paymentAddress('receive', 0), 40_000n)
+    const outpoint = chain.fund(await ordinalsAddress(0), 2_000n)
+    const other = chain.fund(await ordinalsAddress(0), 2_000n)
+    chain.inscribe(outpoint, fakeInscriptionId('listed alone'))
+    chain.inscribe(other, fakeInscriptionId('not listed'))
+    const listed = await coin(outpoint)
+    const payout = await paymentAddress('receive', 1)
+
+    invalidateSync()
+    const before = chain.requests.length
+    const { view, answer } = await approved('signPsbt', { psbt: listingOf(listed, payout) })
+    const requests = chain.requests.slice(before)
+
+    expect(view).toMatchObject({
+      kind: 'sign-psbt',
+      psbts: [{ listings: [{ outpoint, payment: { address: payout, own: 'receive' } }] }],
+    })
+    expect(typeof answer).toBe('string')
+    expect(requests.filter((url) => url.includes('/address'))).toEqual([])
+    expect(requests).toContain(`${esploraUrl}tx/${listed.txid}`)
+  })
+
+  it('is reviewed against a sync under fifteen seconds old, reading nothing more', async () => {
+    const outpoint = chain.fund(await ordinalsAddress(0), 2_000n)
+    chain.inscribe(outpoint, fakeInscriptionId('listed after a sync'))
+    const listed = await coin(outpoint)
+    const before = chain.requests.length
+
+    const { view } = await approved('signPsbt', {
+      psbt: listingOf(listed, await paymentAddress('receive', 1)),
+    })
+
+    expect(view).toMatchObject({ kind: 'sign-psbt', psbts: [{ listings: [{ outpoint }] }] })
+    expect(chain.requests.slice(before)).toEqual([])
+  })
+
+  it('refuses a coin something spent since the last sync', async () => {
+    const outpoint = chain.fund(await ordinalsAddress(0), 2_000n)
+    chain.inscribe(outpoint, fakeInscriptionId('sold elsewhere'))
+    const listed = await coin(outpoint)
+
+    chain.spend(outpoint)
+    invalidateSync()
+
+    const { view } = await approved('signPsbt', {
+      psbt: listingOf(listed, await paymentAddress('receive', 1)),
+      options: { toSignInputs: [{ index: 0 }] },
+    })
+
+    expect(view).toMatchObject({
+      kind: 'refused',
+      problem: `Input 0 (${outpoint}) isn't a coin of this wallet`,
+    })
+  })
+
+  it('is reviewed against a sync until one has scanned the account for the addresses it used', async () => {
+    // A payment at index 10 brings the listed coin at 25 inside the gap a scan reaches.
+    chain.fund(await paymentAddress('receive', 10), 1_000n)
+    const outpoint = chain.fund(await paymentAddress('receive', 25), 2_000n)
+    const listed = await coin(outpoint)
+    const wallet = await requireActiveWallet()
+
+    await updateAccountState(wallet.id, 'regtest', (account) => ({
+      ...account,
+      scanned: false,
+      usedReceiveIndexes: [],
+    }))
+    invalidateSync()
+
+    const { view } = await approved('signPsbt', {
+      psbt: listingOf(listed, externalAddress),
+      options: { toSignInputs: [{ index: 0 }] },
+    })
+
+    expect(view).toMatchObject({ kind: 'sign-psbt', psbts: [{ listings: [{ outpoint }] }] })
+  })
+
+  it("tells the wallet's coin apart among the inputs it leaves unsigned", async () => {
+    const outpoint = chain.fund(await ordinalsAddress(0), 546n)
+    chain.inscribe(outpoint, fakeInscriptionId('listed beside another'))
+    const listed = await coin(outpoint)
+    // Paid after the last sync, at an address no sync has found used.
+    const unsynced = await paymentAddress('receive', 5)
+    const carrier = chain.fund(unsynced, 600n)
+    chain.inscribe(carrier, fakeInscriptionId('carried along'))
+    const [txid = '', vout = '0'] = carrier.split(':')
+    const listing = psbtHex((transaction) => {
+      transaction.addInput(inputOf(listed, { sighashType: listingSighash }))
+      transaction.addInput({
+        txid,
+        index: Number(vout),
+        witnessUtxo: { script: parseAddress(unsynced, network).scriptPubKey, amount: 600n },
+      })
+      pay(transaction, externalAddress, 50_000n)
+    })
+
+    invalidateSync()
+
+    const { view } = await approved('signPsbt', {
+      psbt: listing,
+      options: { toSignInputs: [{ index: 0 }] },
+    })
+
+    expect(view).toMatchObject({
+      kind: 'sign-psbt',
+      psbts: [
+        {
+          atRiskInscriptions: [{ input: 1, inscriptions: [{ number: expect.any(Number) }] }],
+          ownNotices: expect.arrayContaining([
+            expect.stringContaining('The payment for input 0 goes to someone else'),
+            expect.stringContaining(
+              "Input 1 spends a coin of this wallet that Saffron isn't signing",
+            ),
+          ]),
+        },
+      ],
+    })
+    // The read found the address paid, so Receive no longer offers it.
+    expect((await activeAccountState()).usedReceiveIndexes).toContain(5)
   })
 })

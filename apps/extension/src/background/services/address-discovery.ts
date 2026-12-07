@@ -220,6 +220,20 @@ export async function recordUsedIndexes(
   await updateAddresses(walletId, network, record, confirmed?.ordinals)
 }
 
+// Receive indexes a read found paid, recorded without the scan a sync makes.
+export async function recordPaidReceiveIndexes(
+  walletId: string,
+  network: WalletNetwork,
+  indexes: readonly number[],
+): Promise<void> {
+  if (indexes.length === 0) return
+
+  await updateAddresses(walletId, network, (current) => ({
+    ...current,
+    usedReceiveIndexes: union(current.usedReceiveIndexes, indexes),
+  }))
+}
+
 function union(first: readonly number[], second: readonly number[]): number[] {
   return [...new Set([...first, ...second])].sort((left, right) => left - right)
 }

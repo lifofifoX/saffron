@@ -96,6 +96,7 @@ export async function signMessagesForSite(
     {
       origin,
       reasonsFor: 'any site',
+      viewKind: 'sign-message',
       view: async () => {
         const view = await messageView(origin, messages)
 

@@ -331,6 +331,7 @@ export {
 export {
   hasFinalizedInputs,
   inputOutpoints,
+  isCoinbaseTransaction,
   readRawTransaction,
   transactionIdOf,
   unsignedTransactionOf,

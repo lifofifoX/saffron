@@ -23,6 +23,15 @@ export function unsignedTransactionOf(psbtBase64: string): string {
   return hex.encode(Transaction.fromPSBT(base64.decode(psbtBase64)).unsignedTx)
 }
 
+// A coinbase spends no coin: its one input names no transaction.
+export function isCoinbaseTransaction(transaction: Transaction): boolean {
+  if (transaction.inputsLength !== 1) return false
+
+  const { txid, index } = transaction.getInput(0)
+
+  return index === 0xffffffff && txid !== undefined && txid.every((byte) => byte === 0)
+}
+
 export function hasFinalScript(input: ReturnType<Transaction['getInput']>): boolean {
   return input.finalScriptSig !== undefined || input.finalScriptWitness !== undefined
 }

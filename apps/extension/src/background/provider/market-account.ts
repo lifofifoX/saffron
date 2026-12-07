@@ -8,6 +8,7 @@ import {
 } from '@saffron/core'
 import { ProviderError, providerErrorCodes } from '@saffron/provider'
 import { browsingSyncMilliseconds, maximumSyncAgeMilliseconds } from '../../shared/sync-age'
+import { recordPaidReceiveIndexes } from '../services/address-discovery'
 import { chainClients } from '../services/chain-clients'
 import { requireUnlockedCoins } from '../services/coin-control'
 import { primaryOrdinalsAddress } from '../services/ordinals-addresses'
@@ -125,11 +126,31 @@ export function marketReceiveWindow(state: AccountState, addresses: WalletAddres
   )
 }
 
-// The package a quote is for is reviewed against a sync at most 15 seconds old. The quote starts
-// that sync, so it runs while the site builds the package and not after the window opens. The
-// quote waits for none of it: a sync that fails here is not kept, and the review's own shows why.
+// A purchase is reviewed against a sync at most 15 seconds old. The quote of its change starts that
+// sync, so it runs while the site builds the package and not after the window opens. The quote
+// waits for none of it: a sync that fails here is not kept, and the review's own shows why. A
+// listing's review reads only its own coins, so a quote of its payouts starts nothing.
 function startReviewSync({ record, network }: ConnectedWallet): void {
   void siteSync(record, network, maximumSyncAgeMilliseconds).catch(() => undefined)
+}
+
+// A listing pays only quoted addresses no payment has reached, so its review asks Esplora which
+// of them one reached since the last sync and records those used: the review refuses a package
+// that pays one, and the next quote skips them.
+export async function recordPaidQuotes(wallet: ConnectedWallet, state: AccountState) {
+  const [addresses, { esplora }] = await Promise.all([
+    walletAddresses(wallet.record, networks[wallet.network]),
+    chainClients(wallet.network),
+  ])
+  const quoted = marketReceiveWindow(state, addresses)
+  const paid = await esplora.usedAddresses(quoted).catch(rethrowAsChainRead)
+  const first = firstAvailable(state)
+
+  await recordPaidReceiveIndexes(
+    wallet.record.id,
+    wallet.network,
+    quoted.flatMap((address, position) => (paid.has(address) ? [first + position] : [])),
+  )
 }
 
 export async function previewDestinations(
@@ -140,7 +161,7 @@ export async function previewDestinations(
 ) {
   requireMarketSeed(wallet.record)
   await readSiteAccount(wallet, origin)
-  startReviewSync(wallet)
+  if (purpose === 'change') startReviewSync(wallet)
 
   const addresses = await walletAddresses(wallet.record, networks[wallet.network])
   const state = await readSiteAccount(wallet, origin)

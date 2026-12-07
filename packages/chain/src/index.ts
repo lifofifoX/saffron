@@ -115,5 +115,10 @@ export {
   ordWithoutInscriptionsMessage,
   readCoinAssets,
 } from './ord'
-export { coinsSpentInMempool, type SpentCoinOptions } from './spent-coins'
+export {
+  coinsSpentInMempool,
+  type SpentCoinOptions,
+  type UnspentCoinOptions,
+  unspentWalletCoins,
+} from './spent-coins'
 export { transactionHexes } from './transaction-hexes'

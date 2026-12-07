@@ -25,13 +25,14 @@ const publicKeyPattern = /^[0-9a-fA-F]{64}(?:[0-9a-fA-F]{2})?$/ // x-only, or 33
 // A PSBT in hex or base64, answered in the same encoding.
 export function sitePsbtOf(text: unknown, options: unknown, network: BitcoinNetwork): SitePsbtCall {
   const { psbt, encoding } = decodedPsbtOf(text)
-  invalidUnless(() => readPsbt(psbt))
+  const transaction = invalidUnless(() => readPsbt(psbt))
   const { autoFinalized = true, toSignInputs } = options === undefined ? {} : optionsOf(options)
 
   if (typeof autoFinalized !== 'boolean') throw invalidParams('autoFinalized must be true or false')
 
   return {
     psbt,
+    transaction,
     encoding,
     finalize: autoFinalized,
     toSign: toSignInputs === undefined ? null : toSignInputsOf(toSignInputs, network),

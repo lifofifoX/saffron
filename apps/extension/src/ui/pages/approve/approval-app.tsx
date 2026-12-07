@@ -137,8 +137,20 @@ function LazyApprovalView({
   return <Component view={view} actions={actions} />
 }
 
+function isApprovalKind(value: string | null | undefined): value is ApprovalView['kind'] {
+  return typeof value === 'string' && Object.hasOwn(approvalLoaders, value)
+}
+
 // origin: the site that asked, from the service worker, shown while the view loads.
-export function ApprovalApp({ requestId, origin }: { requestId: string; origin: string }) {
+export function ApprovalApp({
+  requestId,
+  origin,
+  initialKind,
+}: {
+  requestId: string
+  origin: string
+  initialKind?: string | null
+}) {
   const view = useSignal<ApprovalView | null>(null)
   const failure = useSignal<string | null>(null)
   const state = appState.value
@@ -148,6 +160,9 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
   // effect waits for: a view asked for as the window opened is drawn by the first paint it can be.
   useLayoutEffect(() => {
     setLoadsSnapshots(false)
+    if (isApprovalKind(initialKind)) {
+      loadApprovalScreen(initialKind).catch(() => undefined)
+    }
     const stopLockWatch = watchLock()
     watchUserActivity()
     refreshAppState().catch((error) => {
@@ -211,7 +226,9 @@ export function ApprovalApp({ requestId, origin }: { requestId: string; origin: 
       .then(async (loaded) => {
         if (!current || !loaded) return
         // Preload the screen's chunk before swapping out LoadingApproval if it resolves cleanly.
-        await loadApprovalScreen(loaded.kind).catch(() => undefined)
+        if (!loadedApprovals.has(loaded.kind)) {
+          await loadApprovalScreen(loaded.kind).catch(() => undefined)
+        }
         if (current) view.value = loaded
       })
       .catch((error) => {

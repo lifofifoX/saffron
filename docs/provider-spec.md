@@ -185,10 +185,11 @@ Package signing checks independently again.
 An unused index zero can be a payment destination once; proving the stable identity does not use it for a payment.
 Repeated reads can return the same addresses.
 A preview answers from the account as the wallet's last sync saved it, so a site never waits on the chain for a quote.
-When the wallet holds no sync under 15 seconds old, the preview starts one without waiting for it, so the read an approval reviews against runs while the site builds its package.
 A `signMarketPackage` approval reviews the package against a chain read at most 15 seconds old.
+A purchase is reviewed against a sync, so when the wallet holds none under 15 seconds old, a preview of its change starts one without waiting for it, and the sync runs while the site builds its package.
+A listing is reviewed against a read of its roots and of which previewed addresses a payment reached, made as its window opens and again on approval.
 When that read shows a payment at a previewed address, Saffron refuses the package and the next preview skips the address.
-A payment newer than that read goes unseen until the next sync.
+A payment at a purchase's change address newer than the sync goes unseen until the next one.
 A purchase can ask for exactly one change address; only a wallet past its last address index, 19,980, returns an empty array.
 Listing payouts need the complete requested count.
 Approval claims the actual destinations in order through one serialized account update, before giving the site any signatures.
