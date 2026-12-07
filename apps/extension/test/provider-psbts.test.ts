@@ -1863,6 +1863,8 @@ describe('refusing', () => {
     const rawtx = await foreignTransactionHex()
     const first = call('pushTx', { options: { rawtx } })
     const requestId = await waitingRequest(page.requests.length + 1)
+    // Finish the first request's prefetched sync before counting reads from the second request.
+    expect((await approvalView(requestId)).kind).toBe('broadcast')
     const reads = chain.fetch.mock.calls.length
 
     expect(await failureOf(call('pushTx', { options: { rawtx } }))).toMatchObject({
