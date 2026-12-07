@@ -48,19 +48,10 @@ async function pointer(type: string, properties: Partial<PointerEvent> = {}): Pr
   })
 }
 
-async function move(): Promise<void> {
-  await pointer('pointermove', { movementX: 8 })
-}
-
-async function pressAndClick(): Promise<void> {
+async function click(): Promise<void> {
   await pointer('pointerdown')
   await pointer('pointerup')
   await pointer('click')
-}
-
-async function click(): Promise<void> {
-  await move()
-  await pressAndClick()
 }
 
 async function keyEvent(type: 'keydown' | 'keyup', key: string, repeat = false): Promise<Event> {
@@ -135,31 +126,26 @@ afterEach(async () => {
 })
 
 describe('the approval window', () => {
-  it('requires mouse movement over the ready button before a press can approve', async () => {
+  it('accepts the first click with a stationary pointer on a ready button', async () => {
     const approve = vi.fn(noAction)
     await showLayout(undefined, approve)
 
     expect(approveIsOn()).toBe(true)
-    await pressAndClick()
-    await pointer('pointermove', { movementX: 0, movementY: 0 })
-    await pressAndClick()
-    expect(approve).not.toHaveBeenCalled()
-    expect(screen().querySelector('footer')?.textContent).toContain('Move the pointer')
-
     await click()
     expect(approve).toHaveBeenCalledOnce()
   })
 
   it.each(['screenX', 'screenY', 'outerWidth', 'outerHeight'] as const)(
-    'requires new mouse movement after %s changes',
+    'refuses a click if %s changes during the press, then accepts a fresh press',
     async (measure) => {
       const approve = vi.fn(noAction)
       const original = window[measure]
       try {
         await showLayout(undefined, approve)
-        await move()
+        await pointer('pointerdown')
         Object.assign(window, { [measure]: original + 40 })
-        await pressAndClick()
+        await pointer('pointerup')
+        await pointer('click')
         expect(approve).not.toHaveBeenCalled()
 
         await click()
@@ -170,26 +156,9 @@ describe('the approval window', () => {
     },
   )
 
-  it('refuses a click when the window moved after pointerdown', async () => {
-    const approve = vi.fn(noAction)
-    const original = window.screenX
-    try {
-      await showLayout(undefined, approve)
-      await move()
-      await pointer('pointerdown')
-      Object.assign(window, { screenX: original + 40 })
-      await pointer('pointerup')
-      await pointer('click')
-      expect(approve).not.toHaveBeenCalled()
-    } finally {
-      Object.assign(window, { screenX: original })
-    }
-  })
-
   it.each(['pointercancel', 'blur'])('discards a pending press on %s', async (interruption) => {
     const approve = vi.fn(noAction)
     await showLayout(undefined, approve)
-    await move()
     await pointer('pointerdown')
     if (interruption === 'pointercancel') {
       await pointer('pointercancel')
@@ -208,7 +177,6 @@ describe('the approval window', () => {
   it('checks that the click is from the pointer that began the press', async () => {
     const approve = vi.fn(noAction)
     await showLayout(undefined, approve)
-    await move()
     await pointer('pointerdown')
     await pointer('pointerup')
     await pointer('click', { pointerId: 2 })

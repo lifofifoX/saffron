@@ -2,15 +2,12 @@ import type { TargetedKeyboardEvent, TargetedMouseEvent, TargetedPointerEvent } 
 import { useLayoutEffect, useRef } from 'preact/hooks'
 import { windowPlacement } from '../../window-placement'
 
-// A site chooses when the review opens. A stationary pointer or a press carried over from the
-// loading screen must not activate the button that appears under it.
+// A press must begin on the loaded button. A release carried over from loading cannot approve.
 export function useApprovalPress() {
-  const approachedAt = useRef<string | null>(null)
   const pressed = useRef<{ id: number; placement: string } | null>(null)
   const spaceAt = useRef<string | null>(null)
 
   function reset() {
-    approachedAt.current = null
     pressed.current = null
     spaceAt.current = null
   }
@@ -25,22 +22,11 @@ export function useApprovalPress() {
   }, [])
 
   return {
-    onPointerMove(event: TargetedPointerEvent<HTMLButtonElement>) {
-      if (event.pointerType === 'mouse' && (event.movementX || event.movementY)) {
-        approachedAt.current = windowPlacement()
-      }
-    },
-    onPointerLeave() {
-      // Touch leaves after pointerup, before its click.
-      approachedAt.current = null
-    },
     onPointerCancel: reset,
     onPointerDown(event: TargetedPointerEvent<HTMLButtonElement>) {
-      const placement = windowPlacement()
       pressed.current = null
       if (event.button !== 0 || event.currentTarget.disabled) return
-      if (event.pointerType === 'mouse' && approachedAt.current !== placement) return
-      pressed.current = { id: event.pointerId, placement }
+      pressed.current = { id: event.pointerId, placement: windowPlacement() }
     },
     onPointerUp(event: TargetedPointerEvent<HTMLButtonElement>) {
       // Touch and pen can capture the pointer and receive the release even outside the button.

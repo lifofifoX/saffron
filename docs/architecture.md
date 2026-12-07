@@ -2187,9 +2187,7 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
   Those views run one after another for the site instead, the ones of a request its page left included (`afterHiddenReads` in `approvals.ts`), so they can't be stacked either, and the site asking again gets its window at once.
   The approval window (`approve.html?request=<id>`, a 380 × 640 popup) moves itself to the top right of the last focused browser window, under the toolbar, kept on its own screen: Chrome refuses to open a window mostly off screen, and the service worker can't see the screen.
   It unlocks the wallet first if needed, shows the requesting origin in full, wrapped rather than cut short, since the end of a long name such as `market.example.secure-wallet-verification-portal.com` is the domain that owns it, and lets the user pick the seed.
-  Once the review is ready and its end is in view, the user can move the pointer onto **Approve** and click immediately (`useApprovalPress` in `ui/pages/approve/approval-press.ts`).
-  If the window opens or moves under a stationary mouse, the user must move the pointer on the button before pressing, and again after a loss of focus.
-  Touch and pen users can tap the button directly.
+  Once the review is ready and its end is in view, the user can click **Approve** immediately, even if the pointer was already over it while the review loaded (`useApprovalPress` in `ui/pages/approve/approval-press.ts`).
   A primary pointer press must begin and end on the loaded button with the window in the same position and at the same size (`windowPlacement` in `ui/window-placement.ts`).
   A fresh Enter or Space activates the focused button.
   Repeated key events from a held key are ignored.

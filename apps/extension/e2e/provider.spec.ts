@@ -160,17 +160,18 @@ test('a site finds Saffron, connects once approved, reads the wallet and hears c
 
   const ordinalsAddress = (await connect.getByTestId('approval-account').textContent()) ?? ''
 
-  // A press needs a fresh pointer approach after the window moves.
+  // A press spanning a window move leaves the site disconnected. A fresh click can connect.
   const connectButton = connect.getByRole('button', { name: 'Connect', exact: true })
 
   await expect(connectButton).toBeEnabled()
   await connectButton.hover()
   const originalX = await connect.evaluate(() => window.screenX)
+  await connect.mouse.down()
   await moveWindow(connect)
   await connect.waitForFunction((x) => window.screenX !== x, originalX)
-  await connect.mouse.down()
   await connect.mouse.up()
-  await expect(connect.getByText('Move the pointer, then click Connect.')).toBeVisible()
+  await expect(dapp.getByTestId('result-requestAccounts')).toBeEmpty()
+  await expect(connectButton).toBeEnabled()
   await Promise.all([connect.waitForEvent('close'), approveIn(connect, 'Connect')])
   expect(await outcomeOf(dapp, 'requestAccounts')).toEqual({ result: [ordinalsAddress] })
   expect(await callDapp(dapp, 'getWalletInfo')).toEqual({

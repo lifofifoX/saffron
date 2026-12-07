@@ -183,12 +183,8 @@ export function ApprovalLayout({
               aria-describedby={asksToScroll ? 'approval-scroll' : undefined}
               {...pressHandlers}
               onClick={(event) => {
-                if (!walletId || !reviewEnd.allowsPress()) return
-                if (!allowsClick(event)) {
-                  if ('pointerType' in event && event.pointerType === 'mouse')
-                    setError(`Move the pointer, then click ${approveLabel}.`)
-                  return
-                }
+                if (!walletId || !reviewEnd.allowsPress() || !allowsClick(event)) return
+
                 run(() => actions.approve(walletId))
               }}
             >

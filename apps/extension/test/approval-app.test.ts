@@ -173,7 +173,7 @@ describe('an approval window loading its view', () => {
     ).toEqual(sections)
   })
 
-  it('ignores a press held from loading and allows fresh input as soon as the listing appears', async () => {
+  it('ignores a press held from loading and accepts the next stationary click on Sign listing', async () => {
     const listingView = {
       kind: 'market-package' as const,
       operation: 'listing' as const,
@@ -243,14 +243,12 @@ describe('an approval window loading its view', () => {
     expect(sign.hasAttribute('disabled')).toBe(false)
     expect(sign.getAttribute('aria-disabled')).not.toBe('true')
     await act(() => {
-      sign.dispatchEvent(Object.assign(new window.Event('pointermove'), pointer, { movementX: 8 }))
       sign.dispatchEvent(Object.assign(new window.Event('pointerup'), pointer))
       sign.dispatchEvent(Object.assign(new window.Event('click'), pointer, { detail: 1 }))
     })
     expect(requests.filter(({ operation }) => operation === 'approval.approve')).toHaveLength(0)
 
     await act(async () => {
-      sign.dispatchEvent(Object.assign(new window.Event('pointermove'), pointer, { movementX: 4 }))
       sign.dispatchEvent(Object.assign(new window.Event('pointerdown'), pointer))
       sign.dispatchEvent(Object.assign(new window.Event('pointerup'), pointer))
       sign.dispatchEvent(Object.assign(new window.Event('click'), pointer, { detail: 1 }))
