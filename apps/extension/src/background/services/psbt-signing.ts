@@ -61,7 +61,7 @@ import { coinKeys, wipeKeys } from './signing-keys'
 import { rethrowAsChainRead, siteSync } from './site-sync'
 import { siteWindow } from './site-window'
 import { staleError } from './stale-review'
-import { invalidateSync } from './sync'
+import { freshSyncResult, invalidateSync } from './sync'
 import { walletAddresses } from './wallet-addresses'
 
 export type SitePsbtRequest = {
@@ -155,8 +155,9 @@ function listingOutpoints(requests: readonly SitePsbtRequest[]): string[] | null
 }
 
 // Each PSBT is reviewed against the wallet's coins of a read at most 15 seconds old, as a send is,
-// leaving out coins a broadcast spent meanwhile. A listing is reviewed against its inputs' coins,
-// read as they are now, once a sync has scanned the account for the addresses it used.
+// leaving out coins a broadcast spent meanwhile. With no sync that fresh, a listing is reviewed
+// against its inputs' coins, read as they are now, once a sync has scanned the account for the
+// addresses it used.
 export async function reviewSitePsbts(
   record: WalletRecord,
   network: WalletNetwork,
@@ -165,8 +166,12 @@ export async function reviewSitePsbts(
   maximumAgeMilliseconds = maximumSyncAgeMilliseconds,
 ): Promise<ReviewedPsbt[]> {
   const { scanned } = accountStateFor(await loadWalletState(), record.id, network)
-  const listing =
-    forBroadcast || record.kind === 'miniscript' || !scanned ? null : listingOutpoints(requests)
+  const readsInputs =
+    !forBroadcast &&
+    record.kind !== 'miniscript' &&
+    scanned &&
+    !freshSyncResult(record.id, network, maximumAgeMilliseconds)
+  const listing = readsInputs ? listingOutpoints(requests) : null
   const read: CoinsRead = listing
     ? await readListingCoins(record, network, listing)
     : await siteSync(record, network, maximumAgeMilliseconds)
@@ -228,12 +233,14 @@ export async function reviewSitePsbts(
     item.review.ownNotices.push(message)
   }
 
-  // Optional inputs and the destinations traced from them use the names in the snapshot.
+  // Optional inputs and the destinations traced from them use the names in the snapshot. A
+  // listing's read may have found a wallet coin no snapshot holds, so its own inputs are asked for.
   const { ord } = await chainClients(network)
   const named = await readInscriptionNamer(
     reviewed.flatMap(({ review, previousOutputs }) => {
       const verified = review.inputs.filter(
-        (input) => input.signs || previousOutputs.has(input.outpoint),
+        (input) =>
+          input.signs || previousOutputs.has(input.outpoint) || (listing !== null && input.own),
       )
       const incoming =
         verified.length === review.inputs.length && review.fee !== null

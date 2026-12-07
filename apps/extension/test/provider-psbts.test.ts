@@ -2782,12 +2782,27 @@ describe('a listing reviewed against its own coins', () => {
     expect(requests).toContain(`${esploraUrl}tx/${listed.txid}`)
   })
 
+  it('is reviewed against a sync under fifteen seconds old, reading nothing more', async () => {
+    const outpoint = chain.fund(await ordinalsAddress(0), 2_000n)
+    chain.inscribe(outpoint, fakeInscriptionId('listed after a sync'))
+    const listed = await coin(outpoint)
+    const before = chain.requests.length
+
+    const { view } = await approved('signPsbt', {
+      psbt: listingOf(listed, await paymentAddress('receive', 1)),
+    })
+
+    expect(view).toMatchObject({ kind: 'sign-psbt', psbts: [{ listings: [{ outpoint }] }] })
+    expect(chain.requests.slice(before)).toEqual([])
+  })
+
   it('refuses a coin something spent since the last sync', async () => {
     const outpoint = chain.fund(await ordinalsAddress(0), 2_000n)
     chain.inscribe(outpoint, fakeInscriptionId('sold elsewhere'))
     const listed = await coin(outpoint)
 
     chain.spend(outpoint)
+    invalidateSync()
 
     const { view } = await approved('signPsbt', {
       psbt: listingOf(listed, await paymentAddress('receive', 1)),
@@ -2841,6 +2856,8 @@ describe('a listing reviewed against its own coins', () => {
       pay(transaction, externalAddress, 50_000n)
     })
 
+    invalidateSync()
+
     const { view } = await approved('signPsbt', {
       psbt: listing,
       options: { toSignInputs: [{ index: 0 }] },
@@ -2850,7 +2867,7 @@ describe('a listing reviewed against its own coins', () => {
       kind: 'sign-psbt',
       psbts: [
         {
-          atRiskInscriptions: [{ input: 1 }],
+          atRiskInscriptions: [{ input: 1, inscriptions: [{ number: expect.any(Number) }] }],
           ownNotices: expect.arrayContaining([
             expect.stringContaining('The payment for input 0 goes to someone else'),
             expect.stringContaining(

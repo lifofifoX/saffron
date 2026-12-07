@@ -242,14 +242,21 @@ export function lastSyncResult(): Promise<SyncResult> {
   return recentSyncResult(Number.POSITIVE_INFINITY)
 }
 
+// A wallet's sync when it is no older than this, with nothing read.
+export function freshSyncResult(
+  walletId: string,
+  network: WalletNetwork,
+  maximumAgeMilliseconds: number,
+): SyncResult | null {
+  const cached = results.get(accountStateKey(walletId, network))
+
+  return cached && Date.now() - cached.syncedAt < maximumAgeMilliseconds ? cached : null
+}
+
 export async function recentSyncResult(maximumAgeMilliseconds: number): Promise<SyncResult> {
   const record = await requireActiveWallet()
-  const network = buildNetwork()
-  const cached = results.get(accountStateKey(record.id, network))
 
-  if (cached && Date.now() - cached.syncedAt < maximumAgeMilliseconds) return cached
-
-  return syncActiveWallet()
+  return freshSyncResult(record.id, buildNetwork(), maximumAgeMilliseconds) ?? syncActiveWallet()
 }
 
 // The chain's tip as a wallet's last read had it, if it was read since Saffron unlocked.

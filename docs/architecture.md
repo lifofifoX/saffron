@@ -2278,9 +2278,11 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
   An inscription at risk gets a signing warning.
   A request to sign and broadcast can return `-1002` for that risk.
   A request whose every asked signature is a listing (`SINGLE|ANYONECANPAY`), from a recovery-phrase, private-key or Ledger wallet and not to be broadcast, is reviewed against its own inputs alone, with no sync, once a sync has scanned the account for the addresses it used (`listingOutpoints` in `services/psbt-signing.ts`, and `AccountState.scanned`).
+  While the wallet holds a sync under 15 seconds old it is reviewed against that, with nothing read (`freshSyncResult` in `services/sync.ts`).
   Saffron reads every input of it, the ones it leaves unsigned too, so a coin of the wallet among those is still named: each input's funding transaction and its spender, with the tip, then the inscriptions of the wallet's coins from `ord` (`readListingCoins` in `services/listing-coins.ts`, with the coins from `unspentWalletCoins` in `packages/chain/src/spent-coins.ts`).
   An input is the wallet's when its funding transaction pays it to an address the account knows as its own (`ownAddressesForAccount`) and nothing spends it, in a block or the mempool.
   A coin found at a receive address no sync knew paid marks that address used (`recordPaidReceiveIndexes`), so Receive shows the next one.
+  The snapshot may not hold such a coin's inscriptions, so `ord` is asked for the numbers of every wallet input's, the unsigned ones' too.
   A read that fails stops the rest from starting and holds the site's slot until the ones under way end (`withFundingReads`), as a whole signature's funding reads do.
   A request that spends outputs of more than `maximumOtherTransactions` funding transactions is reviewed against a sync instead.
   Known lows: a coin of the wallet at an address past those the account knows, paid since the last sync by another wallet of the same recovery phrase, isn't told apart among the inputs Saffron leaves unsigned; and a coin left out as pending is given back only by a sync, so one whose spend someone else's transaction replaced stays out of a listing until the next sync (`releaseReplacedSpends`, **Pending spends** in section 7).
