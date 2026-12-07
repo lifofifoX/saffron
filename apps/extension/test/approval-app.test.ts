@@ -388,6 +388,8 @@ describe('prefetched approval views', () => {
     )
     await settle()
     expect(screen().textContent).toContain('Saffron is reading the wallet for this request.')
+    // The chunk the window opened loading ends before the view, however slow the run.
+    await vi.dynamicImportSettled()
 
     await act(async () => {
       held

@@ -24,9 +24,13 @@ import { type ChainClients, chainClients } from './chain-clients'
 import { onEndpointsChanged } from './endpoints'
 import { onLock } from './session'
 
+// A funding transaction's output as a read checked it against its txid, and whether that
+// transaction is a coinbase when the read decoded it whole.
+export type CheckedOutput = VerifiedPreviousOutput & { coinbase?: boolean }
+
 // Counting the outpoint and hex script bounds both the number of entries and their variable data.
 const maximumCachedCharacters = 100_000
-const verifiedOutputs = new Map<string, VerifiedPreviousOutput>()
+const verifiedOutputs = new Map<string, CheckedOutput>()
 let cachedCharacters = 0
 let cacheGeneration = 0
 
@@ -55,8 +59,8 @@ export function verifiedOutputsGeneration(): number {
 
 export function cachedTransactionOutputs(
   inputs: readonly { outpoint: string; vout: number }[],
-): ReadonlyMap<number, VerifiedPreviousOutput> | undefined {
-  const outputs = new Map<number, VerifiedPreviousOutput>()
+): ReadonlyMap<number, CheckedOutput> | undefined {
+  const outputs = new Map<number, CheckedOutput>()
 
   for (const { outpoint, vout } of inputs) {
     const output = verifiedOutputs.get(outpoint)
@@ -69,10 +73,20 @@ export function cachedTransactionOutputs(
 
 export function rememberTransactionOutput(
   point: string,
-  output: VerifiedPreviousOutput,
+  output: CheckedOutput,
   startedGeneration: number,
 ): void {
-  if (startedGeneration !== cacheGeneration || verifiedOutputs.has(point)) return
+  if (startedGeneration !== cacheGeneration) return
+
+  const known = verifiedOutputs.get(point)
+
+  if (known) {
+    if (known.coinbase === undefined && output.coinbase !== undefined) {
+      verifiedOutputs.set(point, { ...known, coinbase: output.coinbase })
+    }
+
+    return
+  }
 
   const characters = point.length + output.scriptPubKey.length
   if (characters > maximumCachedCharacters) return

@@ -14,24 +14,26 @@ import {
   type ChainCoin,
   committedSiteOutputs,
   type InputSignature,
+  isCoinbaseTransaction,
   needsPreviousTransaction,
   needsPreviousTransactionToBuild,
   networks,
   outpointOf,
   type PreviousOutput,
-  type readPsbt,
+  readPsbt,
   readSitePsbt,
   reviewSitePsbt,
   type SitePsbt,
   type SitePsbtCheck,
   type SitePsbtReview,
+  sighashCommitment,
   signSitePsbt,
   signSitePsbtWithSignatures,
   type ToSignInput,
-  type VerifiedPreviousOutput,
   verifiedPreviousOutput,
   type WalletUtxo,
 } from '@saffron/core'
+import { hex } from '@scure/base'
 import type { BatchInputSource, LedgerSignatures } from '../../shared/approval-types'
 import { maximumSyncAgeMilliseconds } from '../../shared/sync-age'
 import type { WalletNetwork } from '../../shared/wallet-types'
@@ -43,10 +45,11 @@ import { type BatchOutput, reviewChainedPsbts } from './chained-psbts'
 import { requireUnlockedCoins } from './coin-control'
 import { type InscriptionNamer, readInscriptionNamer } from './inscription-names'
 import { ledgerPsbtSignatures } from './ledger-signing'
-import { readListingSync } from './listing-sync'
+import { type CoinsRead, readListingCoins } from './listing-coins'
 import { reserveLocalPayouts } from './local-payouts'
 import { pendingOutpoints, spentElsewhere } from './pending-spends'
 import {
+  type CheckedOutput,
   cachedTransactionOutputs,
   prepareSiteCoinPreviousTransactions,
   rememberTransactionOutput,
@@ -58,7 +61,7 @@ import { coinKeys, wipeKeys } from './signing-keys'
 import { rethrowAsChainRead, siteSync } from './site-sync'
 import { siteWindow } from './site-window'
 import { staleError } from './stale-review'
-import { invalidateSync, warmSyncResult } from './sync'
+import { invalidateSync } from './sync'
 import { walletAddresses } from './wallet-addresses'
 
 export type SitePsbtRequest = {
@@ -121,8 +124,39 @@ function checkSettlementConflicts(
 
 const maximumOtherTransactions = 100
 
+// Every input's coin, when each input a request asks Saffron to sign is a listing
+// (SINGLE|ANYONECANPAY), and each input is when it names none; null otherwise. The inputs it
+// leaves unsigned are read too, so a coin of the wallet's among them is still told apart.
+function listingOutpoints(requests: readonly SitePsbtRequest[]): string[] | null {
+  const outpoints: string[] = []
+
+  for (const { psbt, transaction = readPsbt(psbt), toSign } of requests) {
+    const inputs = Array.from({ length: transaction.inputsLength }, (_, index) =>
+      transaction.getInput(index),
+    )
+    const asked = toSign ? toSign.map(({ index }) => inputs[index]) : inputs
+    // The flag tells Taproot apart only for the default sighash, which is no listing.
+    const listsAll = asked.every(
+      (input) =>
+        input?.sighashType !== undefined &&
+        sighashCommitment(input.sighashType, true) === 'listing',
+    )
+
+    if (!listsAll) return null
+
+    for (const { txid, index } of inputs) {
+      if (!txid || index === undefined) return null
+
+      outpoints.push(`${hex.encode(txid)}:${index}`)
+    }
+  }
+
+  return outpointsByTransaction(outpoints).size > maximumOtherTransactions ? null : outpoints
+}
+
 // Each PSBT is reviewed against the wallet's coins of a read at most 15 seconds old, as a send is,
-// leaving out coins a broadcast spent meanwhile.
+// leaving out coins a broadcast spent meanwhile. A listing is reviewed against its inputs' coins,
+// read as they are now, once a sync has scanned the account for the addresses it used.
 export async function reviewSitePsbts(
   record: WalletRecord,
   network: WalletNetwork,
@@ -130,36 +164,29 @@ export async function reviewSitePsbts(
   forBroadcast = false,
   maximumAgeMilliseconds = maximumSyncAgeMilliseconds,
 ): Promise<ReviewedPsbt[]> {
-  const initialState = await loadWalletState()
-  const warm = warmSyncResult(record.id, network, maximumAgeMilliseconds)
-  const listingRead =
-    !warm && !forBroadcast
-      ? await readListingSync(
-          record,
-          network,
-          accountStateFor(initialState, record.id, network),
-          requests,
-          maximumAgeMilliseconds,
-        )
-      : null
-  const sync = listingRead ?? warm ?? (await siteSync(record, network, maximumAgeMilliseconds))
+  const { scanned } = accountStateFor(await loadWalletState(), record.id, network)
+  const listing =
+    forBroadcast || record.kind === 'miniscript' || !scanned ? null : listingOutpoints(requests)
+  const read: CoinsRead = listing
+    ? await readListingCoins(record, network, listing)
+    : await siteSync(record, network, maximumAgeMilliseconds)
   const [state, pending] = await Promise.all([
     loadWalletState(),
     pendingOutpoints({ walletId: record.id, network }),
   ])
   const accountState = accountStateFor(state, record.id, network)
-  const coins = sync.utxos.filter((coin) => !pending.has(outpointOf(coin)))
-  const ownAddress = ownAddressesForAccount(sync.addresses, accountState)
+  const coins = read.utxos.filter((coin) => !pending.has(outpointOf(coin)))
+  const ownAddress = ownAddressesForAccount(read.addresses, accountState)
   const context = {
     lockedOutpoints: new Set(accountState.lockedOutpoints),
-    tipHeight: sync.tipHeight,
-    tipMedianTime: sync.tipMedianTime,
+    tipHeight: read.tipHeight,
+    tipMedianTime: read.tipMedianTime,
   }
 
   const { reviews: reviewed, parentTxids } = await reviewChainedPsbts(
     requests,
     network,
-    sync.addresses,
+    read.addresses,
     ownAddress,
     pending,
     new Map(coins.map((coin) => [outpointOf(coin), coin])),
@@ -217,7 +244,7 @@ export async function reviewSitePsbts(
         ...incoming.flatMap((output) => output.inscriptions),
       ]
     }),
-    sync.snapshot,
+    read.snapshot,
     ord,
   )
 
@@ -582,12 +609,12 @@ async function readTransactionOutputs(
   esplora: EsploraClient,
   txid: string,
   inputs: readonly { outpoint: string; vout: number }[],
-  cached: ReadonlyMap<number, VerifiedPreviousOutput> | undefined,
+  cached: ReadonlyMap<number, CheckedOutput> | undefined,
   supplied: SuppliedParentOutputs | undefined,
   startedGeneration: number,
   onStatus?: (status: EsploraTransactionStatus) => void,
 ): Promise<{
-  outputs: ReadonlyMap<number, VerifiedPreviousOutput>
+  outputs: ReadonlyMap<number, CheckedOutput>
   blockHeight: number | null
   unpublished: boolean
 }> {
@@ -632,13 +659,15 @@ async function readTransactionOutputs(
     }
   }
 
-  const outputs = new Map<number, VerifiedPreviousOutput>()
+  const outputs = new Map<number, CheckedOutput>()
 
   for (const { outpoint, vout } of inputs) {
     const raw = decoded ? vout < decoded.outputsLength && decoded.getOutput(vout) : supplied?.[vout]
     if (!raw) throw new Error(`${outpoint} doesn't exist`)
 
-    const output = verifiedPreviousOutput(raw)
+    const output: CheckedOutput = decoded
+      ? { ...verifiedPreviousOutput(raw), coinbase: isCoinbaseTransaction(decoded) }
+      : verifiedPreviousOutput(raw)
     outputs.set(vout, output)
     if (decoded) rememberTransactionOutput(outpoint, output, startedGeneration)
   }
@@ -652,6 +681,10 @@ type PreviousOutputOptions = {
   skipTransactionLimit?: boolean
 }
 
+// A coin as its funding transaction pays it, with the block that holds that transaction and, once
+// a read has decoded it whole, whether it is a coinbase.
+export type ReadOutput = PreviousOutput & { blockHeight: number | null; coinbase?: boolean }
+
 // The coin of every input Saffron doesn't sign, the wallet's own included, from its funding
 // transaction, which must hash to its txid.
 export function readPreviousOutputs(
@@ -659,7 +692,7 @@ export function readPreviousOutputs(
   network: WalletNetwork,
   options: PreviousOutputOptions = {},
   trackRead?: TrackChainRead,
-): Promise<Map<string, PreviousOutput>> {
+): Promise<Map<string, ReadOutput>> {
   const read = (track: TrackChainRead) => loadPreviousOutputs(outpoints, network, options, track)
   return trackRead ? read(trackRead) : withFundingReads(read)
 }
@@ -718,7 +751,7 @@ async function loadPreviousOutputs(
   { marketRoots, suppliedParents, skipTransactionLimit }: PreviousOutputOptions,
   trackRead: TrackChainRead,
   sharedClients?: Promise<ChainClients>,
-): Promise<Map<string, PreviousOutput>> {
+): Promise<Map<string, ReadOutput>> {
   if (outpoints.length === 0) return new Map()
 
   const byTransaction = outpointsByTransaction(outpoints)
@@ -733,19 +766,28 @@ async function loadPreviousOutputs(
   type GroupedEntry = {
     txid: string
     inputs: { outpoint: string; vout: number; position: number }[]
-    cached: ReadonlyMap<number, VerifiedPreviousOutput> | undefined
+    cached: ReadonlyMap<number, CheckedOutput> | undefined
   }
   const cachedEntries: GroupedEntry[] = []
   const uncachedEntries: GroupedEntry[] = []
 
   for (const [txid, inputs] of byTransaction) {
     const cached = cachedTransactionOutputs(inputs)
+    // A root's coin is pending while a coinbase matures, so a root kept without knowing whether
+    // its transaction is one is read whole again.
+    const knowsCoinbase =
+      !marketRoots || [...(cached?.values() ?? [])].every(({ coinbase }) => coinbase !== undefined)
 
-    if (cached) cachedEntries.push({ txid, inputs, cached })
+    if (cached && knowsCoinbase) cachedEntries.push({ txid, inputs, cached })
     else uncachedEntries.push({ txid, inputs, cached: undefined })
   }
 
-  const coins: (ChainCoin & { outpoint: string; scriptPubKey: string; unpublished: boolean })[] = []
+  const coins: (ChainCoin & {
+    outpoint: string
+    scriptPubKey: string
+    unpublished: boolean
+    coinbase: boolean | undefined
+  })[] = []
   const statusCoins: { txid: string; vout: number; blockHeight: number | null }[] = new Array(
     outpoints.length,
   )
@@ -796,6 +838,7 @@ async function loadPreviousOutputs(
         scriptPubKey: output.scriptPubKey,
         blockHeight,
         unpublished,
+        coinbase: output.coinbase,
       }
     }
   }
@@ -824,6 +867,8 @@ async function loadPreviousOutputs(
         scriptPubKey: coin.scriptPubKey,
         inscriptions: assets[position]?.indexed ? (assets[position]?.inscriptions ?? []) : null,
         unpublished: coin.unpublished,
+        blockHeight: coin.blockHeight,
+        ...(coin.coinbase !== undefined && { coinbase: coin.coinbase }),
         ...(marketRoots && coin.blockHeight === null && { unconfirmed: true }),
         ...(assets[position]?.hasRunes !== undefined && { hasRunes: assets[position].hasRunes }),
       },

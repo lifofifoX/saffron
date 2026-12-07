@@ -2,11 +2,15 @@ import { gapLimit, networks, parseAddress, verifyBip322Simple } from '@saffron/c
 import { type MarketAccount, type ProviderUtxo, providerErrorCodes } from '@saffron/provider'
 import { base64, hex } from '@scure/base'
 import { p2tr, p2tr_ms, p2wpkh, SigHash, Transaction } from '@scure/btc-signer'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { approvalView, approve, rejectApproval } from '../src/background/provider/approvals'
 import { connectedRecord } from '../src/background/provider/connections'
 import { commitDestinations } from '../src/background/provider/market-account'
 import { setOutpointLocked } from '../src/background/services/coin-control'
+import {
+  rememberTransactionOutput,
+  verifiedOutputsGeneration,
+} from '../src/background/services/previous-transactions'
 import { currentReceiveAddresses } from '../src/background/services/receive'
 import { invalidateSync, syncActiveWallet } from '../src/background/services/sync'
 import {
@@ -17,7 +21,6 @@ import {
   selectWallet,
 } from '../src/background/services/wallets'
 import { updateAccountState } from '../src/background/state/state-store'
-import { maximumSyncAgeMilliseconds } from '../src/shared/sync-age'
 import { esploraUrl, externalAddress, type FakeChain, fakeInscriptionId } from './fake-chain'
 import {
   call,
@@ -44,7 +47,6 @@ beforeEach(async () => {
   watchApprovalWindows()
 })
 afterEach(() => {
-  vi.useRealTimers()
   stopWatching()
 })
 
@@ -198,8 +200,25 @@ describe('market account', () => {
 
     expect(await call('getMarketDestinations', { purpose: 'change', count: 1 })).toEqual(pastGap)
     expect(await payouts(1)).toEqual(pastGap)
+    // The change quote started a sync, which ends before the next test empties storage.
+    await syncActiveWallet()
   })
-  it('quotes payouts from the account as the last sync saved it, and starts a sync it does not wait for', async () => {
+  it('quotes payouts from the account as the last sync saved it, reading nothing from the chain', async () => {
+    await connect()
+    const first = await paymentAddress('receive', 0)
+    chain.fund(first, 5_000n)
+    invalidateSync()
+
+    const before = chain.requests.length
+
+    expect(await payouts(1)).toEqual([first])
+    expect(chain.requests.slice(before)).toEqual([])
+
+    await syncActiveWallet()
+
+    expect(await payouts(1)).toEqual([await paymentAddress('receive', 1)])
+  })
+  it('quotes change from the account as the last sync saved it, and starts a sync it does not wait for', async () => {
     await connect()
     const first = await paymentAddress('receive', 0)
     chain.fund(first, 5_000n)
@@ -207,7 +226,7 @@ describe('market account', () => {
 
     const tip = chain.hold('/blocks')
 
-    expect(await payouts(1)).toEqual([first])
+    expect(await call('getMarketDestinations', { purpose: 'change', count: 1 })).toEqual([first])
 
     await tip.held
     tip.release()
@@ -438,38 +457,7 @@ it('signs a reviewed listing and its purchase with a different recovery phrase, 
   expect(await stale).toMatchObject({ code: providerErrorCodes.invalidParams })
 })
 
-it('reviews a listing against the sync its quote started', async () => {
-  await connect()
-  const seller = await read()
-  const carrier = chain.fund(seller.ordinals.address, 777n)
-  chain.inscribe(carrier, fakeInscriptionId('early sync asset'))
-  const anchor = chain.fund(externalAddress, 500n)
-  invalidateSync()
-
-  const tip = chain.hold('/blocks')
-  const [payout] = await payouts(1)
-  if (!payout) throw new Error('Expected a payout address')
-
-  await tip.held
-
-  const tipRequests = () => chain.requests.filter((url) => url.endsWith('/blocks')).length
-  const syncs = tipRequests()
-  const rejected = failureOf(
-    call('signMarketPackage', listingPackage(seller, carrier, anchor, payout).request),
-  )
-  const pending = await waitingRequest(page.requests.length + 1)
-  const view = approvalView(pending)
-
-  tip.release()
-
-  expect(await view).toMatchObject({ kind: 'market-package', payouts: [{ address: payout }] })
-  expect(tipRequests()).toBe(syncs)
-  await rejectApproval(pending)
-  await rejected
-})
-
-it('reviews a quoted payout against a sync under fifteen seconds old, and refuses one paid since once it syncs again', async () => {
-  vi.useFakeTimers({ toFake: ['Date'] })
+it('refuses a listing that pays a quoted address a payment reached, before or after its window opens, and quotes past it', async () => {
   await connect()
   const seller = await read()
   const carrier = chain.fund(seller.ordinals.address, 777n)
@@ -477,34 +465,43 @@ it('reviews a quoted payout against a sync under fifteen seconds old, and refuse
   const anchor = chain.fund(externalAddress, 500n)
   await syncActiveWallet()
 
-  const [payout] = await payouts(1)
-  if (!payout) throw new Error('Expected a payout address')
+  const [paid] = await payouts(1)
+  if (!paid) throw new Error('Expected a payout address')
 
-  chain.fund(payout, 5_000n)
+  chain.fund(paid, 5_000n)
 
-  const { request } = listingPackage(seller, carrier, anchor, payout)
-  const reviewed = failureOf(call('signMarketPackage', request))
+  const refused = failureOf(
+    call('signMarketPackage', listingPackage(seller, carrier, anchor, paid).request),
+  )
   const early = await waitingRequest(page.requests.length + 1)
 
   expect(await approvalView(early)).toMatchObject({
-    kind: 'market-package',
-    payouts: [{ address: payout }],
-  })
-  await rejectApproval(early)
-  await reviewed
-
-  vi.setSystemTime(Date.now() + maximumSyncAgeMilliseconds)
-
-  const refused = failureOf(call('signMarketPackage', request))
-  const late = await waitingRequest(page.requests.length + 1)
-
-  expect(await approvalView(late)).toMatchObject({
     kind: 'refused',
     problem: expect.stringContaining('must pay a fresh wallet address'),
   })
-  await rejectApproval(late)
+  await rejectApproval(early)
   await refused
-  expect(await payouts(1)).toEqual([await paymentAddress('receive', 1)])
+
+  const [payout] = await payouts(1)
+
+  expect(payout).toBe(await paymentAddress('receive', 1))
+
+  const answer = failureOf(
+    call('signMarketPackage', listingPackage(seller, carrier, anchor, payout ?? '').request),
+  )
+  const late = await waitingRequest(page.requests.length + 1)
+
+  expect(await approvalView(late)).toMatchObject({
+    kind: 'market-package',
+    payouts: [{ address: payout }],
+  })
+  chain.fund(payout ?? '', 5_000n)
+  await expect(approve(late, { walletId: (await requireActiveWallet()).id })).rejects.toThrow(
+    'must pay a fresh wallet address',
+  )
+  await rejectApproval(late)
+  await answer
+  expect(await payouts(1)).toEqual([await paymentAddress('receive', 2)])
 })
 
 it('avoids full tx JSON and skips confirmed root hex downloads and duplicate protected-window checks on listing approval', async () => {
@@ -602,46 +599,103 @@ it('avoids full tx JSON and skips confirmed root hex downloads and duplicate pro
   expect(approveRequests).not.toContain(`${esploraUrl}tx/${assetTxid}/hex`)
   expect(approveRequests).not.toContain(`${esploraUrl}tx/${anchorTxid}/hex`)
   // Only reviewForMarket runs refreshProtectedWindow; commitDestinations reuses its addresses.
-  expect(approveRequests.filter((url) => url === `${esploraUrl}blocks`)).toHaveLength(1)
+  expect(
+    approveRequests.filter((url) => url === `${esploraUrl}address/${confirmed20}`),
+  ).toHaveLength(1)
 })
 
-it('skips historical payment reads, address histories and repeat inscription fetches across consecutive listings', async () => {
+it('warns of a coinbase carrier still maturing, reading its root whole when a read kept it without asking', async () => {
   await connect()
   const seller = await read()
-  const receive0 = await paymentAddress('receive', 0)
-  const change0 = await paymentAddress('change', 0)
-  chain.fund(receive0, 40_000n)
-  chain.fund(change0, 25_000n)
+  const carrier = chain.fund(seller.ordinals.address, 777n, { coinbase: true })
+  const anchor = chain.fund(externalAddress, 500n)
+  chain.inscribe(carrier, fakeInscriptionId('maturing carrier'))
+  await syncActiveWallet()
+
+  // A read that kept the carrier's output without decoding its transaction whole.
+  rememberTransactionOutput(
+    carrier,
+    { amount: 777n, scriptPubKey: hex.encode(scriptOf(seller.ordinals.address)) },
+    verifiedOutputsGeneration(),
+  )
+
+  const [payout] = await payouts(1)
+  const [carrierTxid = ''] = carrier.split(':')
+  const before = chain.requests.length
+  const { view } = await signPackage(listingPackage(seller, carrier, anchor, payout ?? '').request)
+
+  expect(view).toMatchObject({
+    warnings: expect.arrayContaining([expect.stringContaining('coinbase maturity')]),
+  })
+  // The window reads the root whole, and its approval reuses what that read found.
+  expect(
+    chain.requests.slice(before).filter((url) => url === `${esploraUrl}tx/${carrierTxid}/hex`),
+  ).toHaveLength(1)
+})
+
+it('reviews a listing against a sync until one has scanned the account for the addresses it used', async () => {
+  await connect()
+  const seller = await read()
+  const carrier = chain.fund(seller.ordinals.address, 777n)
+  const anchor = chain.fund(externalAddress, 500n)
+  chain.inscribe(carrier, fakeInscriptionId('unscanned listing'))
+  await syncActiveWallet()
+  const wallet = await requireActiveWallet()
+
+  await updateAccountState(wallet.id, 'regtest', (account) => ({ ...account, scanned: false }))
+  invalidateSync()
+
+  const [payout] = await payouts(1)
+  const before = chain.requests.length
+  const { signed } = await signPackage(
+    listingPackage(seller, carrier, anchor, payout ?? '').request,
+  )
+  const synced = chain.requests
+    .slice(before)
+    .filter((url) => url === `${esploraUrl}address/${seller.ordinals.address}`)
+
+  expect(signed).toHaveLength(3)
+  expect(synced.length).toBeGreaterThan(0)
+})
+
+it("reviews consecutive listings against their roots and quoted payouts, reading no other of the wallet's histories", async () => {
+  await connect()
+  const seller = await read()
+  const receive = await paymentAddress('receive', 0)
+  chain.fund(receive, 40_000n)
 
   const firstCarrier = chain.fund(seller.ordinals.address, 777n)
   const firstAnchor = chain.fund(externalAddress, 500n)
-  chain.inscribe(firstCarrier, fakeInscriptionId('consecutive-listing-1'))
+  chain.inscribe(firstCarrier, fakeInscriptionId('consecutive listing 1'))
   await syncActiveWallet()
 
-  // Mint a second inscription after the snapshot so view must ask ord once, and approve reuses it.
+  // Minted after the last sync, so the window asks ord for its name once and approval reuses it.
   const secondCarrier = chain.fund(seller.ordinals.address, 777n)
   const secondAnchor = chain.fund(externalAddress, 500n)
-  const secondInscription = fakeInscriptionId('consecutive-listing-2')
+  const secondInscription = fakeInscriptionId('consecutive listing 2')
   chain.inscribe(secondCarrier, secondInscription)
 
   const [firstPayout] = await payouts(1)
   await signPackage(listingPackage(seller, firstCarrier, firstAnchor, firstPayout ?? '').request)
 
-  // Signing the first listing invalidated the sync and reserved receive(1); the second listing
-  // runs against the targeted market listing read instead of syncing historical payment addresses.
-  const beforeSecond = chain.requests.length
+  // The first listing dropped the sync, as its transfer can go out at once. The second needs none.
+  const before = chain.requests.length
   const beforeAsked = chain.askedInscriptions.length
   const [secondPayout] = await payouts(1)
-  const secondResult = await signPackage(
+  const second = await signPackage(
     listingPackage(seller, secondCarrier, secondAnchor, secondPayout ?? '').request,
   )
-  const secondRequests = chain.requests.slice(beforeSecond)
+  const requests = chain.requests.slice(before)
 
-  expect(secondResult.signed).toHaveLength(3)
-  expect(secondRequests.some((url) => url.includes(`address/${receive0}`))).toBe(false)
-  expect(secondRequests.some((url) => url.includes(`address/${change0}`))).toBe(false)
-  expect(secondRequests.some((url) => url.includes('/address/') && url.includes('/txs'))).toBe(
-    false,
-  )
+  expect(second.signed).toHaveLength(3)
+  expect(second.view).toMatchObject({
+    assets: [{ outpoint: secondCarrier, inscriptions: [{ id: secondInscription }] }],
+  })
+  expect(requests.filter((url) => url.includes(`address/${receive}`))).toEqual([])
+  const histories = requests.filter((url) => /address(es)?\//.test(url) && url.includes('/txs'))
+
+  // The window and its approval each ask in one read whether a payment reached a quoted payout.
+  expect(histories).toHaveLength(2)
+  expect(histories.every((url) => url.startsWith(`${esploraUrl}addresses/txs`))).toBe(true)
   expect(chain.askedInscriptions.slice(beforeAsked)).toEqual([secondInscription])
 })

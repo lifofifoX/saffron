@@ -8,10 +8,12 @@ import {
   gapLimit,
   inputOutpoints,
   inscriptionSendMessages,
+  isCoinbaseTransaction,
   type OwnAddress,
   outpointOf,
   ownAddressLookup,
   planFromTransaction,
+  readRawTransaction,
   type ScriptPath,
   type SpendContext,
   type TransactionPlan,
@@ -307,6 +309,15 @@ describe('reading a proposed transaction', () => {
     })
 
     expect(plan.inputs.map(outpointOf)).toEqual([outpointOf(kept), outpointOf(other)])
+  })
+
+  it('tells a coinbase from a transaction that spends coins', () => {
+    // A regtest block's coinbase, with its witness commitment.
+    const coinbase =
+      '020000000001010000000000000000000000000000000000000000000000000000000000000000ffffffff0302aa19feffffff02270100000000000016001466a8b23ea01ff8f3f4ab65844f18f6da7c5e72770000000000000000266a24aa21a9ed803c9b6950416db3c844013f3590165c0fbc8c7239d426d77fe0cde17f2cacf601200000000000000000000000000000000000000000000000000000000000000000a9190000'
+
+    expect(isCoinbaseTransaction(readRawTransaction(coinbase))).toBe(true)
+    expect(isCoinbaseTransaction(readRawTransaction(sendFrom([vaultCoin(1)])))).toBe(false)
   })
 })
 

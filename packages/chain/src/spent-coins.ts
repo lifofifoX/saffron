@@ -3,6 +3,7 @@ import {
   type CoinAddress,
   type CoinAssets,
   coinConfirmations,
+  outpointOf,
   type WalletUtxo,
   walletCoin,
 } from '@saffron/core'
@@ -10,6 +11,8 @@ import { mapWithConcurrency, requestConcurrency } from './concurrency'
 import type { EsploraClient } from './esplora'
 import { lockStartTimes } from './lock-start'
 import { type OrdClient, readCoinAssets } from './ord'
+
+type CoinClients = { esplora: EsploraClient; ord: OrdClient }
 
 export type SpentCoinOptions = {
   addresses: readonly CoinAddress[] // the wallet's own
@@ -19,36 +22,72 @@ export type SpentCoinOptions = {
   spender?: string // only the coins this transaction spends
 }
 
+export type UnspentCoinOptions = Pick<SpentCoinOptions, 'readsLockStarts' | 'network'> & {
+  coinAddress: (address: string) => CoinAddress | null // the wallet's own address, or null
+  tipHeight: number | Promise<number> // or the read of the tip under way, which the coins' overlap
+}
+
 // Esplora leaves a coin out of its address's coins once a transaction in the mempool spends it,
 // yet a replacement that pays more can spend it again. These are the wallet's coins among the
 // outpoints that such a transaction spends, read as they were before it. ord indexes only blocks,
 // so it still tells what each confirmed one carries.
 export async function coinsSpentInMempool(
-  { esplora, ord }: { esplora: EsploraClient; ord: OrdClient },
+  clients: CoinClients,
   outpoints: readonly string[],
-  { addresses, tipHeight, readsLockStarts, network, spender: only }: SpentCoinOptions,
+  { addresses, spender: only, ...options }: SpentCoinOptions,
 ): Promise<WalletUtxo[]> {
   const own = new Map(addresses.map((address) => [address.address, address]))
-  const spenders = await esplora.outputSpenders([...new Set(outpoints)])
+  const spenders = await clients.esplora.outputSpenders([...new Set(outpoints)])
   const spentInMempool = [...spenders].flatMap(([outpoint, spender]) =>
     spender !== null && spender.blockHeight === null && (!only || spender.txid === only)
       ? [outpoint]
       : [],
   )
-  const fundingTxids = [...new Set(spentInMempool.map((outpoint) => outpoint.split(':')[0] ?? ''))]
-  const fundings = new Map(
-    await mapWithConcurrency(
+
+  return walletCoinsAt(clients, spentInMempool, {
+    ...options,
+    coinAddress: (address) => own.get(address) ?? null,
+  })
+}
+
+// The wallet's coins among these outpoints that nothing spends, in a block or the mempool, read
+// as they are now. Their spenders and funding transactions are read together.
+export async function unspentWalletCoins(
+  clients: CoinClients,
+  outpoints: readonly string[],
+  options: UnspentCoinOptions,
+): Promise<WalletUtxo[]> {
+  const unique = [...new Set(outpoints)]
+  const [spenders, coins] = await Promise.all([
+    clients.esplora.outputSpenders(unique),
+    walletCoinsAt(clients, unique, options),
+  ])
+
+  return coins.filter((coin) => spenders.get(outpointOf(coin)) === null)
+}
+
+async function walletCoinsAt(
+  { esplora, ord }: CoinClients,
+  outpoints: readonly string[],
+  { coinAddress, tipHeight, readsLockStarts, network }: UnspentCoinOptions,
+): Promise<WalletUtxo[]> {
+  const fundingTxids = [...new Set(outpoints.map((outpoint) => outpoint.split(':')[0] ?? ''))]
+  // The tip joins the first await, so a read of it that fails is never left unheard.
+  const [fundingAnswers, height] = await Promise.all([
+    mapWithConcurrency(
       fundingTxids,
       requestConcurrency,
       async (txid) => [txid, await esplora.transaction(txid)] as const,
     ),
-  )
-  const found = spentInMempool.flatMap((outpoint) => {
+    tipHeight,
+  ])
+  const fundings = new Map(fundingAnswers)
+  const found = outpoints.flatMap((outpoint) => {
     const [txid = '', position = ''] = outpoint.split(':')
     const vout = Number(position)
     const funding = fundings.get(txid)
     const output = funding?.outputs[vout]
-    const address = output?.address ? own.get(output.address) : undefined
+    const address = output?.address ? coinAddress(output.address) : null
 
     if (!funding || !output || !address) return []
 
@@ -60,9 +99,6 @@ export async function coinsSpentInMempool(
       },
     ]
   })
-
-  if (found.length === 0) return []
-
   const blockHashes = found.flatMap(({ funding }) =>
     funding.blockHash === null ? [] : [funding.blockHash],
   )
@@ -80,7 +116,7 @@ export async function coinsSpentInMempool(
       address,
       answers[position] as CoinAssets,
       {
-        confirmations: coinConfirmations(utxo, tipHeight, funding.isCoinbase),
+        confirmations: coinConfirmations(utxo, height, funding.isCoinbase),
         lockStartTime:
           funding.blockHash === null ? null : (lockStarts.get(funding.blockHash) ?? null),
       },

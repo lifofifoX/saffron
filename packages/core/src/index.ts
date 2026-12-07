@@ -331,6 +331,7 @@ export {
 export {
   hasFinalizedInputs,
   inputOutpoints,
+  isCoinbaseTransaction,
   readRawTransaction,
   transactionIdOf,
   unsignedTransactionOf,
@@ -396,7 +397,6 @@ export {
   type CoinAddress,
   type CoinAssets,
   type CoinTimes,
-  coinbaseMaturity,
   coinConfirmations,
   confirmationsAt,
   maximumInscriptionsPerCoin,

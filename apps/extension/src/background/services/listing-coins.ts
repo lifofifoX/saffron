@@ -1,0 +1,162 @@
+import { type EsploraBlock, unspentWalletCoins } from '@saffron/chain'
+import {
+  addressOfScript,
+  type ChainTip,
+  type CoinAddress,
+  chainTipOf,
+  coinConfirmations,
+  networks,
+  type WalletUtxo,
+  walletCoin,
+} from '@saffron/core'
+import { hex } from '@scure/base'
+import { sessionKeys } from '../../shared/storage-keys'
+import type { WalletNetwork, WalletSnapshot } from '../../shared/wallet-types'
+import { loadWalletState } from '../state/state-store'
+import { accountStateFor, type WalletRecord } from '../state/wallet-state'
+import { readStorage } from '../storage/extension-storage'
+import { ownAddressesForAccount } from './address-discovery'
+import { type ChainClients, chainClients } from './chain-clients'
+import type { ReadOutput } from './psbt-signing'
+import { requireSameSession, watchForLock } from './session'
+import { rethrowAsChainRead } from './site-sync'
+import { otherWalletMessage } from './sync'
+import { type WalletAddresses, walletAddresses } from './wallet-addresses'
+import { requireActiveWallet } from './wallets'
+
+// What a site's request is reviewed against: a sync, or the coins of a listing's inputs.
+export type CoinsRead = ChainTip & {
+  addresses: WalletAddresses
+  utxos: WalletUtxo[]
+  snapshot: WalletSnapshot | null // names inscriptions it has read before
+}
+
+type ListingAccount = {
+  addresses: WalletAddresses
+  coinAddress: (address: string) => CoinAddress | null
+  snapshot: WalletSnapshot | null
+  clients: ChainClients
+}
+
+// A listing commits only to its own coin and the payment at its index, so its review reads the
+// coins its inputs spend, not the wallet. A coin is the wallet's when nothing spends it and its
+// address is one the account knows.
+async function listingAccount(
+  record: WalletRecord,
+  network: WalletNetwork,
+): Promise<ListingAccount> {
+  const [state, addresses, snapshot, clients] = await Promise.all([
+    loadWalletState(),
+    walletAddresses(record, networks[network]),
+    readStorage<WalletSnapshot>('session', sessionKeys.snapshot(record.id, network)),
+    chainClients(network),
+  ])
+  const ownAddress = ownAddressesForAccount(addresses, accountStateFor(state, record.id, network))
+
+  return {
+    addresses,
+    snapshot,
+    clients,
+    coinAddress(address) {
+      const own = ownAddress(address)
+
+      if (!own) return null
+
+      return own.role === 'ordinals'
+        ? addresses.ordinals(own.index)
+        : addresses.payment(own.role, own.index)
+    },
+  }
+}
+
+// A read that fails failed on the chain, unless Saffron locked meanwhile.
+function chainReadFailure(lockedSince: () => boolean) {
+  return (error: unknown): never => {
+    requireSameSession(lockedSince)
+
+    return rethrowAsChainRead(error)
+  }
+}
+
+async function requireListingWallet(record: WalletRecord, lockedSince: () => boolean) {
+  requireSameSession(lockedSince)
+  if ((await requireActiveWallet()).id !== record.id) throw new Error(otherWalletMessage)
+}
+
+// Each input's spender, funding transaction and assets, beside the tip.
+export async function readListingCoins(
+  record: WalletRecord,
+  network: WalletNetwork,
+  outpoints: readonly string[],
+): Promise<CoinsRead> {
+  const lockedSince = watchForLock()
+  const { addresses, coinAddress, snapshot, clients } = await listingAccount(record, network)
+  const tip = clients.esplora.tip(network)
+  const [block, utxos] = await Promise.all([
+    tip,
+    unspentWalletCoins(clients, outpoints, {
+      coinAddress,
+      tipHeight: tip.then(({ height }) => height),
+      readsLockStarts: false, // only a miniscript coin's timelocks need them, and it lists nothing
+      network: clients.network,
+    }),
+  ]).catch(chainReadFailure(lockedSince))
+
+  await requireListingWallet(record, lockedSince)
+
+  return { ...chainTipOf(block), addresses, utxos, snapshot }
+}
+
+// A market listing spends only its roots, which its review reads whole (readPreviousOutputs), so
+// its coins are the roots at the account's addresses, counted against the tip read beside them.
+export async function readMarketListingCoins(
+  record: WalletRecord,
+  network: WalletNetwork,
+  roots: Promise<ReadonlyMap<string, ReadOutput>>,
+): Promise<CoinsRead> {
+  const lockedSince = watchForLock()
+  const { addresses, coinAddress, snapshot, clients } = await listingAccount(record, network)
+  const [block, read] = await Promise.all([
+    clients.esplora.tip(network).catch(chainReadFailure(lockedSince)),
+    roots,
+  ])
+
+  await requireListingWallet(record, lockedSince)
+
+  return {
+    ...chainTipOf(block),
+    addresses,
+    utxos: rootCoins(read, coinAddress, block, clients.network),
+    snapshot,
+  }
+}
+
+function rootCoins(
+  roots: ReadonlyMap<string, ReadOutput>,
+  coinAddress: ListingAccount['coinAddress'],
+  tip: EsploraBlock,
+  network: ChainClients['network'],
+): WalletUtxo[] {
+  return [...roots].flatMap(([outpoint, root]) => {
+    const [txid = '', vout = ''] = outpoint.split(':')
+    const address = addressOfScript(hex.decode(root.scriptPubKey), network)
+    const own = address ? coinAddress(address) : null
+
+    if (!own || root.unpublished) return []
+
+    const coin = { txid, vout: Number(vout), value: root.value, blockHeight: root.blockHeight }
+
+    return [
+      walletCoin(
+        coin,
+        own,
+        { indexed: root.inscriptions !== null, inscriptions: root.inscriptions ?? [] },
+        {
+          confirmations: coinConfirmations(coin, tip.height, root.coinbase === true),
+          lockStartTime: null,
+        },
+        network,
+      ),
+    ]
+  })
+}

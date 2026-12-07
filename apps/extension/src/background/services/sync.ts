@@ -174,20 +174,6 @@ export function invalidateSync(): void {
   results.clear()
 }
 
-export function syncGeneration(): number {
-  return generation
-}
-
-export function warmSyncResult(
-  walletId: string,
-  network: WalletNetwork,
-  maximumAgeMilliseconds: number,
-): SyncResult | null {
-  const cached = results.get(accountStateKey(walletId, network))
-
-  return cached && Date.now() - cached.syncedAt < maximumAgeMilliseconds ? cached : null
-}
-
 // Rebuilds lock-dependent fields on the kept snapshot from the warm sync result so toggling a coin
 // lock reflects immediately in session storage before the follow-up network sync lands.
 export async function applyLockToSnapshot(
@@ -259,9 +245,9 @@ export function lastSyncResult(): Promise<SyncResult> {
 export async function recentSyncResult(maximumAgeMilliseconds: number): Promise<SyncResult> {
   const record = await requireActiveWallet()
   const network = buildNetwork()
-  const cached = warmSyncResult(record.id, network, maximumAgeMilliseconds)
+  const cached = results.get(accountStateKey(record.id, network))
 
-  if (cached) return cached
+  if (cached && Date.now() - cached.syncedAt < maximumAgeMilliseconds) return cached
 
   return syncActiveWallet()
 }
@@ -919,7 +905,7 @@ async function readsLockStarts(record: WalletRecord): Promise<boolean> {
 }
 
 // A request without a status never got an answer: the network failed or it timed out.
-export function syncError(error: unknown, endpoints: ChainEndpoints): unknown {
+function syncError(error: unknown, endpoints: ChainEndpoints): unknown {
   if (error instanceof TooManyUtxosError) return new Error(tooManyCoinsMessage)
   if (!(error instanceof ChainRequestError)) return error
 
