@@ -1,4 +1,11 @@
-import { gapLimit, networks, parseAddress, verifyBip322Simple } from '@saffron/core'
+import {
+  gapLimit,
+  networks,
+  parseAddress,
+  receiveWindowFullMessage,
+  unusedAddressesMessage,
+  verifyBip322Simple,
+} from '@saffron/core'
 import { type MarketAccount, type ProviderUtxo, providerErrorCodes } from '@saffron/provider'
 import { base64, hex } from '@scure/base'
 import { p2tr, p2tr_ms, p2wpkh, SigHash, Transaction } from '@scure/btc-signer'
@@ -12,7 +19,7 @@ import {
   rememberTransactionOutput,
   verifiedOutputsGeneration,
 } from '../src/background/services/previous-transactions'
-import { currentReceiveAddresses } from '../src/background/services/receive'
+import { currentReceiveAddresses, newReceiveAddress } from '../src/background/services/receive'
 import { invalidateSync, syncActiveWallet } from '../src/background/services/sync'
 import {
   addLedgerWallet,
@@ -236,6 +243,38 @@ describe('market account', () => {
       highIndex + 2,
     ])
     expect((await currentReceiveAddresses())?.paymentIndex).toBe(highIndex + 3)
+  })
+
+  it('issues fresh local addresses after payments beyond unpaid market reservations', async () => {
+    await connect()
+    const reserved = await payouts(gapLimit)
+    await commitDestinations(
+      await connectedRecord(origin),
+      origin,
+      await ordinalsAddress(),
+      reserved,
+      [],
+    )
+    await syncActiveWallet()
+
+    for (let index = gapLimit; index < 2 * gapLimit; index += 1) {
+      const issued = await (index === gapLimit ? currentReceiveAddresses() : newReceiveAddress())
+      const address = await paymentAddress('receive', index)
+      expect(issued?.payment).toBe(address)
+      chain.fund(address, 1_000n)
+    }
+    const firstOutside = 3 * gapLimit
+    const disconnected = firstOutside + 1
+    chain.fund(await paymentAddress('receive', disconnected), 1_000n)
+    await syncActiveWallet()
+    expect((await currentReceiveAddresses())?.paymentIndex).toBe(2 * gapLimit)
+    expect((await scanMoreActiveAddresses()).found.receive).toEqual([disconnected])
+    await expect(call('getAddresses', {})).rejects.toThrow(receiveWindowFullMessage)
+
+    for (let index = 2 * gapLimit + 1; index < firstOutside; index += 1) {
+      expect((await newReceiveAddress())?.paymentIndex).toBe(index)
+    }
+    await expect(newReceiveAddress()).rejects.toThrow(unusedAddressesMessage)
   })
 
   it('quotes payouts from the account as the last sync saved it, reading nothing from the chain', async () => {

@@ -507,7 +507,8 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
   - Receive and the header menu read the current addresses each time they open.
     A new payout reservation or a change in the payment index or the protected address window tells open pages to refresh through `sessionKeys.shownPaymentAddress`.
   - **New address**, beside **Copy address** in Receive's footer on the **Bitcoin** tab, issues the next one, so different payers can get different addresses.
-    The wallet can issue up to 20 unused addresses after the last reachable used address or payout reservation.
+    The first 20 receive indexes are available for issuance, and a payout reservation opens the next 20 after its own index.
+    Each payment within that window extends it to 20 indexes past the payment.
     A pending payment keeps its address used even if it drops.
     At the issuance ceiling (`lastIssuableIndex`), the last address can still receive until it is used or reserved.
     When there is no next issuable address, the **Bitcoin** tab shows the address list directly.

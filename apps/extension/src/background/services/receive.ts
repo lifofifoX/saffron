@@ -8,7 +8,7 @@ import {
 import { buildNetwork } from '../../config/network'
 import { backupFirstMessage } from '../../shared/miniscript-backup'
 import type { ListedPaymentAddress, ReceiveAnswer, WalletNetwork } from '../../shared/wallet-types'
-import { firstUnpaidReceiveIndex, receiveIssuanceAnchor } from '../state/address-indexes'
+import { firstUnpaidReceiveIndex, lastReservedReceiveIndex } from '../state/address-indexes'
 import {
   type AccountState,
   needsBackup,
@@ -136,8 +136,12 @@ function withNextAddress(accountState: AccountState): AccountState {
   const index = firstUnpaidReceiveIndex(accountState, shownPaymentIndex(accountState) + 1)
 
   if (index > lastIssuableIndex) throw new Error(addressLimitMessage)
-  const limit = lastRecoverableIndex(receiveIssuanceAnchor(accountState))
-  if (index > limit) throw new Error(unusedAddressesMessage)
+  const localAnchor = lastReachableUsedIndex(
+    accountState.usedReceiveIndexes,
+    undefined,
+    lastReservedReceiveIndex(accountState),
+  )
+  if (index > lastRecoverableIndex(localAnchor)) throw new Error(unusedAddressesMessage)
 
   return { ...accountState, issuedReceiveIndex: index }
 }

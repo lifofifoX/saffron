@@ -89,16 +89,17 @@ export function isScannedIndex(usedIndexes: readonly number[], index: number): b
   return index <= lastScannedIndex(usedIndexes)
 }
 
-// The last payment reachable from index zero without crossing a full gap. A caller proving a
-// confirmed recovery window counts only payments that have confirmed.
+// Seed recovery begins before index zero. A local receive window can begin at a payout
+// reservation. Only a payment within the current gap can extend either window.
 export function lastReachableUsedIndex(
   indexes: readonly number[],
   counts: (index: number) => boolean = () => true,
+  startIndex = -1,
 ): number {
-  let last = -1
+  let last = startIndex
   for (const index of [...indexes].sort((a, b) => a - b)) {
     if (!isScannedIndex([last], index)) break
-    if (counts(index)) last = index
+    if (index > last && counts(index)) last = index
   }
   return last
 }
