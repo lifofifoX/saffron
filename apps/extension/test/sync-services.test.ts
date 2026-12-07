@@ -372,6 +372,35 @@ describe('sync', () => {
     expect((await activeAccountState()).usedReceiveIndexes).toEqual([])
   })
 
+  it('rejects an incomplete balance when gap extension finds a payment missing from its stats', async () => {
+    await syncActiveWallet()
+    const before = await activeAddressScanState()
+    const previousSnapshot = await storedSnapshot()
+    const first = await paymentAddress('receive', 25)
+    const farther = await paymentAddress('receive', 44)
+    const statsUrl = `${esploraUrl}address/${farther}`
+    const emptyStats: unknown = await (await chain.fetch(statsUrl)).json()
+    chain.fund(first, 50_000n)
+    chain.fund(farther, 30_000n)
+
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) =>
+      url === statsUrl ? Promise.resolve(Response.json(emptyStats)) : chain.fetch(url, init),
+    )
+
+    await expect(scanMoreActiveAddresses()).rejects.toThrow(movedCoinsMessage)
+    expect(await storedSnapshot()).toEqual(previousSnapshot)
+    expect((await activeAccountState()).usedReceiveIndexes).toEqual([])
+    expect(await activeAddressScanState()).toEqual(before)
+
+    vi.stubGlobal('fetch', chain.fetch)
+    const result = await scanMoreActiveAddresses()
+    expect(result.checked.receive).toEqual({ start: 20, end: 39 })
+    expect(result.found.receive).toEqual([25, 44])
+    expect(result.foundSats).toBe('80000')
+    expect(result.snapshot?.balances.total).toBe('80000')
+    expect((await activeAccountState()).usedReceiveIndexes).toEqual([25, 44])
+  })
+
   it('reads each address once after a send, its change with the addresses known used', async () => {
     const receive = await paymentAddress('receive', 0)
 

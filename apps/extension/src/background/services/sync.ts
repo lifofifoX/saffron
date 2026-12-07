@@ -737,9 +737,17 @@ async function readCoins(
     ...usedWalletAddresses(addresses, storedUsed),
     ...awaitedChange.map(({ walletAddress }) => walletAddress),
   ]
+  // A manual scan verifies every positive bulk result, including those from the gap it opens.
+  const observedUsedAddresses =
+    discovered &&
+    new Set([
+      ...discovered.receive.map((index) => addresses.payment('receive', index).address),
+      ...discovered.change.map((index) => addresses.payment('change', index).address),
+      ...discovered.ordinals.map((index) => addresses.ordinals(index).address),
+    ])
   const readStartedAt = performance.now()
   const [scan, earlyRead] = await Promise.all([
-    discoverUsedIndexes(addresses, accountState, esplora).then((found) => ({
+    discoverUsedIndexes(addresses, accountState, esplora, observedUsedAddresses).then((found) => ({
       used: found,
       endedAt: performance.now(),
     })),
@@ -747,19 +755,11 @@ async function readCoins(
   ])
   const { used } = scan
   const walletAddressList = usedWalletAddresses(addresses, used)
-  const manuallyUsed =
-    discovered &&
-    new Set([
-      ...discovered.receive.map((index) => addresses.payment('receive', index).address),
-      ...discovered.change.map((index) => addresses.payment('change', index).address),
-      ...discovered.ordinals.map((index) => addresses.ordinals(index).address),
-    ])
-  // A manual scan just saw a transaction here, even though its indexes already seeded discovery.
   const missingManualHistory = (histories: AddressHistory[]) =>
-    manuallyUsed !== undefined &&
+    observedUsedAddresses !== undefined &&
     histories.some(
       ({ walletAddress, stats }) =>
-        manuallyUsed.has(walletAddress.address) && transactionCountOf(stats) === 0,
+        observedUsedAddresses.has(walletAddress.address) && transactionCountOf(stats) === 0,
     )
   const paidEarly = new Set(
     earlyRead

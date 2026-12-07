@@ -27,8 +27,17 @@ export async function discoverUsedIndexes(
   addresses: WalletAddresses,
   accountState: AccountState,
   esplora: EsploraClient,
+  observedUsedAddresses?: Set<string>,
 ): Promise<UsedIndexes> {
   if (addresses.layout === 'single-address') return { receive: [], change: [], ordinals: [] }
+
+  async function usedAmong(batch: string[]): Promise<Set<string>> {
+    const used = await esplora.usedAddresses(batch)
+    if (observedUsedAddresses) {
+      for (const address of used) observedUsedAddresses.add(address)
+    }
+    return used
+  }
 
   const stored = storedUsedIndexes(accountState)
   const { handedOutReceive } = stored
@@ -56,7 +65,7 @@ export async function discoverUsedIndexes(
         firstIndex,
         handedOutIndex: handedOut,
         addressesAt: (indexes) => indexes.map((index) => addressAt(index).address),
-        usedAmong: (list) => esplora.usedAddresses(list),
+        usedAmong,
       }),
     )
 
@@ -68,7 +77,7 @@ export async function discoverUsedIndexes(
   const initialWindows = accountState.scanned ? initialLaneWindows(lanes) : null
 
   if (initialWindows) {
-    const used = await esplora.usedAddresses(initialWindows.allAddresses)
+    const used = await usedAmong(initialWindows.allAddresses)
     const finish = (lane: LaneScan, entries: { index: number; address: string }[]) => {
       const found = entries.filter(({ address }) => used.has(address)).map(({ index }) => index)
 

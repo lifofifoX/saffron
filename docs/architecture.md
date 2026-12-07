@@ -804,7 +804,8 @@ interface OrdClient {      // ord server, Accept: application/json
     So the sync after a send finds its change in the read it already made, and reads once.
     A scan that found an address used that the read didn't show used saw the chain after that read did, and a coin the read lists may since be spent into the new address, so every address is then read again after the scan and neither the coin nor its change counts twice (`foundNewlyUsed` in `address-discovery.ts`).
     This includes an expected change address or a newly used address found by a manual scan when the first stats come from an Esplora server that has yet to see the payment.
-    If the second read still shows no transactions at a newly discovered address from the manual scan, the scan reports an error and keeps its previous position.
+    Before saving the balance, a manual scan checks that every address Esplora just reported as used has transaction history, including addresses found past the requested batch during the follow-up scan.
+    If the final read still disagrees, the scan reports an error and keeps its previous position.
     Known low: where the read showed the change paid, an address the account already knew used may still have answered before its server heard of the send, so a coin the send paid to one of the wallet's own used addresses, such as an inscription moved to the ordinals address, is missing until the next sync, which **Done** starts.
     Known low: that read starts once the one made beside the scan has ended, so an address whose unconfirmed transactions fill several pages is paged twice by such a sync.
     A scan that ended more than a second after that read began (`scanLagMilliseconds` in `shared/sync-age.ts`) leaves it older than the sync's end says, so every address is read again then too, and what a sync shows is never a read begun more than a second before its scan ended.
