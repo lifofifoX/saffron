@@ -128,30 +128,62 @@ const maximumOtherTransactions = 100
 // (SINGLE|ANYONECANPAY), and each input is when it names none; null otherwise. The inputs it
 // leaves unsigned are read too, so a coin of the wallet's among them is still told apart.
 export function listingOutpoints(requests: readonly SitePsbtRequest[]): string[] | null {
-  const outpoints: string[] = []
+  const checked: {
+    transaction: ReturnType<typeof readPsbt>
+    read: Map<number, { txid: Uint8Array; index: number }>
+  }[] = []
 
   for (const { psbt, transaction = readPsbt(psbt), toSign } of requests) {
-    const inputs = Array.from({ length: transaction.inputsLength }, (_, index) =>
-      transaction.getInput(index),
-    )
-    const asked = toSign ? toSign.map(({ index }) => inputs[index]) : inputs
-    // The flag tells Taproot apart only for the default sighash, which is no listing.
-    const listsAll = asked.every(
-      (input) =>
-        input?.sighashType !== undefined &&
-        sighashCommitment(input.sighashType, true) === 'listing',
-    )
+    const read = new Map<number, { txid: Uint8Array; index: number }>()
+    const isListingInput = (index: number) => {
+      if (read.has(index)) return true
+      if (!Number.isInteger(index) || index < 0 || index >= transaction.inputsLength) return false
 
-    if (!listsAll) return null
+      const input = transaction.getInput(index)
+      // The flag tells Taproot apart only for the default sighash, which is no listing.
+      if (
+        input.sighashType === undefined ||
+        sighashCommitment(input.sighashType, true) !== 'listing' ||
+        !input.txid ||
+        input.index === undefined
+      ) {
+        return false
+      }
 
-    for (const { txid, index } of inputs) {
-      if (!txid || index === undefined) return null
+      read.set(index, { txid: input.txid, index: input.index })
+      return true
+    }
 
-      outpoints.push(`${hex.encode(txid)}:${index}`)
+    if (toSign) {
+      for (const { index } of toSign) {
+        if (!isListingInput(index)) return null
+      }
+    } else {
+      for (let index = 0; index < transaction.inputsLength; index += 1) {
+        if (!isListingInput(index)) return null
+      }
+    }
+
+    checked.push({ transaction, read })
+  }
+
+  const outpoints: string[] = []
+  const txids = new Set<string>()
+
+  for (const { transaction, read } of checked) {
+    for (let index = 0; index < transaction.inputsLength; index += 1) {
+      const { txid, index: vout } = read.get(index) ?? transaction.getInput(index)
+      if (!txid || vout === undefined) return null
+
+      const txidHex = hex.encode(txid)
+      txids.add(txidHex)
+      if (txids.size > maximumOtherTransactions) return null
+
+      outpoints.push(`${txidHex}:${vout}`)
     }
   }
 
-  return outpointsByTransaction(outpoints).size > maximumOtherTransactions ? null : outpoints
+  return outpoints
 }
 
 // Each PSBT is reviewed against the wallet's coins of a read at most 15 seconds old, as a send is,
@@ -753,11 +785,7 @@ async function loadPreviousOutputs(
     if (remainingStatuses === 0) {
       // Start ord's status + output reads as soon as the small status calls finish, overlapping
       // with full funding-transaction downloads and failing the batch at once if ord refuses.
-      startOrdAssets(
-        readCoinAssets(ord, statusCoins, marketRoots ? network : undefined).catch(
-          rethrowAsChainRead,
-        ),
-      )
+      startOrdAssets(readCoinAssets(ord, statusCoins, marketRoots ? network : undefined))
     }
   }
 
@@ -921,26 +949,26 @@ async function loadPreviousOutputs(
       statusesDone = true
       wakeHex()
     })
+  const readHexes = readHexQueue()
   const unspentRoots = marketRoots ? requireUnspentRoots() : null
-  // When ord rejects a market root first (e.g. raw.spent === true), stop queued hex downloads at
-  // once but let Esplora's outspend check finish so a spent root stays -32602 rather than -1003.
-  const verifiedOrdAssets = unspentRoots
-    ? ordAssets.catch(async (error: unknown) => {
-        stopHexDownloads = true
-        wakeHex()
-        await unspentRoots
-        throw error
-      })
-    : ordAssets
+  // When ord returns 404, let Esplora finish checking output existence so an out-of-range vout
+  // stays -32602 rather than racing to -1003. When ord rejects a market root first (e.g.
+  // raw.spent === true), stop queued hex downloads at once but let Esplora's outspend check
+  // finish so a spent root stays -32602 rather than -1003.
+  const verifiedOrdAssets = ordAssets.catch(async (error: unknown) => {
+    if (error instanceof ChainRequestError && error.status === 404) {
+      await Promise.all([readHexes, unspentRoots])
+    } else if (unspentRoots) {
+      stopHexDownloads = true
+      wakeHex()
+      await unspentRoots
+    }
+    return rethrowAsChainRead(error)
+  })
 
   // Run tiny status checks at statsConcurrency independently of full hex downloads so ord reads
   // start as soon as statuses finish, and reject immediately into withFundingReads if ord refuses.
-  const [, , assets] = await Promise.all([
-    readStatuses,
-    readHexQueue(),
-    verifiedOrdAssets,
-    unspentRoots,
-  ])
+  const [, , assets] = await Promise.all([readStatuses, readHexes, verifiedOrdAssets, unspentRoots])
 
   return new Map(
     coins.map((coin, position) => [

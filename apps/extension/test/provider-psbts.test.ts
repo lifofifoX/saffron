@@ -2348,6 +2348,37 @@ describe('previous transaction and batch signing fast paths', () => {
     expect(downloads).toHaveLength(requestConcurrency)
   })
 
+  it('preserves the missing-output invalid-params refusal when ord returns 404 before Esplora hex finishes', async () => {
+    const confirmed = chain.fund(externalAddress, 10_000n)
+    const [txid = ''] = confirmed.split(':')
+    const missing = `${txid}:9`
+    const heldHex = chain.hold(`tx/${txid}/hex`)
+    const ordMissing = Promise.withResolvers<void>()
+    const answerRequest = chain.fetch.getMockImplementation()
+    chain.fetch.mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/outputs')) {
+        ordMissing.resolve()
+        return new Response(`output ${missing} not found`, { status: 404 })
+      }
+      return answerRequest?.(url, init) ?? Response.error()
+    })
+
+    const reading = readPreviousOutputs([missing], 'regtest').catch((error: unknown) => error)
+
+    await Promise.all([ordMissing.promise, heldHex.held])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    heldHex.release()
+
+    expect(siteProblemOf(await reading)).toMatchObject({
+      code: providerErrorCodes.invalidParams,
+      message: `${missing} doesn't exist`,
+    })
+
+    // When every output actually exists on chain, an ord 404 still surfaces as a chain failure (-1003).
+    const valid = await readPreviousOutputs([confirmed], 'regtest').catch((error: unknown) => error)
+    expect(siteProblemOf(valid)).toMatchObject({ code: chainFailure.code })
+  })
+
   it('releases status workers for cached unconfirmed parents before downloading their hex', async () => {
     const cached = Array.from({ length: statsConcurrency }, () =>
       chain.fund(externalAddress, 10_000n, { confirmed: false }),
@@ -2921,6 +2952,47 @@ describe('a listing reviewed against its own coins', () => {
     } finally {
       getInput.mockRestore()
     }
+  })
+
+  it('short-circuits listingOutpoints before cloning remaining inputs and avoids re-cloning asked inputs', () => {
+    const build = (count: number, firstSighash?: number) => {
+      const transaction = new Transaction()
+      for (let index = 0; index < count; index += 1) {
+        transaction.addInput({
+          txid: `${index.toString(16).padStart(2, '0')}${'ab'.repeat(31)}`,
+          index: 0,
+          ...(index === 0 && firstSighash !== undefined ? { sighashType: firstSighash } : {}),
+        })
+      }
+      return { psbt: new Uint8Array(), transaction, toSign: null, finalize: false }
+    }
+
+    const firstListing = build(5, listingSighash)
+    const secondNonListing = build(5, SigHash.ALL)
+    const firstSpy = vi.spyOn(firstListing.transaction, 'getInput')
+    const secondSpy = vi.spyOn(secondNonListing.transaction, 'getInput')
+
+    expect(
+      psbtSigning.listingOutpoints([
+        { ...firstListing, toSign: [{ index: 0 }] },
+        { ...secondNonListing, toSign: [{ index: 0 }] },
+      ]),
+    ).toBeNull()
+    expect(firstSpy).toHaveBeenCalledTimes(1)
+    expect(secondSpy).toHaveBeenCalledTimes(1)
+
+    const allInputsNonListing = build(5, SigHash.ALL)
+    const allSpy = vi.spyOn(allInputsNonListing.transaction, 'getInput')
+    expect(psbtSigning.listingOutpoints([allInputsNonListing])).toBeNull()
+    expect(allSpy).toHaveBeenCalledTimes(1)
+
+    const valid = build(3, listingSighash)
+    const validSpy = vi.spyOn(valid.transaction, 'getInput')
+    const outpoints = psbtSigning.listingOutpoints([
+      { ...valid, toSign: [{ index: 0 }, { index: 0 }] },
+    ])
+    expect(outpoints).toHaveLength(3)
+    expect(validSpy).toHaveBeenCalledTimes(3)
   })
 
   it('refuses a coin something spent since the last sync', async () => {
