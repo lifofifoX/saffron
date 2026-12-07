@@ -1,7 +1,12 @@
+import { gapLimit } from '@saffron/core'
 import { sealJson } from '@saffron/vault'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { removeContact, saveContact } from '../src/background/services/address-book'
+import {
+  activeAddressScanState,
+  scanMoreActiveAddresses,
+} from '../src/background/services/address-scan'
 import { setOutpointLabel } from '../src/background/services/coin-control'
 import { newReceiveAddress } from '../src/background/services/receive'
 import {
@@ -94,6 +99,43 @@ describe('stored wallet state', () => {
       chosenOrdinalsIndex: 0,
     })
   })
+
+  it.each([-1, 4])(
+    'continues a legacy receive scan past its last confirmed index %i and its gap',
+    async (confirmedReceiveIndex) => {
+      const usedReceiveIndexes = [35]
+      if (confirmedReceiveIndex >= 0) {
+        usedReceiveIndexes.unshift(confirmedReceiveIndex)
+        chain.fund(await paymentAddress('receive', confirmedReceiveIndex), 1_000n)
+      }
+      chain.fund(await paymentAddress('receive', 35), 2_000n)
+      chain.fund(await paymentAddress('receive', 25), 10_000n)
+      // These addresses could have been issued, reserved or found paid after the last sync.
+      await storeSealed(localKeys.walletState, 'wallet-state', {
+        ...state,
+        accountStates: {
+          [`${state.activeWalletId}:regtest`]: {
+            scanned: true,
+            confirmedReceiveIndex,
+            issuedReceiveIndex: 30,
+            reservedReceiveIndexes: [29],
+            usedReceiveIndexes,
+          },
+        },
+      })
+
+      const scannedThrough = confirmedReceiveIndex + gapLimit
+      const next = { start: scannedThrough + 1, end: scannedThrough + gapLimit }
+      expect((await activeAddressScanState()).chains.receive).toMatchObject({
+        scannedThrough,
+        next,
+      })
+      const scan = await scanMoreActiveAddresses()
+      expect(scan.checked.receive).toEqual(next)
+      expect(scan.found.receive).toEqual([25])
+      expect(scan.foundSats).toBe('10000')
+    },
+  )
 
   it('refuses used ordinals indexes that are no list of counts', () => {
     const walletId = state.wallets[0]?.id ?? ''

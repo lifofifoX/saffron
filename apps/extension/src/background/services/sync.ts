@@ -747,6 +747,20 @@ async function readCoins(
   ])
   const { used } = scan
   const walletAddressList = usedWalletAddresses(addresses, used)
+  const manuallyUsed =
+    discovered &&
+    new Set([
+      ...discovered.receive.map((index) => addresses.payment('receive', index).address),
+      ...discovered.change.map((index) => addresses.payment('change', index).address),
+      ...discovered.ordinals.map((index) => addresses.ordinals(index).address),
+    ])
+  // A manual scan just saw a transaction here, even though its indexes already seeded discovery.
+  const missingManualHistory = (histories: AddressHistory[]) =>
+    manuallyUsed !== undefined &&
+    histories.some(
+      ({ walletAddress, stats }) =>
+        manuallyUsed.has(walletAddress.address) && transactionCountOf(stats) === 0,
+    )
   const paidEarly = new Set(
     earlyRead
       .filter(({ stats }) => transactionCountOf(stats) > 0)
@@ -768,7 +782,9 @@ async function readCoins(
   // than the sync's end says: an address answers as it stood when asked, however long another
   // takes to. Every address is read after the scan then.
   const readBesideScan =
-    foundNewlyUsed(readUsed, used) || scan.endedAt - readStartedAt > scanLagMilliseconds
+    foundNewlyUsed(readUsed, used) ||
+    missingManualHistory(earlyRead) ||
+    scan.endedAt - readStartedAt > scanLagMilliseconds
       ? await loadHistories(cache, walletAddressList, esplora)
       : earlyRead
   const scope = { walletId: record.id, network: networkName }
@@ -827,7 +843,7 @@ async function readCoins(
   const settled =
     counted.spent.size === 0 && [...counted.rivals].every((txid) => besideScan.rivals.has(txid))
 
-  if (!settled) throw new Error(movedCoinsMessage)
+  if (!settled || missingManualHistory(counted.histories)) throw new Error(movedCoinsMessage)
 
   const { histories, listed, unspent } = counted
 

@@ -273,6 +273,12 @@ function buildScanState(
   const paymentPath = paymentAccountPath(network)
   const ordinalsPath = ordinalsAccountPath(network)
   const stored = storedUsedIndexes(accountState)
+  // Older accounts kept no scan boundary. Their last sync checked a full gap past the
+  // confirmed receive index, even if later site requests recorded other paid addresses.
+  const receiveThrough = Math.max(
+    accountState.scannedReceiveThrough,
+    lastScannedIndex([accountState.confirmedReceiveIndex]),
+  )
 
   return {
     network: networkName,
@@ -285,7 +291,7 @@ function buildScanState(
         accountState.scanned,
         stored.receive,
         cursor.receive,
-        accountState.scannedReceiveThrough,
+        receiveThrough,
       ),
       change: chainState(
         `${paymentPath}/${chainIndex('change')}/*`,

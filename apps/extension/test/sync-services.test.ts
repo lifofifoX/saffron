@@ -7,6 +7,10 @@ import {
 import { gapLimit, networks, outpointOf } from '@saffron/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
+import {
+  activeAddressScanState,
+  scanMoreActiveAddresses,
+} from '../src/background/services/address-scan'
 import { setOutpointLocked } from '../src/background/services/coin-control'
 import {
   pendingOutpoints,
@@ -38,7 +42,7 @@ import { accountStateFor } from '../src/background/state/wallet-state'
 import { readStorage, sessionFullMessage } from '../src/background/storage/extension-storage'
 import { sessionKeys } from '../src/shared/storage-keys'
 import { scanLagMilliseconds } from '../src/shared/sync-age'
-import type { WalletSnapshot } from '../src/shared/wallet-types'
+import type { SeedScanChain, WalletSnapshot } from '../src/shared/wallet-types'
 import {
   esploraUrl,
   externalAddress,
@@ -315,6 +319,58 @@ describe('sync', () => {
   function statsReadsSince(before: number, address: string): number {
     return chain.requests.slice(before).filter((url) => url.endsWith(`/address/${address}`)).length
   }
+
+  async function manualScanWithLateStats(chainName: SeedScanChain, staleReads: number) {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    await syncActiveWallet()
+
+    const index = gapLimit + 5
+    const address =
+      chainName === 'ordinals'
+        ? await ordinalsAddress(index)
+        : await paymentAddress(chainName, index)
+    const statsUrl = `${esploraUrl}address/${address}`
+    const emptyStats: unknown = await (await chain.fetch(statsUrl)).json()
+    chain.fund(address, 50_000n)
+
+    let statsReads = 0
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url === statsUrl) {
+        statsReads += 1
+        if (statsReads <= staleReads) return Promise.resolve(Response.json(emptyStats))
+      }
+      return chain.fetch(url, init)
+    })
+    return { scan: scanMoreActiveAddresses(), statsReads: () => statsReads }
+  }
+
+  it.each(['receive', 'change', 'ordinals'] as const)(
+    'rereads a manually discovered %s address whose first stats missed the payment',
+    async (chainName) => {
+      const { scan, statsReads } = await manualScanWithLateStats(chainName, 1)
+      const result = await scan
+
+      expect(result.foundSats).toBe('50000')
+      expect(result.snapshot?.balances.total).toBe('50000')
+      expect(statsReads()).toBe(2)
+    },
+  )
+
+  it('reads a manually discovered address once when its stats already show the payment', async () => {
+    const { scan, statsReads } = await manualScanWithLateStats('receive', 0)
+
+    expect((await scan).foundSats).toBe('50000')
+    expect(statsReads()).toBe(1)
+  })
+
+  it('keeps the scan position when two stats reads miss a manually discovered payment', async () => {
+    const { scan, statsReads } = await manualScanWithLateStats('receive', 2)
+
+    await expect(scan).rejects.toThrow(movedCoinsMessage)
+    expect(statsReads()).toBe(2)
+    expect((await activeAddressScanState()).chains.receive.next?.start).toBe(gapLimit)
+    expect((await activeAccountState()).usedReceiveIndexes).toEqual([])
+  })
 
   it('reads each address once after a send, its change with the addresses known used', async () => {
     const receive = await paymentAddress('receive', 0)
