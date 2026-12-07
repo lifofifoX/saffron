@@ -58,7 +58,17 @@ export function parseAnswer<Value>(text: string): Value {
 }
 
 export function joinUrl(baseUrl: string, path: string): string {
-  return `${baseUrl.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`
+  return `${withoutTrailingSlashes(baseUrl)}/${path.replace(/^\/+/, '')}`
+}
+
+// Walks back from the end, since /\/+$/ takes time quadratic in a run of slashes that doesn't end
+// the text.
+export function withoutTrailingSlashes(text: string): string {
+  let end = text.length
+
+  while (text[end - 1] === '/') end -= 1
+
+  return text.slice(0, end)
 }
 
 export function redirectMessageFrom(server: string): string {

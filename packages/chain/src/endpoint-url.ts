@@ -1,3 +1,5 @@
+import { withoutTrailingSlashes } from './http'
+
 const privateAddressPattern =
   /^(?:(?:10|127)\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)$/
 
@@ -24,7 +26,7 @@ export function parseEndpointUrl(value: string): string {
     throw new Error('Leave out any login, query or fragment')
   }
 
-  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`
+  return `${url.origin}${withoutTrailingSlashes(url.pathname)}`
 }
 
 function isOwnNetworkHost(hostname: string): boolean {
