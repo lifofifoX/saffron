@@ -1,4 +1,4 @@
-import { type EsploraBlock, unspentWalletCoins } from '@saffron/chain'
+import { type EsploraBlock, type TrackChainRead, unspentWalletCoins } from '@saffron/chain'
 import {
   addressOfScript,
   type ChainTip,
@@ -6,6 +6,7 @@ import {
   chainTipOf,
   coinConfirmations,
   networks,
+  type OwnAddress,
   type WalletUtxo,
   walletCoin,
 } from '@saffron/core'
@@ -15,8 +16,8 @@ import type { WalletNetwork, WalletSnapshot } from '../../shared/wallet-types'
 import { loadWalletState } from '../state/state-store'
 import { accountStateFor, type WalletRecord } from '../state/wallet-state'
 import { readStorage } from '../storage/extension-storage'
-import { ownAddressesForAccount } from './address-discovery'
-import { type ChainClients, chainClients } from './chain-clients'
+import { ownAddressesForAccount, recordPaidReceiveIndexes } from './address-discovery'
+import { type ChainClients, chainClients, withFundingReads } from './chain-clients'
 import type { ReadOutput } from './psbt-signing'
 import { requireSameSession, watchForLock } from './session'
 import { rethrowAsChainRead } from './site-sync'
@@ -33,6 +34,7 @@ export type CoinsRead = ChainTip & {
 
 type ListingAccount = {
   addresses: WalletAddresses
+  ownAddress: (address: string) => OwnAddress | null
   coinAddress: (address: string) => CoinAddress | null
   snapshot: WalletSnapshot | null
   clients: ChainClients
@@ -44,17 +46,19 @@ type ListingAccount = {
 async function listingAccount(
   record: WalletRecord,
   network: WalletNetwork,
+  trackRead?: TrackChainRead,
 ): Promise<ListingAccount> {
   const [state, addresses, snapshot, clients] = await Promise.all([
     loadWalletState(),
     walletAddresses(record, networks[network]),
     readStorage<WalletSnapshot>('session', sessionKeys.snapshot(record.id, network)),
-    chainClients(network),
+    chainClients(network, trackRead),
   ])
   const ownAddress = ownAddressesForAccount(addresses, accountStateFor(state, record.id, network))
 
   return {
     addresses,
+    ownAddress,
     snapshot,
     clients,
     coinAddress(address) {
@@ -83,26 +87,44 @@ async function requireListingWallet(record: WalletRecord, lockedSince: () => boo
   if ((await requireActiveWallet()).id !== record.id) throw new Error(otherWalletMessage)
 }
 
-// Each input's spender, funding transaction and assets, beside the tip.
+// Each input's spender, funding transaction and assets, beside the tip. A read that fails stops
+// the rest from starting and waits for the ones under way, as a review's funding reads do. A coin
+// at a receive address no sync found paid marks it used, so Receive shows the next one.
 export async function readListingCoins(
   record: WalletRecord,
   network: WalletNetwork,
   outpoints: readonly string[],
 ): Promise<CoinsRead> {
   const lockedSince = watchForLock()
-  const { addresses, coinAddress, snapshot, clients } = await listingAccount(record, network)
-  const tip = clients.esplora.tip(network)
-  const [block, utxos] = await Promise.all([
-    tip,
-    unspentWalletCoins(clients, outpoints, {
-      coinAddress,
-      tipHeight: tip.then(({ height }) => height),
-      readsLockStarts: false, // only a miniscript coin's timelocks need them, and it lists nothing
-      network: clients.network,
-    }),
-  ]).catch(chainReadFailure(lockedSince))
+  const { addresses, ownAddress, snapshot, block, utxos } = await withFundingReads(
+    async (trackRead) => {
+      const account = await listingAccount(record, network, trackRead)
+      const { clients, coinAddress } = account
+      const tip = clients.esplora.tip(network)
+      const [block, utxos] = await Promise.all([
+        tip,
+        unspentWalletCoins(clients, outpoints, {
+          coinAddress,
+          tipHeight: tip.then(({ height }) => height),
+          readsLockStarts: false, // only a miniscript coin's timelocks need them, and it lists nothing
+          network: clients.network,
+        }),
+      ]).catch(chainReadFailure(lockedSince))
+
+      return { ...account, block, utxos }
+    },
+  )
 
   await requireListingWallet(record, lockedSince)
+  await recordPaidReceiveIndexes(
+    record.id,
+    network,
+    utxos.flatMap((coin) => {
+      const own = ownAddress(coin.address)
+
+      return own?.role === 'receive' && !own.used ? [own.index] : []
+    }),
+  )
 
   return { ...chainTipOf(block), addresses, utxos, snapshot }
 }

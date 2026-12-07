@@ -21,6 +21,7 @@ import { maximumSighashTypes, maximumToSignInputs } from '../src/background/prov
 import { chainFailure } from '../src/background/provider/site-failures'
 import { pausedSiteMessage } from '../src/background/provider/site-pauses'
 import { setOutpointLocked } from '../src/background/services/coin-control'
+import { readListingCoins } from '../src/background/services/listing-coins'
 import { localPayouts } from '../src/background/services/local-payouts'
 import * as miniscriptAddressService from '../src/background/services/miniscript-addresses'
 import { recordPendingSpends } from '../src/background/services/pending-spends'
@@ -2290,6 +2291,33 @@ describe('previous transaction and batch signing fast paths', () => {
     expect(downloads).toHaveLength(requestConcurrency)
   })
 
+  it("stops a listing's queued funding reads when its tip read fails", async () => {
+    const inputs = Array.from({ length: 2 * requestConcurrency }, () =>
+      chain.fund(externalAddress, 10_000n),
+    )
+    const fundings = inputs.map((input) => `${esploraUrl}tx/${input.split(':')[0]}`)
+    const held = fundings.slice(0, requestConcurrency).map((url) => chain.hold(url))
+    const answerRequest = chain.fetch.getMockImplementation()
+    chain.fetch.mockImplementation(async (url, init) =>
+      String(url).endsWith('/blocks')
+        ? new Response('Forbidden', { status: 403 })
+        : (answerRequest?.(url, init) ?? Response.error()),
+    )
+    const before = chain.requests.length
+    const result = expect(
+      readListingCoins(await requireActiveWallet(), 'regtest', inputs),
+    ).rejects.toThrow()
+
+    await Promise.all(held.map((read) => read.held))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    for (const read of held) read.release()
+    await result
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    const started = chain.requests.slice(before).filter((url) => fundings.includes(url))
+    expect(started).toHaveLength(requestConcurrency)
+  })
+
   it('shares the hex download limit between cached mempool parents and uncached parents', async () => {
     const cached = Array.from({ length: 19 }, () =>
       chain.fund(externalAddress, 10_000n, { confirmed: false }),
@@ -2832,5 +2860,7 @@ describe('a listing reviewed against its own coins', () => {
         },
       ],
     })
+    // The read found the address paid, so Receive no longer offers it.
+    expect((await activeAccountState()).usedReceiveIndexes).toContain(5)
   })
 })
