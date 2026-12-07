@@ -2,7 +2,6 @@ import { sealJson } from '@saffron/vault'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { removeContact, saveContact } from '../src/background/services/address-book'
-import { activeAddressScanState } from '../src/background/services/address-scan'
 import { setOutpointLabel } from '../src/background/services/coin-control'
 import { newReceiveAddress } from '../src/background/services/receive'
 import {
@@ -94,23 +93,6 @@ describe('stored wallet state', () => {
       addedOrdinalsIndexes: [],
       chosenOrdinalsIndex: 0,
     })
-  })
-
-  it('starts a manual scan of an older account after its confirmed receive window', async () => {
-    const key = `${state.activeWalletId}:regtest`
-    await storeSealed(localKeys.walletState, 'wallet-state', {
-      ...state,
-      accountStates: {
-        [key]: {
-          scanned: true,
-          confirmedReceiveIndex: 3,
-          usedReceiveIndexes: [3, 35],
-          issuedReceiveIndex: 36,
-        },
-      },
-    })
-
-    expect((await activeAddressScanState()).chains.receive.next).toEqual({ start: 24, end: 43 })
   })
 
   it('refuses used ordinals indexes that are no list of counts', () => {

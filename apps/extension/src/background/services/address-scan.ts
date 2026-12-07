@@ -273,12 +273,6 @@ function buildScanState(
   const paymentPath = paymentAccountPath(network)
   const ordinalsPath = ordinalsAccountPath(network)
   const stored = storedUsedIndexes(accountState)
-  // Older accounts kept the confirmed receive index from a sync, but their latest issue or
-  // payout reservation could have happened after it.
-  const receiveThrough =
-    accountState.scannedReceiveThrough === -1
-      ? lastScannedIndex([accountState.confirmedReceiveIndex])
-      : accountState.scannedReceiveThrough
 
   return {
     network: networkName,
@@ -291,7 +285,7 @@ function buildScanState(
         accountState.scanned,
         stored.receive,
         cursor.receive,
-        receiveThrough,
+        accountState.scannedReceiveThrough,
       ),
       change: chainState(
         `${paymentPath}/${chainIndex('change')}/*`,
