@@ -2,7 +2,7 @@ import { completesTransaction, networks, readPsbt } from '@saffron/core'
 import type { CommonRequests } from '@saffron/provider'
 import { hex } from '@scure/base'
 import { buildNetwork } from '../../config/network'
-import { type ReviewedPsbt, signReviewedPsbts } from '../services/psbt-signing'
+import { listingOutpoints, type ReviewedPsbt, signReviewedPsbts } from '../services/psbt-signing'
 import { requireSameSession, watchForLock } from '../services/session'
 import { type BroadcastReview, broadcastForSite, reviewBroadcast } from '../services/site-broadcast'
 import { siteWindow } from '../services/site-window'
@@ -120,6 +120,8 @@ export async function signPsbtsForSite(
       origin,
       reasonsFor: 'any site',
       viewKind: 'sign-psbt',
+      viewHint: () =>
+        !broadcast && (listingOutpoints(calls)?.length ?? 0) > 0 ? 'listing' : undefined,
       check: async () => {
         calls = readCalls()
       },

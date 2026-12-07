@@ -20,7 +20,7 @@ type ButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'size'> & {
 // which no button is at rest or off.
 const variantClasses: Record<ButtonVariant, string> = {
   primary:
-    'bg-accent text-accent-content transition not-disabled:not-aria-disabled:hover:brightness-106 not-disabled:not-aria-disabled:active:brightness-95 disabled:bg-accent-soft disabled:text-accent-soft-content aria-disabled:bg-accent-soft aria-disabled:text-accent-soft-content',
+    'bg-accent text-accent-content transition-[background-color,color,filter,scale] duration-200 ease-out motion-reduce:transition-none not-disabled:not-aria-disabled:hover:brightness-106 not-disabled:not-aria-disabled:active:brightness-95 disabled:bg-accent-soft disabled:text-accent-soft-content aria-disabled:bg-accent-soft aria-disabled:text-accent-soft-content',
   replied:
     'bg-accent-soft text-accent-soft-content ring-1 ring-current/60 ring-inset transition-[scale]',
   secondary:

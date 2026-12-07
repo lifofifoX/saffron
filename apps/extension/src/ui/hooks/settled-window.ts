@@ -24,10 +24,13 @@ function windowPlacement(): string {
 // the window had settled, still where it settled, and no press still under way began before. It
 // doesn't wait for focus to start, since Chrome may open it without. The listeners attach as the
 // window renders, before any input can reach Approve.
-export function useSettledWindow(): SettledWindow {
+export function useSettledWindow(acceptingPresses = true): SettledWindow {
   const [settled, setSettled] = useState(false)
   const settledNow = useRef(false)
   const pressBeganUnsettled = useRef(false)
+  const accepting = useRef(acceptingPresses)
+
+  accepting.current = acceptingPresses
 
   useLayoutEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined // set from a wait's start until it unsettles
@@ -77,7 +80,7 @@ export function useSettledWindow(): SettledWindow {
       const othersHeld = [...held].some((other) => other !== press)
 
       pressBeganUnsettled.current =
-        !settledNow.current || (othersHeld && pressBeganUnsettled.current)
+        !settledNow.current || !accepting.current || (othersHeld && pressBeganUnsettled.current)
       held.add(press)
 
       if (pressBeganUnsettled.current) settleAgain()

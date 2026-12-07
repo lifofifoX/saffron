@@ -276,9 +276,9 @@ describe('signing messages', () => {
       const { anchor } = await selectHighPrimary(chain)
       await connect()
 
+      const proof = chain.hold(`/address/${anchor}`)
       const answer = failureOf(call('signMessage', { text: 'Hello' }))
       const requestId = await waitingRequest(2)
-      const proof = chain.hold(`/address/${anchor}`)
       const view = approvalView(requestId)
       try {
         await proof.held

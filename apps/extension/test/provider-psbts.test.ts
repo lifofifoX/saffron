@@ -1,4 +1,4 @@
-import { requestConcurrency } from '@saffron/chain'
+import { requestConcurrency, statsConcurrency } from '@saffron/chain'
 import * as core from '@saffron/core'
 import {
   gapLimit,
@@ -1821,10 +1821,10 @@ describe('refusing', () => {
       pay(transaction, externalAddress, 49_000n)
     })
     const { answer: signed } = await approved('signPsbt', { psbt: spend })
-    const request = call('pushPsbt', { psbt: signed })
-    const requestId = await waitingRequest(page.requests.length + 1)
     invalidateSync()
     lockDuringNextRead()
+    const request = call('pushPsbt', { psbt: signed })
+    const requestId = await waitingRequest(page.requests.length + 1)
     expect(await approvalView(requestId)).toMatchObject({ kind: 'refused', problem: lockedMessage })
     await rejectApproval(requestId)
     expect(await failureOf(request)).toEqual({
@@ -1836,11 +1836,11 @@ describe('refusing', () => {
   it("keeps the site's slot while a window's view reads, even once the page left", async () => {
     const rawtx = await foreignTransactionHex()
     const leaving = new AbortController()
+    const read = chain.hold()
     const asked = providerHandlers
       .pushTx(origin, { options: { rawtx } }, leaving.signal)
       .catch(() => undefined)
     const requestId = await waitingRequest(page.requests.length + 1)
-    const read = chain.hold()
     const view = approvalView(requestId).catch(() => undefined)
 
     await read.held
@@ -2233,13 +2233,16 @@ describe('previous transaction and batch signing fast paths', () => {
     await readPreviousOutputs([cached], 'regtest')
     chain.drop(cachedId)
 
-    const active = Array.from({ length: requestConcurrency }, () =>
+    const active = Array.from({ length: statsConcurrency - 1 }, () =>
       chain.fund(externalAddress, 10_000n),
     )
     const queued = chain.fund(externalAddress, 11_000n)
     const [queuedId] = queued.split(':')
-    // Hold the status responses so the cached parent's existence check can still download its hex.
-    const held = active.map((point) => chain.hold(`tx/${point.split(':')[0]}/status`))
+    // Fill the remaining status slots and leave one hex slot so the cached parent's existence check runs.
+    const heldStatuses = active.map((point) => chain.hold(`tx/${point.split(':')[0]}/status`))
+    const heldHexes = active
+      .slice(0, requestConcurrency - 1)
+      .map((point) => chain.hold(`tx/${point.split(':')[0]}/hex`))
     const missing = chain.hold(`tx/${cachedId}/hex`)
     let failed = false
     const review = readPreviousOutputs([cached, ...active, queued], 'regtest')
@@ -2249,19 +2252,34 @@ describe('previous transaction and batch signing fast paths', () => {
         failed = true
       })
 
-    await Promise.all([missing.held, held[0]?.held])
+    await Promise.all([missing.held, heldStatuses[0]?.held, ...heldHexes.map((read) => read.held)])
     missing.release()
     await new Promise((resolve) => setTimeout(resolve, 0))
     // Give the other workers a chance to take another item while one active read still waits.
-    for (const read of held.slice(1)) read.release()
+    for (const read of [...heldStatuses.slice(1), ...heldHexes]) read.release()
     await new Promise((resolve) => setTimeout(resolve, 0))
     const failedWithActiveRead = failed
-    held[0]?.release()
+    heldStatuses[0]?.release()
     await result
 
     expect.soft(failedWithActiveRead).toBe(false)
     expect(chain.requests).not.toContain(`${esploraUrl}tx/${queuedId}/status`)
     expect(chain.requests).not.toContain(`${esploraUrl}tx/${queuedId}/hex`)
+  })
+
+  it('starts ord output reads as soon as uncached statuses finish while hex downloads are still in flight', async () => {
+    const roots = Array.from({ length: requestConcurrency + 2 }, () =>
+      chain.fund(externalAddress, 10_000n),
+    )
+    const heldHexes = Array.from({ length: requestConcurrency }, () => chain.hold('/hex'))
+    const ordOutputs = chain.hold('/outputs')
+    const reading = readPreviousOutputs(roots, 'regtest', { marketRoots: true })
+
+    await Promise.all([ordOutputs.held, ...heldHexes.map((read) => read.held)])
+    ordOutputs.release()
+    for (const read of heldHexes) read.release()
+
+    expect((await reading).size).toBe(roots.length)
   })
 
   it('stops queued funding downloads when the outspend check finds a spent market root', async () => {

@@ -5,11 +5,13 @@ import {
   type ProviderFailure,
   providerErrorCodes,
 } from '@saffron/provider'
-import { browser } from 'wxt/browser'
-import type { ApprovalOptions, ApprovalView } from '../../shared/approval-types'
+import { type Browser, browser } from 'wxt/browser'
+import type { ApprovalOptions, ApprovalView, ApprovalViewHint } from '../../shared/approval-types'
 import { approvalWindow, besideToolbar } from '../../shared/approval-window'
+import { watchForLock } from '../services/session'
 import { StaleReviewError } from '../services/stale-review'
 import { isTrustedPortal } from '../services/trusted-portals'
+import { isUnlocked } from './connections'
 import { failureOf, heardFailure, rejected } from './site-failures'
 import { isPaused, pausedSiteMessage, pauseSite } from './site-pauses'
 
@@ -26,12 +28,15 @@ export type Approval<Result> = {
   // Every site hears of a broadcast that may have gone out (broadcastUnknownOf).
   reasonsFor: 'any site' | 'trusted portals'
   viewKind?: ApprovalView['kind'] // non-authoritative hint so the window preloads its screen chunk
+  viewHint?: () => ApprovalViewHint | undefined // read after check() for loading-shell shape/badge
   check?: () => Promise<void> // runs once the site holds its slot, and keeps it, before a window opens
   view: () => Promise<ApprovalView>
   perform: (choice: ApprovalChoice) => Promise<Result>
 }
 
 type Outcome = { result: unknown } | { failure: ProviderFailure }
+type LoadedView = { view: ApprovalView; problemCode: ProviderErrorCode }
+type PrefetchedView = { lockedSince: () => boolean; load: Promise<LoadedView> }
 
 type Pending = {
   approval: Approval<unknown>
@@ -46,6 +51,8 @@ type Pending = {
   mayHaveGoneOut: ProviderFailure | null // once an approval's broadcast may have gone out
   loads: Promise<unknown> // the view's loads, one after another
   loading: number
+  viewSequence: number
+  prefetched: PrefetchedView | null // first load started beside openWindow while unlocked
   settle: (outcome: Outcome) => void
 }
 
@@ -96,6 +103,8 @@ export async function requestApproval<Result>(
       mayHaveGoneOut: null,
       loads: Promise.resolve(),
       loading: 0,
+      viewSequence: 0,
+      prefetched: null,
       settle,
     })
   })
@@ -111,13 +120,43 @@ export async function requestApproval<Result>(
   }
 
   if (pending.has(requestId)) {
-    const windowId = await openWindow(requestId, approval.origin, approval.viewKind)
+    const browserWindow = browser.windows
+      .getLastFocused({ windowTypes: ['normal'] })
+      .catch(() => undefined)
+    const lockedSince = watchForLock()
+    let unlocked = false
 
-    if (windowId !== null) {
-      const entry = pending.get(requestId)
+    try {
+      unlocked = await isUnlocked()
+    } catch (error) {
+      pending.delete(requestId)
+      throw error
+    }
 
-      if (entry) entry.windowId = windowId
-      else await closeWindow(windowId)
+    const entry = pending.get(requestId)
+
+    if (entry) {
+      // Overlap chain review with Chrome spawning the popup window and loading its scripts.
+      if (unlocked && !lockedSince()) {
+        const load = beginViewLoad(requestId, entry)
+        load.catch(() => undefined)
+        entry.prefetched = { lockedSince, load }
+      }
+
+      const windowId = await openWindow(
+        requestId,
+        approval.origin,
+        approval.viewKind,
+        approval.viewHint?.(),
+        browserWindow,
+      )
+
+      if (windowId !== null) {
+        const active = pending.get(requestId)
+
+        if (active) active.windowId = windowId
+        else await closeWindow(windowId)
+      }
     }
   }
 
@@ -144,49 +183,85 @@ export class RequestProblem extends ProviderError {
 // Until the latest loads, the window shows no problem, so a reject meanwhile is the user's. Once an
 // approval's broadcast may have gone out, a view loaded again, as after a lock, shows only that: a
 // send's would build another transaction, and approving it would pay twice.
-export async function approvalView(requestId: string): Promise<ApprovalView> {
-  const entry = requirePending(requestId)
-  let problemCode: ProviderErrorCode = providerErrorCodes.invalidParams
-  const load = entry.loads.then(() => {
+function beginViewLoad(requestId: string, entry: Pending): Promise<LoadedView> {
+  const load = entry.loads.then(async (): Promise<LoadedView> => {
     if (pending.get(requestId) !== entry) throw new Error(endedMessage)
 
     const { mayHaveGoneOut } = entry
 
     if (mayHaveGoneOut) throw new RequestProblem(mayHaveGoneOut.message, mayHaveGoneOut.code)
 
-    if (!entry.hidesReads) return holdingSlot(entry.approval.origin, entry.approval.view)
+    const view = !entry.hidesReads
+      ? await holdingSlot(entry.approval.origin, entry.approval.view)
+      : await afterHiddenReads(entry.approval.origin, () => {
+          if (pending.get(requestId) !== entry) throw new Error(endedMessage)
 
-    return afterHiddenReads(entry.approval.origin, () => {
-      if (pending.get(requestId) !== entry) throw new Error(endedMessage)
+          return entry.approval.view()
+        })
 
-      return entry.approval.view()
-    })
+    return { view, problemCode: providerErrorCodes.invalidParams }
   })
 
   entry.loads = load.catch(() => undefined)
   entry.loading += 1
-  entry.problem = null
-  entry.actionProblem = null
-  entry.problemCode = providerErrorCodes.invalidParams
 
-  const view: ApprovalView = await load
-    .catch((error: unknown) => {
+  return load
+    .catch((error: unknown): LoadedView => {
       if (!(error instanceof RequestProblem)) throw error
 
-      problemCode = error.code
-
-      return { kind: 'refused' as const, origin: entry.approval.origin, problem: error.message }
+      return {
+        view: { kind: 'refused', origin: entry.approval.origin, problem: error.message },
+        problemCode: error.code,
+      }
     })
     .finally(() => {
       entry.loading -= 1
     })
+}
 
-  if (entry.loading === 0) {
-    entry.problem = view.problem
-    entry.problemCode = problemCode
+async function reusablePrefetch(prefetched: PrefetchedView | null): Promise<LoadedView | null> {
+  if (!prefetched) return null
+  if (!prefetched.lockedSince()) return prefetched.load
+
+  // A lock during or after prefetch ends that session; once unlocked again, reload fresh.
+  // While still locked, preserve only a mid-read lock refusal (-1004) and never a shown view.
+  if (await isUnlocked()) return null
+
+  const settled = await prefetched.load.catch(() => null)
+  return settled?.problemCode === providerErrorCodes.locked ? settled : null
+}
+
+export async function approvalView(requestId: string): Promise<ApprovalView> {
+  const entry = requirePending(requestId)
+  const sequence = entry.viewSequence + 1
+  const prefetched = entry.prefetched
+
+  entry.viewSequence = sequence
+  entry.prefetched = null
+  entry.problem = null
+  entry.actionProblem = null
+  entry.problemCode = providerErrorCodes.invalidParams
+  entry.loading += 1
+
+  let loaded: LoadedView
+
+  try {
+    // Reuse the view started beside openWindow only within the same unlocked session; its problem
+    // commits here once the window asks for it, so closing before that stays a user rejection.
+    // When there is no prefetch, chain beginViewLoad synchronously before yielding a microtask.
+    const reused =
+      !entry.mayHaveGoneOut && prefetched !== null ? await reusablePrefetch(prefetched) : null
+    loaded = reused ?? (await beginViewLoad(requestId, entry))
+  } finally {
+    entry.loading -= 1
   }
 
-  return view
+  if (entry.loading === 0 && entry.viewSequence === sequence) {
+    entry.problem = loaded.view.problem
+    entry.problemCode = loaded.problemCode
+  }
+
+  return loaded.view
 }
 
 // The action runs before the window closes, so a refusal shows where the user approved.
@@ -194,7 +269,9 @@ export async function approve(requestId: string, choice: ApprovalChoice): Promis
   const entry = requirePending(requestId)
 
   if (entry.performing) throw new Error('Saffron is already working on this request')
-  if (entry.loading > 0) throw new Error('Saffron is still loading this request')
+  if (entry.loading > 0 || entry.prefetched !== null) {
+    throw new Error('Saffron is still loading this request')
+  }
   if (entry.problem) throw new Error(entry.problem)
 
   entry.performing = true
@@ -274,16 +351,17 @@ export function approvalWindowClosed(windowId: number): void {
 async function openWindow(
   requestId: string,
   origin: string,
-  viewKind?: ApprovalView['kind'],
+  viewKind: ApprovalView['kind'] | undefined,
+  viewHint: ApprovalViewHint | undefined,
+  focusedWindow: Promise<Browser.windows.Window | undefined>,
 ): Promise<number | null> {
   const query = new URLSearchParams({
     request: requestId,
     origin,
     ...(viewKind ? { kind: viewKind } : {}),
+    ...(viewHint ? { hint: viewHint } : {}),
   })
-  const browserWindow = await browser.windows
-    .getLastFocused({ windowTypes: ['normal'] })
-    .catch(() => undefined)
+  const browserWindow = await focusedWindow
 
   if (!pending.has(requestId)) return null
 

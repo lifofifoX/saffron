@@ -15,6 +15,7 @@ import {
 import { chainFailure } from '../src/background/provider/site-failures'
 import { pausedSiteMessage, sitePauseMilliseconds } from '../src/background/provider/site-pauses'
 import { siteProblemOf } from '../src/background/provider/site-problems'
+import { createVault, lock, unlock } from '../src/background/services/session'
 import { ChainReadError } from '../src/background/services/site-sync'
 import { siteWindow } from '../src/background/services/site-window'
 import { staleError } from '../src/background/services/stale-review'
@@ -108,8 +109,9 @@ beforeEach(() => {
   })
 })
 
-afterEach(() => {
+afterEach(async () => {
   site.abort()
+  await lock()
   vi.restoreAllMocks()
 })
 
@@ -638,5 +640,118 @@ describe('approval window placement', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+})
+
+describe('preloading the first view beside openWindow', () => {
+  const password = 'correct horse battery staple'
+
+  it('starts view loading before window creation finishes, passes hint, reuses once, and blocks approve until requested', async () => {
+    await createVault(password)
+
+    const createGate = Promise.withResolvers<void>()
+    const createMock = vi.mocked(fakeBrowser.windows.create)
+    const previousCreate = createMock.getMockImplementation()
+    if (!previousCreate) throw new Error('Expected create mock')
+    const openedUrls: URL[] = []
+    let viewCalls = 0
+    const viewStarted = Promise.withResolvers<void>()
+
+    createMock.mockImplementationOnce(async (...args) => {
+      const url = new URL(args[0]?.url as string)
+      openedUrls.push(url)
+      await createGate.promise
+      return previousCreate(...args)
+    })
+
+    const answer = requestApproval(
+      {
+        origin: 'https://market.example',
+        reasonsFor: 'any site',
+        viewKind: 'market-package',
+        viewHint: () => 'listing',
+        view: async () => {
+          viewCalls += 1
+          viewStarted.resolve()
+          return keyView()
+        },
+        perform: async () => 'signed',
+      },
+      site.signal,
+    )
+
+    await viewStarted.promise
+    expect(viewCalls).toBe(1)
+
+    createGate.resolve()
+    const requestId = await waitingRequest()
+
+    expect(openedUrls[0]?.searchParams.get('kind')).toBe('market-package')
+    expect(openedUrls[0]?.searchParams.get('hint')).toBe('listing')
+
+    // Never allow approving before the window has actually requested the prefetched view.
+    await expect(approve(requestId, { walletId: 'seed' })).rejects.toThrow(
+      'Saffron is still loading this request',
+    )
+
+    expect(await approvalView(requestId)).toMatchObject({ kind: 'miniscript-key' })
+    expect(viewCalls).toBe(1)
+
+    await approve(requestId, { walletId: 'seed' })
+    expect(await answer).toBe('signed')
+  })
+
+  it('keeps rejecting before approvalView as a user rejection even when prefetch refused', async () => {
+    await createVault(password)
+
+    const prefetched = Promise.withResolvers<void>()
+    const answer = requestApproval(
+      {
+        origin: 'https://market.example',
+        reasonsFor: 'any site',
+        view: async () => {
+          prefetched.resolve()
+          throw new RequestProblem('Internal refusal reason')
+        },
+        perform: async () => 'done',
+      },
+      site.signal,
+    )
+    const requestId = await waitingRequest()
+
+    await prefetched.promise
+    await rejectApproval(requestId)
+    expect(await failureOf(answer)).toEqual(rejectedInSaffron)
+  })
+
+  it('discards a prefetched view after lock and unlock and loads a fresh one', async () => {
+    await createVault(password)
+
+    let viewCalls = 0
+    const firstDone = Promise.withResolvers<void>()
+    const answer = requestApproval(
+      {
+        origin: 'https://market.example',
+        reasonsFor: 'any site',
+        view: async () => {
+          viewCalls += 1
+          firstDone.resolve()
+          return { ...keyView(), origin: `https://load-${viewCalls}.example` }
+        },
+        perform: async () => 'done',
+      },
+      site.signal,
+    )
+    const requestId = await waitingRequest()
+
+    await firstDone.promise
+    await lock()
+    await unlock(password)
+
+    expect(await approvalView(requestId)).toMatchObject({ origin: 'https://load-2.example' })
+    expect(viewCalls).toBe(2)
+
+    await rejectApproval(requestId)
+    await answer.catch(() => undefined)
   })
 })

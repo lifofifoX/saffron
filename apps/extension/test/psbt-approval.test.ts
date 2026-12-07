@@ -13,9 +13,19 @@ import { firstOutputCount } from '../src/ui/hooks/first-rows'
 import { settleMilliseconds } from '../src/ui/hooks/settled-window'
 import { signPsbtsOnLedger } from '../src/ui/ledger/ledger-device'
 import type { ApprovalActions } from '../src/ui/pages/approve/approval-app'
+import { eagerApprovalThumbnails } from '../src/ui/pages/approve/approval-inscriptions'
 import { MarketApproval } from '../src/ui/pages/approve/market-approval'
 import { PsbtApproval } from '../src/ui/pages/approve/psbt-approval'
-import { buttonNamed, click, noticesIn, positionOf, screen, serve, show } from './popup-render'
+import {
+  buttonNamed,
+  click,
+  mountBelowTheFold,
+  noticesIn,
+  positionOf,
+  screen,
+  serve,
+  show,
+} from './popup-render'
 
 vi.mock('../src/ui/ledger/ledger-device', () => ({ signPsbtsOnLedger: vi.fn() }))
 
@@ -938,5 +948,53 @@ describe('market package reviews', () => {
     expect(section('Inscription')?.textContent).toContain('HTML')
     expect(section('Inscription')?.textContent).not.toContain(single.outpoint)
     expect(noticesIn(screen())).toHaveLength(0)
+  })
+
+  it('eagerly frames only the first four listing thumbnails and leaves the rest lazy', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() => new Promise<Response>(() => undefined))
+
+    mountBelowTheFold(true)
+
+    try {
+      const assets = Array.from({ length: eagerApprovalThumbnails + 2 }, (_, index) => {
+        const id = `${index.toString(16).padStart(64, '0')}i0`
+
+        return {
+          ...asset,
+          outpoint: `${index.toString(16).padStart(64, '0')}:0`,
+          sellingWallet: null,
+          value: '546',
+          inscriptions: [
+            {
+              id,
+              number: index + 1,
+              contentType: 'image/png',
+              contentUrl: `http://ord/content/${id}`,
+            },
+          ],
+        }
+      })
+
+      await showMarket({
+        operation: 'listing',
+        warnings: [],
+        assets,
+        payouts: assets.map(() => ({ address: buyer, value: '10000' })),
+      })
+
+      expect(screen().querySelectorAll('iframe')).toHaveLength(eagerApprovalThumbnails)
+    } finally {
+      mountBelowTheFold(false)
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('shows the Listing header badge when every PSBT in a direct request is a listing', async () => {
+    await showListings([listing()])
+
+    expect(textOf('approval-wallet')).toBe('first')
+    expect(screen().textContent).toContain('Listing')
   })
 })

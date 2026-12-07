@@ -240,8 +240,10 @@ describe('signInToPortal', () => {
     expect((await loadSettings()).trustedPortals).toEqual([])
 
     const answer = call('signInToPortal', { challenge: challenge(Date.now(), origin) }, origin)
+    const signInId = await waitingRequest(2)
 
-    await approve(await waitingRequest(2), { walletId })
+    await approvalView(signInId)
+    await approve(signInId, { walletId })
     await answer
 
     expect((await loadSettings()).trustedPortals).toEqual([origin])
@@ -1054,6 +1056,7 @@ describe('proveMiniscriptHandoff', () => {
     const answer = call('setUpMiniscriptWallet', { walletId: wallet.id }, portalUrl)
     const requestId = await waitingRequest()
 
+    await approvalView(requestId)
     await approve(requestId, { walletId: wallet.id })
 
     const { handoff } = (await answer) as { handoff: string }

@@ -757,7 +757,7 @@ describe('signMiniscriptTransaction', () => {
     const requestId = await waitingRequest()
 
     await expect(approve(requestId, { walletId: parentWalletId })).rejects.toThrow(
-      "Saffron can't sign this transaction",
+      'Saffron is still loading this request',
     )
 
     await rejectApproval(requestId)

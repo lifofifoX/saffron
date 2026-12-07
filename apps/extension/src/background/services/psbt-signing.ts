@@ -127,7 +127,7 @@ const maximumOtherTransactions = 100
 // Every input's coin, when each input a request asks Saffron to sign is a listing
 // (SINGLE|ANYONECANPAY), and each input is when it names none; null otherwise. The inputs it
 // leaves unsigned are read too, so a coin of the wallet's among them is still told apart.
-function listingOutpoints(requests: readonly SitePsbtRequest[]): string[] | null {
+export function listingOutpoints(requests: readonly SitePsbtRequest[]): string[] | null {
   const outpoints: string[] = []
 
   for (const { psbt, transaction = readPsbt(psbt), toSign } of requests) {
@@ -612,76 +612,6 @@ export async function readPreviousValues(
 type SuppliedParentOutputs =
   SitePsbt['suppliedParents'] extends ReadonlyMap<string, infer Value> ? Value : never
 
-async function readTransactionOutputs(
-  esplora: EsploraClient,
-  txid: string,
-  inputs: readonly { outpoint: string; vout: number }[],
-  cached: ReadonlyMap<number, CheckedOutput> | undefined,
-  supplied: SuppliedParentOutputs | undefined,
-  startedGeneration: number,
-  onStatus?: (status: EsploraTransactionStatus) => void,
-): Promise<{
-  outputs: ReadonlyMap<number, CheckedOutput>
-  blockHeight: number | null
-  unpublished: boolean
-}> {
-  const readDecoded = () =>
-    esplora.decodedTransaction(txid).catch((error: unknown) => {
-      if (error instanceof ChainRequestError && error.status === 404) return null
-      return rethrowAsChainRead(error)
-    })
-
-  let status: EsploraTransactionStatus
-  let decoded: Awaited<ReturnType<typeof readDecoded>> = null
-
-  if (cached) {
-    status = await esplora.transactionStatus(txid).catch(rethrowAsChainRead)
-    onStatus?.(status)
-
-    if (status.confirmed) {
-      return { outputs: cached, blockHeight: status.blockHeight, unpublished: false }
-    }
-
-    // tx/<txid>/status returns confirmed: false even for unknown txids, so unconfirmed reads still
-    // confirm existence through tx/<txid>/hex.
-    decoded = await readDecoded()
-  } else {
-    ;[status, decoded] = await Promise.all([
-      esplora.transactionStatus(txid).then((resolved) => {
-        onStatus?.(resolved)
-        return resolved
-      }, rethrowAsChainRead),
-      readDecoded(),
-    ])
-  }
-
-  if (!decoded) {
-    if (status.confirmed) {
-      rethrowAsChainRead(new Error(`Esplora confirmed ${txid} but returned no transaction hex`))
-    }
-    if (!supplied) {
-      throw new Error(
-        `This PSBT spends a coin of ${txid}, which isn't on the network yet, so Saffron can't check it.`,
-      )
-    }
-  }
-
-  const outputs = new Map<number, CheckedOutput>()
-
-  for (const { outpoint, vout } of inputs) {
-    const raw = decoded ? vout < decoded.outputsLength && decoded.getOutput(vout) : supplied?.[vout]
-    if (!raw) throw new Error(`${outpoint} doesn't exist`)
-
-    const output: CheckedOutput = decoded
-      ? { ...verifiedPreviousOutput(raw), coinbase: isCoinbaseTransaction(decoded) }
-      : verifiedPreviousOutput(raw)
-    outputs.set(vout, output)
-    if (decoded) rememberTransactionOutput(outpoint, output, startedGeneration)
-  }
-
-  return { outputs, blockHeight: status.blockHeight, unpublished: !decoded }
-}
-
 type PreviousOutputOptions = {
   marketRoots?: boolean
   suppliedParents?: SitePsbt['suppliedParents']
@@ -821,34 +751,114 @@ async function loadPreviousOutputs(
     }
   }
 
-  const readGroup = async ({ txid, inputs, cached }: GroupedEntry) => {
-    const { outputs, blockHeight, unpublished } = await readTransactionOutputs(
-      esplora,
-      txid,
-      inputs,
-      cached,
-      marketRoots ? undefined : suppliedParents?.get(txid),
-      startedGeneration,
-      (status) => recordStatus(txid, inputs, status),
-    )
+  const allEntries = [...cachedEntries, ...uncachedEntries]
+  const statuses = new Map<string, EsploraTransactionStatus>()
+  const decodedOutputs = new Map<string, ReadonlyMap<number, CheckedOutput> | null>()
 
-    for (const { outpoint, vout, position } of inputs) {
+  const readDecodedOutputs = async (
+    txid: string,
+    inputs: readonly { outpoint: string; vout: number }[],
+  ): Promise<ReadonlyMap<number, CheckedOutput> | null> => {
+    const decoded = await esplora.decodedTransaction(txid).catch((error: unknown) => {
+      if (error instanceof ChainRequestError && error.status === 404) return null
+      return rethrowAsChainRead(error)
+    })
+
+    if (!decoded) return null
+
+    // Extract only the referenced outputs so the decoded transaction and witnesses are freed early.
+    const outputs = new Map<number, CheckedOutput>()
+    const coinbase = isCoinbaseTransaction(decoded)
+
+    for (const { outpoint, vout } of inputs) {
+      const raw = vout < decoded.outputsLength && decoded.getOutput(vout)
+      if (!raw) throw new Error(`${outpoint} doesn't exist`)
+
+      const output: CheckedOutput = { ...verifiedPreviousOutput(raw), coinbase }
+      outputs.set(vout, output)
+      rememberTransactionOutput(outpoint, output, startedGeneration)
+    }
+
+    return outputs
+  }
+
+  const finishEntry = (entry: GroupedEntry) => {
+    const status = statuses.get(entry.txid)
+    if (!status) return
+
+    let outputs: ReadonlyMap<number, CheckedOutput>
+    let unpublished = false
+
+    if (entry.cached && status.confirmed) {
+      outputs = entry.cached
+    } else {
+      if (!decodedOutputs.has(entry.txid)) return
+
+      const extracted = decodedOutputs.get(entry.txid) ?? null
+
+      if (extracted) {
+        outputs = extracted
+      } else {
+        if (status.confirmed) {
+          rethrowAsChainRead(
+            new Error(`Esplora confirmed ${entry.txid} but returned no transaction hex`),
+          )
+        }
+
+        const supplied = marketRoots ? undefined : suppliedParents?.get(entry.txid)
+        if (!supplied) {
+          throw new Error(
+            `This PSBT spends a coin of ${entry.txid}, which isn't on the network yet, so Saffron can't check it.`,
+          )
+        }
+
+        const fallback = new Map<number, CheckedOutput>()
+        for (const { outpoint, vout } of entry.inputs) {
+          const raw = supplied[vout]
+          if (!raw) throw new Error(`${outpoint} doesn't exist`)
+          fallback.set(vout, verifiedPreviousOutput(raw))
+        }
+        outputs = fallback
+        unpublished = true
+      }
+    }
+
+    for (const { outpoint, vout, position } of entry.inputs) {
       const output = outputs.get(vout)
-
       if (!output) throw new Error(`${outpoint} doesn't exist`)
 
       coins[position] = {
-        txid,
+        txid: entry.txid,
         vout,
         outpoint,
         value: output.amount,
         scriptPubKey: output.scriptPubKey,
-        blockHeight,
+        blockHeight: status.blockHeight,
         unpublished,
         coinbase: output.coinbase,
       }
     }
   }
+
+  const readStatus = async (entry: GroupedEntry) => {
+    const status = await esplora.transactionStatus(entry.txid).catch(rethrowAsChainRead)
+    statuses.set(entry.txid, status)
+    recordStatus(entry.txid, entry.inputs, status)
+
+    // tx/<txid>/status returns confirmed: false even for unknown txids, so unconfirmed cached
+    // entries still confirm existence through tx/<txid>/hex (sharing the hex download gate).
+    if (entry.cached && !status.confirmed) {
+      decodedOutputs.set(entry.txid, await readDecodedOutputs(entry.txid, entry.inputs))
+    }
+
+    finishEntry(entry)
+  }
+
+  const readHex = async (entry: GroupedEntry) => {
+    decodedOutputs.set(entry.txid, await readDecodedOutputs(entry.txid, entry.inputs))
+    finishEntry(entry)
+  }
+
   async function requireUnspentRoots() {
     const spenders = await esplora.outputSpenders(outpoints).catch(rethrowAsChainRead)
     if (outpoints.some((outpoint) => spenders.get(outpoint) !== null)) {
@@ -856,10 +866,11 @@ async function loadPreviousOutputs(
     }
   }
 
-  // Cached entries start with a small status read. Any hex they need shares the download limit.
+  // Run tiny status checks at statsConcurrency independently of full hex downloads so ord reads
+  // start as soon as statuses finish, even on multi-item uncached listings.
   await Promise.all([
-    mapWithConcurrency(cachedEntries, statsConcurrency, readGroup),
-    mapWithConcurrency(uncachedEntries, requestConcurrency, readGroup),
+    mapWithConcurrency(allEntries, statsConcurrency, readStatus),
+    mapWithConcurrency(uncachedEntries, requestConcurrency, readHex),
     marketRoots ? requireUnspentRoots() : null,
   ])
 

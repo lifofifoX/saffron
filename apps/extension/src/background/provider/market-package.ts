@@ -62,11 +62,11 @@ export async function reviewForMarket(
       trackRead(() => marketAccount(wallet, origin)),
       trackRead(() =>
         roots
-          ? readMarketListingCoins(record, network, roots)
+          ? readMarketListingCoins(record, network, roots, trackRead)
           : siteSync(record, network, maximumSyncAgeMilliseconds),
       ),
       roots,
-      listing ? trackRead(() => recordPaidQuotes(wallet, quoted)) : null,
+      listing ? trackRead(() => recordPaidQuotes(wallet, quoted, trackRead)) : null,
     ])
   })
   const [state, pending] = await Promise.all([

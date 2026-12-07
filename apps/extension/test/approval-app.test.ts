@@ -4,12 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { sessionKeys } from '../src/shared/storage-keys'
 import type { RemoteAppState } from '../src/shared/wallet-types'
+import { settleMilliseconds } from '../src/ui/hooks/settled-window'
 import { startPage } from '../src/ui/page-start'
 import { ApprovalApp } from '../src/ui/pages/approve/approval-app'
 import { askForApprovalView, cancelAskedApprovalView } from '../src/ui/pages/approve/early-view'
 import { appState } from '../src/ui/stores/app'
 import { cancelAskedAppState } from '../src/ui/stores/early-state'
 import {
+  buttonNamed,
   menuItemNamed,
   remoteWalletState,
   screen,
@@ -106,6 +108,154 @@ describe('an approval window loading its view', () => {
         payload: { requestId: 'request', pauseSite: true },
       }),
     )
+  })
+
+  it('pins the active wallet bar, Listing badge and skeleton cards for a listing hint', async () => {
+    const state = remoteWalletState()
+    serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+
+      return 'hold'
+    })
+
+    appState.value = { ...state, snapshot: null }
+    await show(
+      h(ApprovalApp, {
+        requestId: 'request',
+        origin: 'https://ord.net',
+        initialKind: 'market-package',
+        initialHint: 'listing',
+      }),
+    )
+    await settle()
+
+    expect(screen().querySelector('[data-testid="approval-wallet"]')?.textContent).toBe('first')
+    expect(screen().querySelector('h1')?.textContent).toBe('Reviewing listing')
+    expect(screen().textContent).toContain('Listing')
+    expect(screen().querySelector('[data-testid="approval-origin"]')?.textContent).toBe(
+      'https://ord.net',
+    )
+    expect(screen().querySelector('[data-testid="approval-loading"]')).not.toBeNull()
+    expect(buttonNamed('Sign listing')).toBeUndefined()
+  })
+
+  it('counts time settled while loading, resets on clicks during loading, and resets after locking', async () => {
+    const listingView = {
+      kind: 'market-package' as const,
+      operation: 'listing' as const,
+      warnings: [],
+      origin: 'https://ord.net',
+      network: 'regtest' as const,
+      walletId: 'first',
+      walletName: 'Main',
+      assets: [
+        {
+          sellingWallet: null,
+          outpoint: `${'ab'.repeat(32)}:0`,
+          address: 'bcrt1pordinals',
+          value: '546',
+          inscriptions: [{ id: `${'ab'.repeat(32)}i0`, number: 42 }],
+        },
+      ],
+      payouts: [{ address: 'bcrt1qpayout', value: '50000' }],
+      outputs: [],
+      walletsPastRestoreWindow: [],
+      fee: '0',
+      feeRate: 0,
+      leaving: '0',
+      problem: null,
+    }
+
+    // Preload MarketApproval before faking timers so dynamic import resolves cleanly.
+    let state = remoteWalletState()
+    const { held } = serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+
+      return 'hold'
+    })
+
+    appState.value = { ...state, snapshot: null }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await show(
+      h(ApprovalApp, {
+        requestId: 'request',
+        origin: 'https://ord.net',
+        initialKind: 'market-package',
+        initialHint: 'listing',
+      }),
+    )
+    await vi.dynamicImportSettled()
+
+    // Window stays motionless and untouched for the full settle duration while reading the chain.
+    const flushMicrotasks = async () => {
+      for (let step = 0; step < 6; step += 1) await Promise.resolve()
+    }
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(settleMilliseconds)
+    })
+    await act(async () => {
+      held
+        .find(({ request }) => request.operation === 'approval.view')
+        ?.respond({
+          ok: true,
+          result: listingView,
+        })
+      await flushMicrotasks()
+    })
+
+    expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('false')
+
+    // Locking and unlocking resets the settle wait even when the reloaded view lands at once.
+    state = lockedState()
+    await fakeBrowser.storage.session.remove(sessionKeys.dataKey)
+    await act(flushMicrotasks)
+    state = remoteWalletState()
+    await fakeBrowser.storage.session.set({ [sessionKeys.dataKey]: 'next-key' })
+    await act(flushMicrotasks)
+    await act(async () => {
+      held.at(-1)?.respond({ ok: true, result: listingView })
+      await flushMicrotasks()
+    })
+    expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('true')
+
+    // A click while loading (even after settleMilliseconds) restarts the full wait.
+    await show(null)
+    const second = serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+
+      return 'hold'
+    })
+    await show(
+      h(ApprovalApp, {
+        requestId: 'request-2',
+        origin: 'https://ord.net',
+        initialKind: 'market-package',
+        initialHint: 'listing',
+      }),
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(settleMilliseconds)
+      window.dispatchEvent(new window.Event('pointerdown'))
+      second.held
+        .find(({ request }) => request.operation === 'approval.view')
+        ?.respond({
+          ok: true,
+          result: listingView,
+        })
+      await flushMicrotasks()
+    })
+    expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('true')
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(settleMilliseconds - 1)
+    })
+    expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('true')
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('false')
   })
 })
 

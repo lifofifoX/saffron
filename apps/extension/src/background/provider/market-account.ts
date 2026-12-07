@@ -1,3 +1,4 @@
+import type { TrackChainRead } from '@saffron/chain'
 import {
   carriesInscriptions,
   gapLimit,
@@ -137,10 +138,14 @@ function startReviewSync({ record, network }: ConnectedWallet): void {
 // A listing pays only quoted addresses no payment has reached, so its review asks Esplora which
 // of them one reached since the last sync and records those used: the review refuses a package
 // that pays one, and the next quote skips them.
-export async function recordPaidQuotes(wallet: ConnectedWallet, state: AccountState) {
+export async function recordPaidQuotes(
+  wallet: ConnectedWallet,
+  state: AccountState,
+  trackRead?: TrackChainRead,
+) {
   const [addresses, { esplora }] = await Promise.all([
     walletAddresses(wallet.record, networks[wallet.network]),
-    chainClients(wallet.network),
+    chainClients(wallet.network, trackRead),
   ])
   const quoted = marketReceiveWindow(state, addresses)
   const paid = await esplora.usedAddresses(quoted).catch(rethrowAsChainRead)
