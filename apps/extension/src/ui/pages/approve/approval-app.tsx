@@ -5,10 +5,11 @@ import { useLayoutEffect, useState } from 'preact/hooks'
 import { browser } from 'wxt/browser'
 import { OperationError } from '../../../messaging/client'
 import { approvalPortName } from '../../../provider/provider-messages'
-import type {
-  ApprovalOptions,
-  ApprovalView,
-  ApprovalViewHint,
+import {
+  type ApprovalOptions,
+  type ApprovalView,
+  type ApprovalViewHint,
+  approvalViewHints,
 } from '../../../shared/approval-types'
 import { watchLock } from '../../session/lock'
 import { watchUserActivity } from '../../session/user-activity'
@@ -164,10 +165,6 @@ function isApprovalKind(value: string | null | undefined): value is ApprovalView
   return typeof value === 'string' && Object.hasOwn(approvalLoaders, value)
 }
 
-function isApprovalHint(value: string | null | undefined): value is ApprovalViewHint {
-  return value === 'listing' || value === 'purchase'
-}
-
 export function preloadApprovalScreen(kind: string | null | undefined): void {
   if (isApprovalKind(kind)) loadApprovalScreen(kind).catch(() => undefined)
 }
@@ -190,7 +187,7 @@ export function ApprovalApp({
   const state = appState.value
   const unlocked = Boolean(state?.vault.unlocked)
   const loadingKind = isApprovalKind(initialKind) ? initialKind : null
-  const loadingHint = isApprovalHint(initialHint) ? initialHint : null
+  const loadingHint = approvalViewHints.find((hint) => hint === initialHint) ?? null
 
   // Both loads start as the window mounts and as the state lands, not a paint later, which an
   // effect waits for: a view asked for as the window opened is drawn by the first paint it can be.

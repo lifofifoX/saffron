@@ -125,7 +125,10 @@ export async function signPsbtsForSite(
       origin,
       reasonsFor: 'any site',
       viewKind: 'sign-psbt',
-      viewHint: () => ((listing()?.length ?? 0) > 0 ? 'listing' : undefined),
+      viewHint: () => {
+        if (!listing()?.length) return undefined
+        return calls.length > 1 ? 'listing-batch' : 'listing'
+      },
       check: async () => {
         calls = readCalls()
         cachedListing = undefined

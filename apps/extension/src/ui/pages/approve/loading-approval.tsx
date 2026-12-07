@@ -7,7 +7,7 @@ import { errorMessage } from '../../stores/app'
 import { ApprovalHeader } from './approval-layout'
 import { RejectButton } from './reject-button'
 
-type ShellKind = 'listing' | 'psbt-listing' | 'summary' | 'message' | 'generic'
+type ShellKind = 'listing' | 'psbt-listing' | 'listing-batch' | 'summary' | 'message' | 'generic'
 
 type LoadingShell = {
   title: string
@@ -40,12 +40,12 @@ function shellFor(
       }
       return { title: 'Reviewing request', usesWalletBar: true, body: 'summary' }
     case 'sign-psbt':
-      if (hint === 'listing') {
+      if (hint === 'listing' || hint === 'listing-batch') {
         return {
-          title: 'Reviewing listing',
+          title: hint === 'listing-batch' ? 'Reviewing listings' : 'Reviewing listing',
           badge: 'Listing',
           usesWalletBar: true,
-          body: 'psbt-listing',
+          body: hint === 'listing-batch' ? hint : 'psbt-listing',
         }
       }
       return { title: 'Reviewing transaction', usesWalletBar: true, body: 'summary' }
@@ -116,10 +116,7 @@ export function LoadingApproval({
         {/* Reject stays in its permanent left cell; the right cell holds a quiet button silhouette. */}
         <div class="grid grid-cols-2 gap-2">
           <RejectButton loading={working} onReject={rejectRequest} />
-          <span
-            aria-hidden="true"
-            class="block h-10 rounded-full bg-accent-soft motion-safe:animate-pulse"
-          />
+          <span aria-hidden="true" class="block h-10 rounded-full bg-accent-soft" />
         </div>
       </footer>
     </div>
@@ -127,7 +124,7 @@ export function LoadingApproval({
 }
 
 function LoadingBody({ body }: { body: ShellKind }) {
-  if (body === 'listing' || body === 'psbt-listing') {
+  if (body === 'listing' || body === 'psbt-listing' || body === 'listing-batch') {
     const payout = (
       <div class={groupClass} aria-hidden="true" data-loading-section="payout">
         <div class="px-3.5 py-3">
@@ -159,9 +156,10 @@ function LoadingBody({ body }: { body: ShellKind }) {
       </div>
     )
 
-    if (body === 'psbt-listing') {
+    if (body !== 'listing') {
       return (
         <>
+          {body === 'listing-batch' && <SummaryRows />}
           {asset}
           <div class="flex flex-col gap-2" aria-hidden="true" data-loading-section="payout">
             <span class={`h-3.5 w-10 ${placeholderClass}`} />
@@ -195,20 +193,7 @@ function LoadingBody({ body }: { body: ShellKind }) {
             <span class={`h-3.5 w-28 ${placeholderClass}`} />
           </div>
         </div>
-        <div class="flex flex-col gap-2" aria-hidden="true">
-          <span class={`h-3.5 w-20 ${placeholderClass}`} />
-          <div class={`flex flex-col divide-y divide-line ${groupClass}`}>
-            {[0, 1].map((row) => (
-              <div key={row} class="flex flex-col gap-1.5 px-3.5 py-3">
-                <div class="flex items-center justify-between gap-3">
-                  <span class={`h-3.5 w-28 ${placeholderClass}`} />
-                  <span class={`h-3.5 w-20 ${placeholderClass}`} />
-                </div>
-                <span class={`h-3 w-4/5 ${placeholderClass}`} />
-              </div>
-            ))}
-          </div>
-        </div>
+        <SummaryRows />
       </>
     )
   }
@@ -234,6 +219,25 @@ function LoadingBody({ body }: { body: ShellKind }) {
       <span class={`h-4 w-3/5 ${placeholderClass}`} />
       <span class={`h-3.5 w-full ${placeholderClass}`} />
       <span class={`h-3.5 w-4/5 ${placeholderClass}`} />
+    </div>
+  )
+}
+
+function SummaryRows() {
+  return (
+    <div class="flex flex-col gap-2" aria-hidden="true" data-loading-section="summary">
+      <span class={`h-3.5 w-20 ${placeholderClass}`} />
+      <div class={`flex flex-col divide-y divide-line ${groupClass}`}>
+        {[0, 1].map((row) => (
+          <div key={row} class="flex flex-col gap-1.5 px-3.5 py-3">
+            <div class="flex items-center justify-between gap-3">
+              <span class={`h-3.5 w-28 ${placeholderClass}`} />
+              <span class={`h-3.5 w-20 ${placeholderClass}`} />
+            </div>
+            <span class={`h-3 w-4/5 ${placeholderClass}`} />
+          </div>
+        ))}
+      </div>
     </div>
   )
 }

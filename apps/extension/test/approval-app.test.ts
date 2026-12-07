@@ -146,23 +146,33 @@ describe('an approval window loading its view', () => {
       ),
     ).toEqual(['payout', 'asset'])
     expect(buttonNamed('Sign listing')).toBeUndefined()
+  })
 
-    // Direct PSBT listings show Lists before For, matching PsbtApproval's section order.
+  it.each([
+    ['listing', ['asset', 'payout']],
+    ['listing-batch', ['summary', 'asset', 'payout']],
+  ] as const)('matches the direct PSBT review section order for %s', async (hint, sections) => {
+    const state = remoteWalletState()
+    serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+      return 'hold'
+    })
+
+    appState.value = { ...state, snapshot: null }
     await show(
       h(ApprovalApp, {
         requestId: 'request-psbt',
         origin: 'https://ord.net',
         initialKind: 'sign-psbt',
-        initialHint: 'listing',
+        initialHint: hint,
       }),
     )
     await settle()
     expect(
-      [
-        ...(screen().querySelectorAll('[data-testid="approval-loading"] [data-loading-section]') ??
-          []),
-      ].map((node) => node.getAttribute('data-loading-section')),
-    ).toEqual(['asset', 'payout'])
+      [...screen().querySelectorAll('[data-testid="approval-loading"] [data-loading-section]')].map(
+        (node) => node.getAttribute('data-loading-section'),
+      ),
+    ).toEqual(sections)
   })
 
   it('starts the settle wait when the review appears, tracks presses and blur during loading, and resets after locking', async () => {

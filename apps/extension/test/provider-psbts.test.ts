@@ -2968,6 +2968,25 @@ describe('a listing reviewed against its own coins', () => {
     expect(chain.requests.slice(before)).toEqual([])
   })
 
+  it('opens the single or batch listing shell for the number of PSBTs in signPsbts', async () => {
+    const address = await ordinalsAddress()
+    const payout = await paymentAddress('receive', 1)
+    const first = listingOf(await coin(chain.fund(address, 2_000n)), payout)
+    const second = listingOf(await coin(chain.fund(address, 3_000n)), payout)
+    const create = vi.mocked(fakeBrowser.windows.create)
+    const before = create.mock.calls.length
+
+    for (const psbts of [[first], [first, second]]) {
+      const { view } = await approved('signPsbts', { psbts })
+      expect(view.kind).toBe('sign-psbt')
+    }
+
+    const hints = create.mock.calls
+      .slice(before)
+      .map(([data]) => new URL(String(data?.url)).searchParams.get('hint'))
+    expect(hints).toEqual(['listing', 'listing-batch'])
+  })
+
   it('reuses the listing outpoints scanned for the popup hint when the sync is stale', async () => {
     const outpoint = chain.fund(await ordinalsAddress(0), 2_000n)
     chain.inscribe(outpoint, fakeInscriptionId('reused listing hint'))
