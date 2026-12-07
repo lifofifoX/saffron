@@ -10,7 +10,6 @@ import type {
   LedgerSignatures,
 } from '../src/shared/approval-types'
 import { firstOutputCount } from '../src/ui/hooks/first-rows'
-import { settleMilliseconds } from '../src/ui/hooks/settled-window'
 import { signPsbtsOnLedger } from '../src/ui/ledger/ledger-device'
 import type { ApprovalActions } from '../src/ui/pages/approve/approval-app'
 import { eagerApprovalThumbnails } from '../src/ui/pages/approve/approval-inscriptions'
@@ -180,7 +179,6 @@ beforeEach(() => {
 
 afterEach(async () => {
   await show(null)
-  vi.useRealTimers()
 })
 
 describe('a listing’s window', () => {
@@ -681,11 +679,10 @@ describe('a window of several PSBTs', () => {
 
 describe('a Ledger wallet’s window', () => {
   it('signs on the Ledger, saying which pass it is on, then approves with the signatures', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-
     const passDone = Promise.withResolvers<void>()
+    const approved = Promise.withResolvers<void>()
     const signatures: LedgerSignatures = { kind: 'psbts', psbts: [[]] }
-    const approve = vi.fn(noAction)
+    const approve = vi.fn(async () => approved.resolve())
 
     vi.mocked(signPsbtsOnLedger).mockImplementation(async (_approval, passStarted) => {
       passStarted(0, 'ordinals', 0, 1)
@@ -700,18 +697,14 @@ describe('a Ledger wallet’s window', () => {
       { network: 'regtest', keys: ledgerKeys, psbts: [{ psbtBase64: '', lanes: ['ordinals'] }] },
       approve,
     )
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(settleMilliseconds)
-      window.dispatchEvent(new window.Event('pointerdown'))
-      buttonNamed('Sign on Ledger')?.dispatchEvent(new window.Event('click'))
-    })
+    await click(buttonNamed('Sign on Ledger'))
 
     expect(screen().textContent).toContain('Check the PSBT on your Ledger and approve it')
     expect(approve).not.toHaveBeenCalled()
 
     await act(async () => {
       passDone.resolve()
-      await vi.advanceTimersByTimeAsync(0)
+      await approved.promise
     })
 
     expect(approve).toHaveBeenCalledWith('first', { ledger: signatures })
@@ -719,15 +712,8 @@ describe('a Ledger wallet’s window', () => {
   })
 
   it('starts the device only while the end of the request is on screen', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     vi.mocked(signPsbtsOnLedger).mockReset()
     vi.mocked(signPsbtsOnLedger).mockResolvedValue({ kind: 'psbts', psbts: [[]] })
-
-    const clickSign = () =>
-      act(async () => {
-        window.dispatchEvent(new window.Event('pointerdown'))
-        buttonNamed('Sign on Ledger')?.dispatchEvent(new window.Event('click'))
-      })
 
     await showListings([listing()], [], {
       network: 'regtest',
@@ -741,17 +727,14 @@ describe('a Ledger wallet’s window', () => {
 
     // linkedom lays nothing out, so the request is given a height past its window's.
     Object.assign(area, { scrollHeight: 2_000, clientHeight: 500, scrollTop: 0 })
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(settleMilliseconds)
-    })
-    await clickSign()
+    await click(buttonNamed('Sign on Ledger'))
     expect(signPsbtsOnLedger).not.toHaveBeenCalled()
 
     Object.assign(area, { scrollTop: 1_500 })
     await act(() => {
       area.dispatchEvent(new window.Event('scroll'))
     })
-    await clickSign()
+    await click(buttonNamed('Sign on Ledger'))
     expect(signPsbtsOnLedger).toHaveBeenCalledTimes(1)
   })
 })

@@ -2,7 +2,6 @@ import { h } from 'preact'
 import { act } from 'preact/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { scrollToEndMessage } from '../src/ui/hooks/review-end'
-import { settleMilliseconds } from '../src/ui/hooks/settled-window'
 import { ApprovalLayout } from '../src/ui/pages/approve/approval-layout'
 import {
   buttonLabelled,
@@ -13,11 +12,10 @@ import {
   menuItemNamed,
   resized,
   screen,
+  click as semanticClick,
   show,
   toggleMenu,
 } from './popup-render'
-
-type WindowMeasure = 'screenX' | 'screenY' | 'outerWidth' | 'outerHeight'
 
 const noAction = async () => undefined
 
@@ -29,50 +27,51 @@ function approveButton(): HTMLButtonElement {
   return button as HTMLButtonElement
 }
 
-// Off, though still in the tab order, until the window settles.
 function approveIsOn(): boolean {
   return approveButton().getAttribute('aria-disabled') !== 'true'
 }
 
-async function windowEvent(name: 'blur' | 'focus' | 'pointerdown' | 'pointerup'): Promise<void> {
+// linkedom supplies a plain Event, so add the fields Chrome sends to a button on a pointer press.
+async function pointer(type: string, properties: Partial<PointerEvent> = {}): Promise<void> {
   await act(() => {
-    window.dispatchEvent(new window.Event(name))
+    approveButton().dispatchEvent(
+      Object.assign(new window.Event(type, { bubbles: true, cancelable: true }), {
+        button: 0,
+        buttons: type === 'pointerdown' ? 1 : 0,
+        isPrimary: true,
+        pointerType: 'mouse',
+        pointerId: 1,
+        detail: type === 'click' ? 1 : 0,
+        ...properties,
+      }),
+    )
   })
 }
 
-// linkedom has no KeyboardEvent, so the key rides on a plain event.
-async function press(key: string, repeat = false): Promise<void> {
-  await act(() => {
-    window.dispatchEvent(Object.assign(new window.Event('keydown'), { key, repeat }))
-  })
+async function move(): Promise<void> {
+  await pointer('pointermove', { movementX: 8 })
 }
 
-async function release(key: string): Promise<void> {
-  await act(() => {
-    window.dispatchEvent(Object.assign(new window.Event('keyup'), { key }))
-  })
+async function pressAndClick(): Promise<void> {
+  await pointer('pointerdown')
+  await pointer('pointerup')
+  await pointer('click')
 }
 
 async function click(): Promise<void> {
-  await windowEvent('pointerdown')
-  await clickApprove()
+  await move()
+  await pressAndClick()
 }
 
-async function clickApprove(): Promise<void> {
+async function keyEvent(type: 'keydown' | 'keyup', key: string, repeat = false): Promise<Event> {
+  const event = Object.assign(new window.Event(type, { bubbles: true, cancelable: true }), {
+    key,
+    repeat,
+  })
   await act(() => {
-    approveButton().dispatchEvent(new window.Event('click'))
+    approveButton().dispatchEvent(event)
   })
-}
-
-// Another extension moving or resizing the window, which no event tells the page of.
-function changeWindow(measure: WindowMeasure, pixels: number): void {
-  Object.assign(window, { [measure]: window[measure] + pixels })
-}
-
-async function waitFor(milliseconds: number): Promise<void> {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(milliseconds)
-  })
+  return event
 }
 
 async function showLayout(
@@ -119,10 +118,9 @@ function asksToScroll(): boolean {
   )
 }
 
-// A request taller than its window, at its top, once the window has settled.
+// A request taller than its window, at its top.
 async function showLongRequest(approve = noAction, reject = noAction): Promise<void> {
   await showLayout(undefined, approve, reject)
-  await waitFor(settleMilliseconds)
   measure({ scrollHeight: 2_000, clientHeight: 500 })
   await scrollTo(0)
 }
@@ -134,122 +132,139 @@ beforeEach(() => {
 afterEach(async () => {
   await show(null)
   vi.useRealTimers()
-  Reflect.deleteProperty(document, 'hidden')
 })
 
 describe('the approval window', () => {
-  it('waits while the user keeps clicking, so lured fast clicks never land on Approve', async () => {
+  it('requires mouse movement over the ready button before a press can approve', async () => {
     const approve = vi.fn(noAction)
-
     await showLayout(undefined, approve)
 
-    for (let clicks = 0; clicks < 10; clicks += 1) {
-      await waitFor(120)
-      await click()
-      expect(approveIsOn()).toBe(false)
-    }
-
-    expect(approve).not.toHaveBeenCalled()
-
-    await waitFor(settleMilliseconds)
     expect(approveIsOn()).toBe(true)
-
-    await click()
-    expect(approve).toHaveBeenCalledTimes(1)
-  })
-
-  it('refuses a click whose press began before it settled, however long it was held', async () => {
-    const approve = vi.fn(noAction)
-
-    await showLayout(undefined, approve)
-    await waitFor(100)
-    await windowEvent('pointerdown')
-    await windowEvent('blur')
-    await windowEvent('focus')
-    await waitFor(settleMilliseconds * 4)
-    expect(approveIsOn()).toBe(true)
-
-    await clickApprove()
+    await pressAndClick()
+    await pointer('pointermove', { movementX: 0, movementY: 0 })
+    await pressAndClick()
     expect(approve).not.toHaveBeenCalled()
+    expect(screen().querySelector('footer')?.textContent).toContain('Move the pointer')
 
     await click()
-    expect(approve).toHaveBeenCalledTimes(1)
+    expect(approve).toHaveBeenCalledOnce()
   })
 
-  it('waits again after any key but Enter or Space, so typing can’t Tab onto Approve and press it', async () => {
+  it.each(['screenX', 'screenY', 'outerWidth', 'outerHeight'] as const)(
+    'requires new mouse movement after %s changes',
+    async (measure) => {
+      const approve = vi.fn(noAction)
+      const original = window[measure]
+      try {
+        await showLayout(undefined, approve)
+        await move()
+        Object.assign(window, { [measure]: original + 40 })
+        await pressAndClick()
+        expect(approve).not.toHaveBeenCalled()
+
+        await click()
+        expect(approve).toHaveBeenCalledOnce()
+      } finally {
+        Object.assign(window, { [measure]: original })
+      }
+    },
+  )
+
+  it('refuses a click when the window moved after pointerdown', async () => {
     const approve = vi.fn(noAction)
-
-    await showLayout(undefined, approve)
-    await waitFor(settleMilliseconds)
-    expect(approveIsOn()).toBe(true)
-
-    await press('a')
-    expect(approveIsOn()).toBe(false)
-
-    await waitFor(settleMilliseconds)
-    await press('Tab')
-    await press('Enter')
-    await clickApprove()
-    expect(approve).not.toHaveBeenCalled()
-
-    await waitFor(settleMilliseconds - 1)
-    expect(approveIsOn()).toBe(false)
-
-    await waitFor(1)
-    await press('Enter')
-    await clickApprove()
-    expect(approve).toHaveBeenCalledTimes(1)
-  })
-
-  it('refuses a press begun before it settled, though a fresh key came while it was held', async () => {
-    const approve = vi.fn(noAction)
-
-    await showLayout(undefined, approve)
-    await waitFor(100)
-    await windowEvent('pointerdown')
-    await waitFor(settleMilliseconds * 2)
-
-    for (const key of ['Enter', ' ']) {
-      await press(key)
-      await release(key)
-      await waitFor(settleMilliseconds)
-    }
-
-    await windowEvent('pointerup')
-    await clickApprove()
-    expect(approve).not.toHaveBeenCalled()
-
-    await waitFor(settleMilliseconds)
-    await click()
-    expect(approve).toHaveBeenCalledTimes(1)
-  })
-
-  it('forgets a key whose release Chrome dropped once Command is let go', async () => {
-    const approve = vi.fn(noAction)
-
-    await showLayout(undefined, approve)
-    await waitFor(100)
-    await press('Enter')
-    await release('Meta')
-    await waitFor(settleMilliseconds)
-    await click()
-    expect(approve).toHaveBeenCalledTimes(1)
-  })
-
-  it('refuses a held Enter or Space whose repeats come once it settled', async () => {
-    const approve = vi.fn(noAction)
-
-    await showLayout(undefined, approve)
-    await waitFor(settleMilliseconds)
-
-    for (const key of ['Enter', ' ']) {
-      await press('Tab')
-      await press(key)
-      await waitFor(settleMilliseconds * 2)
-      await press(key, true)
-      await clickApprove()
+    const original = window.screenX
+    try {
+      await showLayout(undefined, approve)
+      await move()
+      await pointer('pointerdown')
+      Object.assign(window, { screenX: original + 40 })
+      await pointer('pointerup')
+      await pointer('click')
       expect(approve).not.toHaveBeenCalled()
+    } finally {
+      Object.assign(window, { screenX: original })
     }
+  })
+
+  it.each(['pointercancel', 'blur'])('discards a pending press on %s', async (interruption) => {
+    const approve = vi.fn(noAction)
+    await showLayout(undefined, approve)
+    await move()
+    await pointer('pointerdown')
+    if (interruption === 'pointercancel') {
+      await pointer('pointercancel')
+    } else {
+      window.dispatchEvent(new window.Event('blur'))
+      window.dispatchEvent(new window.Event('focus'))
+    }
+    await pointer('pointerup')
+    await pointer('click')
+    expect(approve).not.toHaveBeenCalled()
+
+    await click()
+    expect(approve).toHaveBeenCalledOnce()
+  })
+
+  it('checks that the click is from the pointer that began the press', async () => {
+    const approve = vi.fn(noAction)
+    await showLayout(undefined, approve)
+    await move()
+    await pointer('pointerdown')
+    await pointer('pointerup')
+    await pointer('click', { pointerId: 2 })
+    expect(approve).not.toHaveBeenCalled()
+  })
+
+  it.each(['touch', 'pen'])(
+    'checks where a captured %s press ends before its click',
+    async (pointerType) => {
+      const approve = vi.fn(noAction)
+      await showLayout(undefined, approve)
+      const inside = { pointerType, clientX: 100, clientY: 50 }
+      const outside = { pointerType, clientX: 100, clientY: 150 }
+      // linkedom has no hit testing. The first point is on Approve and the second is on the page.
+      Object.defineProperty(document, 'elementFromPoint', {
+        configurable: true,
+        value: (x: number, y: number) =>
+          x === inside.clientX && y === inside.clientY ? approveButton() : screen(),
+      })
+
+      try {
+        await pointer('pointerdown', inside)
+        await pointer('pointerup', outside)
+        await pointer('pointerleave', outside)
+        await pointer('click', outside)
+        expect(approve).not.toHaveBeenCalled()
+
+        await pointer('pointerdown', inside)
+        await pointer('pointerup', inside)
+        // Chrome releases implicit capture and sends pointerleave before the click.
+        await pointer('pointerleave', inside)
+        await pointer('click', inside)
+        expect(approve).toHaveBeenCalledOnce()
+      } finally {
+        Reflect.deleteProperty(document, 'elementFromPoint')
+      }
+    },
+  )
+
+  it.each(['Enter', ' '])('cancels repeated activation keys (%s)', async (key) => {
+    await showLayout()
+    expect((await keyEvent('keydown', key, true)).defaultPrevented).toBe(true)
+  })
+
+  it('cancels a Space release unless the press began on Approve', async () => {
+    await showLayout()
+    expect((await keyEvent('keyup', ' ')).defaultPrevented).toBe(true)
+    expect((await keyEvent('keydown', ' ')).defaultPrevented).toBe(false)
+    expect((await keyEvent('keyup', ' ')).defaultPrevented).toBe(false)
+  })
+
+  it('accepts a semantic click on a ready button immediately', async () => {
+    const approve = vi.fn(noAction)
+    await showLayout(undefined, approve)
+    await semanticClick(approveButton())
+    expect(approve).toHaveBeenCalledOnce()
   })
 
   it("never takes focus from a click, so a refused one can't leave Enter or Space on it", async () => {
@@ -313,164 +328,13 @@ describe('the approval window', () => {
     ).toBeDefined()
   })
 
-  it('turns Approve on only once it has been in view a moment, and again after each blur', async () => {
-    await showLayout()
-
-    expect(approveIsOn()).toBe(false)
-
-    await waitFor(settleMilliseconds - 1)
-    expect(approveIsOn()).toBe(false)
-
-    await waitFor(1)
-    expect(approveIsOn()).toBe(true)
-
-    await windowEvent('blur')
-    expect(approveIsOn()).toBe(false)
-
-    await waitFor(settleMilliseconds)
-    expect(approveIsOn()).toBe(false)
-
-    await windowEvent('focus')
-    await waitFor(settleMilliseconds - 1)
-    expect(approveIsOn()).toBe(false)
-
-    await waitFor(1)
-    expect(approveIsOn()).toBe(true)
-  })
-
-  it('waits again once it is back in view', async () => {
-    await showLayout()
-    await waitFor(settleMilliseconds)
-
-    Object.defineProperty(document, 'hidden', { value: true, configurable: true })
-    await act(() => {
-      document.dispatchEvent(new window.Event('visibilitychange'))
-    })
-    await waitFor(settleMilliseconds)
-    expect(approveIsOn()).toBe(false)
-
-    Object.defineProperty(document, 'hidden', { value: false, configurable: true })
-    await act(() => {
-      document.dispatchEvent(new window.Event('visibilitychange'))
-    })
-    expect(approveIsOn()).toBe(false)
-
-    await waitFor(settleMilliseconds)
-    expect(approveIsOn()).toBe(true)
-  })
-
-  // A move can land after the page's last frame, so a press reads where the window is.
-  it('refuses a click that follows at once on a settled window that moved, and waits again', async () => {
-    for (const measure of ['screenX', 'screenY'] as const) {
-      const approve = vi.fn(noAction)
-
-      await showLayout(undefined, approve)
-      await waitFor(settleMilliseconds)
-      expect(approveIsOn()).toBe(true)
-
-      changeWindow(measure, 300)
-      await click()
-      expect(approve).not.toHaveBeenCalled()
-      expect(approveIsOn()).toBe(false)
-
-      await waitFor(settleMilliseconds)
-      await click()
-      expect(approve).toHaveBeenCalledTimes(1)
-
-      await show(null)
-    }
-  })
-
-  it('refuses a click that follows at once on a settled window that changed size, and waits again', async () => {
-    for (const measure of ['outerWidth', 'outerHeight'] as const) {
-      const approve = vi.fn(noAction)
-
-      await showLayout(undefined, approve)
-      await waitFor(settleMilliseconds)
-      expect(approveIsOn()).toBe(true)
-
-      changeWindow(measure, -120)
-      await click()
-      expect(approve).not.toHaveBeenCalled()
-      expect(approveIsOn()).toBe(false)
-
-      await waitFor(settleMilliseconds)
-      await click()
-      expect(approve).toHaveBeenCalledTimes(1)
-
-      await show(null)
-    }
-  })
-
-  it('turns Approve off at the next frame once a settled window moves', async () => {
-    await showLayout()
-    await waitFor(settleMilliseconds)
-    changeWindow('screenX', -40)
-    await waitFor(frameMilliseconds)
-    expect(approveIsOn()).toBe(false)
-
-    await waitFor(settleMilliseconds)
-    expect(approveIsOn()).toBe(true)
-  })
-
-  it('waits 500 ms again from a move partway through the wait, seen at the next frame', async () => {
-    await showLayout()
-    await waitFor(200)
-    changeWindow('screenY', 300)
-    await waitFor(settleMilliseconds - 200)
-    expect(approveIsOn()).toBe(false)
-
-    await waitFor(200 + frameMilliseconds)
-    expect(approveIsOn()).toBe(true)
-  })
-
-  it("doesn't settle on the first wait's time once moved away and back within it", async () => {
-    const approve = vi.fn(noAction)
-
-    await showLayout(undefined, approve)
-    await waitFor(100)
-    changeWindow('screenX', 500)
-    await waitFor(frameMilliseconds)
-    changeWindow('screenX', -500)
-    await waitFor(settleMilliseconds - 100 - frameMilliseconds)
-    expect(approveIsOn()).toBe(false)
-
-    await click()
-    expect(approve).not.toHaveBeenCalled()
-
-    await waitFor(settleMilliseconds)
-    await click()
-    expect(approve).toHaveBeenCalledTimes(1)
-  })
-
-  it('keeps waiting for focus while a window that lost it moves', async () => {
-    await showLayout()
-    await waitFor(settleMilliseconds)
-    await windowEvent('blur')
-    changeWindow('screenX', 300)
-    await waitFor(settleMilliseconds + frameMilliseconds)
-    expect(approveIsOn()).toBe(false)
-
-    await windowEvent('focus')
-    await waitFor(settleMilliseconds)
-    expect(approveIsOn()).toBe(true)
-  })
-
-  it('stops waiting when it closes', async () => {
-    await showLayout()
-    await show(null)
-
-    expect(vi.getTimerCount()).toBe(0)
-  })
-
   // Saffron signs only what the review showed, and no order fits every request on one screen.
   it('refuses Approve while the end of a long request is off screen, and says to scroll', async () => {
     const approve = vi.fn(noAction)
 
     await showLongRequest(approve)
     await click()
-    await press('Enter')
-    await clickApprove()
+    await semanticClick(approveButton())
     await scrollTo(1_000)
     await click()
 
@@ -499,7 +363,6 @@ describe('the approval window', () => {
     const approve = vi.fn(noAction)
 
     await showLayout(undefined, approve)
-    await waitFor(settleMilliseconds)
     measure({ scrollHeight: 400, clientHeight: 500 })
     await resized()
 
@@ -585,7 +448,6 @@ describe('the approval window', () => {
     const pending = Promise.withResolvers<undefined>()
 
     await showLayout(undefined, () => pending.promise)
-    await waitFor(settleMilliseconds)
 
     const trigger = buttonLabelled('More reject options')
     const pauseItem = menuItemNamed(

@@ -21,7 +21,6 @@ import {
   setLoadsSnapshots,
 } from '../../stores/app'
 import { UnlockScreen } from '../popup/unlock-screen'
-import { ApprovalSettleScope } from './approval-layout'
 import { cancelAskedApprovalView, takeAskedApprovalView } from './early-view'
 import { LoadingApproval } from './loading-approval'
 
@@ -93,14 +92,12 @@ function LazyApprovalView({
   origin,
   walletName,
   hint,
-  onReady,
   actions,
 }: {
   view: ApprovalView
   origin: string
   walletName?: string
   hint?: ApprovalViewHint | null
-  onReady: () => void
   actions: ApprovalActions
 }) {
   const [Component, setComponent] = useState<ComponentType<ApprovalScreenProps> | null>(
@@ -122,9 +119,7 @@ function LazyApprovalView({
 
     loadApprovalScreen(view.kind)
       .then((resolved) => {
-        if (!current) return
-        setComponent(() => resolved)
-        onReady()
+        if (current) setComponent(() => resolved)
       })
       .catch((caught) => {
         if (current) setLoadError(errorMessage(caught))
@@ -183,7 +178,6 @@ export function ApprovalApp({
 }) {
   const view = useSignal<ApprovalView | null>(null)
   const failure = useSignal<string | null>(null)
-  const loadedRevision = useSignal(0)
   const state = appState.value
   const unlocked = Boolean(state?.vault.unlocked)
   const loadingKind = isApprovalKind(initialKind) ? initialKind : null
@@ -301,6 +295,19 @@ export function ApprovalApp({
   const reject = async (pauseSite = false) => {
     await perform('approval.reject', { requestId, pauseSite })
   }
+  const loadedView = view.value
+  if (!loadedView) {
+    return (
+      <LoadingApproval
+        origin={origin}
+        kind={loadingKind}
+        hint={loadingHint}
+        reject={reject}
+        {...(activeWalletName ? { walletName: activeWalletName } : {})}
+      />
+    )
+  }
+
   const actions: ApprovalActions = {
     approve: async (walletId, options = {}) => {
       await perform('approval.approve', {
@@ -316,33 +323,15 @@ export function ApprovalApp({
     },
     reject,
   }
-  const loadedView = view.value
-  void loadedRevision.value
-  const screenReady = loadedView !== null && loadedApprovals.has(loadedView.kind)
 
   return (
-    <ApprovalSettleScope ready={screenReady}>
-      {loadedView ? (
-        <LazyApprovalView
-          key={loadedView.kind}
-          view={loadedView}
-          origin={origin}
-          hint={loadingHint}
-          onReady={() => {
-            loadedRevision.value += 1
-          }}
-          actions={actions}
-          {...(activeWalletName ? { walletName: activeWalletName } : {})}
-        />
-      ) : (
-        <LoadingApproval
-          origin={origin}
-          kind={loadingKind}
-          hint={loadingHint}
-          reject={reject}
-          {...(activeWalletName ? { walletName: activeWalletName } : {})}
-        />
-      )}
-    </ApprovalSettleScope>
+    <LazyApprovalView
+      key={loadedView.kind}
+      view={loadedView}
+      origin={origin}
+      hint={loadingHint}
+      actions={actions}
+      {...(activeWalletName ? { walletName: activeWalletName } : {})}
+    />
   )
 }

@@ -1,29 +1,12 @@
 import { Badge, Button, groupClass, LinkIcon, Notice, SaffronMark } from '@saffron/ui'
-import { type ComponentChildren, createContext } from 'preact'
-import { useContext, useState } from 'preact/hooks'
+import type { ComponentChildren } from 'preact'
+import { useState } from 'preact/hooks'
 import { footerClass } from '../../components/screen'
 import { scrollToEndMessage, useReviewEnd } from '../../hooks/review-end'
-import { type SettledWindow, useSettledWindow } from '../../hooks/settled-window'
 import { errorMessage } from '../../stores/app'
 import type { ApprovalActions } from './approval-app'
+import { useApprovalPress } from './approval-press'
 import { RejectButton } from './reject-button'
-
-const SettledWindowContext = createContext<SettledWindow | null>(null)
-
-// Watches window movement, focus loss and held presses across the whole unlocked approval window,
-// starting the 500 ms wait once `ready` is true (when the review renders) so a stationary loading
-// screen cannot consume the delay. Unmounting on lock forces a fresh wait after unlock.
-export function ApprovalSettleScope({
-  ready,
-  children,
-}: {
-  ready: boolean
-  children: ComponentChildren
-}) {
-  const settled = useSettledWindow(ready)
-
-  return <SettledWindowContext.Provider value={settled}>{children}</SettledWindowContext.Provider>
-}
 
 // Shared header chrome for ApprovalLayout and LoadingApproval so the wallet bar, badge, title line
 // height and origin never shift when a request finishes loading.
@@ -95,23 +78,9 @@ type ApprovalLayoutProps = {
 }
 
 // Every request names the site that sent it, from Chrome's own record of the page, in full: a
-// long name can hide the domain that owns it at its end. Approve acts once the window has settled
-// and while the end of the request is on screen; Reject always does.
-export function ApprovalLayout(props: ApprovalLayoutProps) {
-  const shared = useContext(SettledWindowContext)
-
-  if (shared) return <ApprovalLayoutBody {...props} settledWindow={shared} />
-
-  return <StandaloneApprovalLayout {...props} />
-}
-
-function StandaloneApprovalLayout(props: ApprovalLayoutProps) {
-  const settledWindow = useSettledWindow()
-
-  return <ApprovalLayoutBody {...props} settledWindow={settledWindow} />
-}
-
-function ApprovalLayoutBody({
+// long name can hide the domain that owns it at its end. Approve acts while the end of the
+// request is on screen.
+export function ApprovalLayout({
   origin,
   originLabel = 'Portal',
   title,
@@ -125,12 +94,12 @@ function ApprovalLayoutBody({
   ready = true,
   status = null,
   actions,
-  settledWindow,
   children,
-}: ApprovalLayoutProps & { settledWindow: SettledWindow }) {
+}: ApprovalLayoutProps) {
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const reviewEnd = useReviewEnd()
+  const { allowsClick, ...pressHandlers } = useApprovalPress()
   const asksToScroll = approveLabel !== null && problem === null && !working && !reviewEnd.shown
 
   async function run(action: () => Promise<void>) {
@@ -210,14 +179,16 @@ function ApprovalLayoutBody({
             <Button
               loading={working}
               disabled={working || !ready || problem !== null || walletId === null}
-              aria-disabled={!settledWindow.settled || !reviewEnd.shown}
+              aria-disabled={!reviewEnd.shown}
               aria-describedby={asksToScroll ? 'approval-scroll' : undefined}
-              // A click never focuses it, so a refused one can't leave a key on it: only Tab can,
-              // which starts the wait again.
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
-                if (!walletId || !settledWindow.allowsPress() || !reviewEnd.allowsPress()) return
-
+              {...pressHandlers}
+              onClick={(event) => {
+                if (!walletId || !reviewEnd.allowsPress()) return
+                if (!allowsClick(event)) {
+                  if ('pointerType' in event && event.pointerType === 'mouse')
+                    setError(`Move the pointer, then click ${approveLabel}.`)
+                  return
+                }
                 run(() => actions.approve(walletId))
               }}
             >

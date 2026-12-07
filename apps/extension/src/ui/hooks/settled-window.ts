@@ -1,39 +1,23 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { windowPlacement } from '../window-placement'
 
 export const settleMilliseconds = 500
 
-export type SettledWindow = {
+type SettledWindow = {
   settled: boolean
   allowsPress: () => boolean // whether the click under way may approve
 }
 
 const pressKeys = new Set(['Enter', ' '])
 
-function windowPlacement(): string {
-  return [window.screenX, window.screenY, window.outerWidth, window.outerHeight].join(' ')
-}
-
-// The window opens at a spot a page can predict, at a moment the page picks, so a click or key
-// meant for the page can land on Approve: the second click of a double-click, a long press, or
-// typing that Tabs onto it and presses Enter. And any other extension, with no permission, can
-// move or resize it, which no event here reports, so it could slide a settled Approve under a
-// click meant for the page. The window settles once it has been in view a moment with no click or
-// key, in one place at one size, and again after each time it loses focus or goes out of view;
-// any key but a fresh Enter or Space, a held one's repeats included, starts the wait again
-// whenever it comes, and so does a move or resize. A click approves only if its press began once
-// the window had settled, still where it settled, and no press still under way began before. It
-// doesn't wait for focus to start, since Chrome may open it without. The listeners attach as the
-// The listeners attach as the window renders, before any input can reach Approve. When `ready` is
-// false (while a loading shell is shown), movement, focus loss, and held presses are still tracked,
-// and the 500 ms wait starts once `ready` becomes true so a review is visible for the full delay.
-export function useSettledWindow(ready = true): SettledWindow {
+// A send review or removal sheet can put Confirm where the previous button stood. Wait for the
+// window to settle so the second click of a double-click or an already held key cannot confirm.
+// Moving, resizing or regaining focus starts a fresh wait. Chrome may open a window without
+// focus, so the initial wait starts as the confirmation mounts.
+export function useSettledWindow(): SettledWindow {
   const [settled, setSettled] = useState(false)
   const settledNow = useRef(false)
   const pressBeganUnsettled = useRef(false)
-  const isReady = useRef(ready)
-  const syncReady = useRef<() => void>(() => {})
-
-  isReady.current = ready
 
   useLayoutEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined // set from a wait's start until it unsettles
@@ -52,7 +36,7 @@ export function useSettledWindow(ready = true): SettledWindow {
     const settleAgain = () => {
       unsettle()
 
-      if (document.hidden || blurred || !isReady.current) return
+      if (document.hidden || blurred) return
 
       timer = setTimeout(() => {
         settledNow.current = true
@@ -84,7 +68,7 @@ export function useSettledWindow(ready = true): SettledWindow {
       const othersHeld = [...held].some((other) => other !== press)
 
       pressBeganUnsettled.current =
-        !settledNow.current || !isReady.current || (othersHeld && pressBeganUnsettled.current)
+        !settledNow.current || (othersHeld && pressBeganUnsettled.current)
       held.add(press)
 
       if (pressBeganUnsettled.current) settleAgain()
@@ -137,11 +121,6 @@ export function useSettledWindow(ready = true): SettledWindow {
       forgetHeldKeys()
     }
 
-    syncReady.current = () => {
-      if (isReady.current) settleAgain()
-      else unsettle()
-    }
-
     frame = requestAnimationFrame(watchPlacement)
     window.addEventListener('blur', blur)
     window.addEventListener('focus', focus)
@@ -151,9 +130,9 @@ export function useSettledWindow(ready = true): SettledWindow {
     window.addEventListener('keydown', keyDown, true)
     window.addEventListener('keyup', keyUp, true)
     document.addEventListener('visibilitychange', settleAgain)
+    settleAgain()
 
     return () => {
-      syncReady.current = () => {}
       clearTimeout(timer)
       cancelAnimationFrame(frame)
       window.removeEventListener('blur', blur)
@@ -167,12 +146,8 @@ export function useSettledWindow(ready = true): SettledWindow {
     }
   }, [])
 
-  useLayoutEffect(() => {
-    syncReady.current()
-  }, [ready])
-
   return {
-    settled: ready && settled,
-    allowsPress: () => isReady.current && settledNow.current && !pressBeganUnsettled.current,
+    settled,
+    allowsPress: () => settledNow.current && !pressBeganUnsettled.current,
   }
 }

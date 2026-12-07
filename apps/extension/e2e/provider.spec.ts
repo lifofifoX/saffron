@@ -160,14 +160,17 @@ test('a site finds Saffron, connects once approved, reads the wallet and hears c
 
   const ordinalsAddress = (await connect.getByTestId('approval-account').textContent()) ?? ''
 
-  // Another extension could move the window so Connect sits under a click meant for the page, so
-  // once it has moved a click that follows at once does nothing.
+  // A press needs a fresh pointer approach after the window moves.
   const connectButton = connect.getByRole('button', { name: 'Connect', exact: true })
 
   await expect(connectButton).toBeEnabled()
+  await connectButton.hover()
+  const originalX = await connect.evaluate(() => window.screenX)
   await moveWindow(connect)
-  await connectButton.click({ force: true })
-  await expect(connect.waitForEvent('close', { timeout: 2_000 })).rejects.toThrow()
+  await connect.waitForFunction((x) => window.screenX !== x, originalX)
+  await connect.mouse.down()
+  await connect.mouse.up()
+  await expect(connect.getByText('Move the pointer, then click Connect.')).toBeVisible()
   await Promise.all([connect.waitForEvent('close'), approveIn(connect, 'Connect')])
   expect(await outcomeOf(dapp, 'requestAccounts')).toEqual({ result: [ordinalsAddress] })
   expect(await callDapp(dapp, 'getWalletInfo')).toEqual({
@@ -552,7 +555,7 @@ test('a connected site sends, signs several PSBTs and broadcasts once approved',
 
   await expect(signing.getByRole('heading', { name: 'Sign 2 PSBTs' })).toBeVisible()
   // Two PSBTs and what they take in all are taller than the window, so Sign acts only while its
-  // end is on screen: once the window settled, back at its top, a click does nothing.
+  // end is on screen. Scrolling back to the top disables it again.
   const sign = signing.getByRole('button', { name: 'Sign', exact: true })
 
   await expect(signing.getByText(scrollToEndMessage('approve'))).toBeVisible()

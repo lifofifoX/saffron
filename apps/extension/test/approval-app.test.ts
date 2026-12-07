@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { sessionKeys } from '../src/shared/storage-keys'
 import type { RemoteAppState } from '../src/shared/wallet-types'
-import { settleMilliseconds } from '../src/ui/hooks/settled-window'
 import { startPage } from '../src/ui/page-start'
 import { ApprovalApp } from '../src/ui/pages/approve/approval-app'
 import { askForApprovalView, cancelAskedApprovalView } from '../src/ui/pages/approve/early-view'
@@ -12,7 +11,6 @@ import { appState } from '../src/ui/stores/app'
 import { cancelAskedAppState } from '../src/ui/stores/early-state'
 import {
   buttonNamed,
-  frameMilliseconds,
   menuItemNamed,
   remoteWalletState,
   screen,
@@ -175,7 +173,7 @@ describe('an approval window loading its view', () => {
     ).toEqual(sections)
   })
 
-  it('starts the settle wait when the review appears, tracks presses and blur during loading, and resets after locking', async () => {
+  it('ignores a press held from loading and allows fresh input as soon as the listing appears', async () => {
     const listingView = {
       kind: 'market-package' as const,
       operation: 'listing' as const,
@@ -202,17 +200,14 @@ describe('an approval window loading its view', () => {
       problem: null,
     }
 
-    // Preload MarketApproval before faking timers so dynamic import resolves cleanly.
-    let state = remoteWalletState()
+    const state = remoteWalletState()
     const { held, requests } = serve((request) => {
       if (request.operation === 'app.state') return { ok: true, result: state }
       if (request.operation === 'approval.approve') return { ok: true, result: null }
-
       return 'hold'
     })
 
     appState.value = { ...state, snapshot: null }
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     await show(
       h(ApprovalApp, {
         requestId: 'request',
@@ -222,142 +217,46 @@ describe('an approval window loading its view', () => {
       }),
     )
     await vi.dynamicImportSettled()
+    await settle()
 
-    const flushMicrotasks = async () => {
-      for (let step = 0; step < 6; step += 1) await Promise.resolve()
-    }
-
-    // A stationary loading shell must not consume the 500 ms review delay.
+    // Press while the review is still loading. Freeze the clock for the entire transition.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    expect(buttonNamed('Sign listing')).toBeUndefined()
+    const pointer = { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0 }
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(settleMilliseconds * 2)
-    })
-    await act(async () => {
+      const shell = screen().querySelector('[data-testid="approval-loading"]')
+      if (!shell) throw new Error('Missing listing placeholder')
+      shell.dispatchEvent(
+        Object.assign(new window.Event('pointerdown', { bubbles: true }), pointer),
+      )
       held
         .find(({ request }) => request.operation === 'approval.view')
         ?.respond({
           ok: true,
           result: listingView,
         })
-      await flushMicrotasks()
+      await vi.advanceTimersByTimeAsync(0)
     })
 
-    expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('true')
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(settleMilliseconds - 1)
+    const sign = buttonNamed('Sign listing')
+    if (!sign) throw new Error('Missing Sign listing button')
+    expect(sign.hasAttribute('disabled')).toBe(false)
+    expect(sign.getAttribute('aria-disabled')).not.toBe('true')
+    await act(() => {
+      sign.dispatchEvent(Object.assign(new window.Event('pointermove'), pointer, { movementX: 8 }))
+      sign.dispatchEvent(Object.assign(new window.Event('pointerup'), pointer))
+      sign.dispatchEvent(Object.assign(new window.Event('click'), pointer, { detail: 1 }))
     })
-    expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('true')
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1)
-    })
-    expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('false')
-
-    // Locking and unlocking resets the settle wait even when the reloaded view lands at once.
-    state = lockedState()
-    await fakeBrowser.storage.session.remove(sessionKeys.dataKey)
-    await act(flushMicrotasks)
-    state = remoteWalletState()
-    await fakeBrowser.storage.session.set({ [sessionKeys.dataKey]: 'next-key' })
-    await act(flushMicrotasks)
-    await act(async () => {
-      held.at(-1)?.respond({ ok: true, result: listingView })
-      await flushMicrotasks()
-    })
-    expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('true')
-
-    // A pointer press begun during loading and held past the wait still cannot approve, and a
-    // window blurred while loading waits for focus once the review appears.
-    await show(null)
-    const second = serve((request) => {
-      if (request.operation === 'app.state') return { ok: true, result: state }
-      if (request.operation === 'approval.approve') return { ok: true, result: null }
-
-      return 'hold'
-    })
-    await show(
-      h(ApprovalApp, {
-        requestId: 'request-2',
-        origin: 'https://ord.net',
-        initialKind: 'market-package',
-        initialHint: 'listing',
-      }),
-    )
-    await act(async () => {
-      window.dispatchEvent(new window.Event('pointerdown'))
-      window.dispatchEvent(new window.Event('blur'))
-      second.held
-        .find(({ request }) => request.operation === 'approval.view')
-        ?.respond({
-          ok: true,
-          result: listingView,
-        })
-      await flushMicrotasks()
-    })
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(settleMilliseconds * 2)
-    })
-    expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('true')
+    expect(requests.filter(({ operation }) => operation === 'approval.approve')).toHaveLength(0)
 
     await act(async () => {
-      window.dispatchEvent(new window.Event('focus'))
-      await vi.advanceTimersByTimeAsync(settleMilliseconds - 1)
+      sign.dispatchEvent(Object.assign(new window.Event('pointermove'), pointer, { movementX: 4 }))
+      sign.dispatchEvent(Object.assign(new window.Event('pointerdown'), pointer))
+      sign.dispatchEvent(Object.assign(new window.Event('pointerup'), pointer))
+      sign.dispatchEvent(Object.assign(new window.Event('click'), pointer, { detail: 1 }))
+      await vi.advanceTimersByTimeAsync(0)
     })
-    expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('true')
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1)
-    })
-    expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('false')
-
-    await act(async () => {
-      buttonNamed('Sign listing')?.dispatchEvent(new window.Event('click'))
-      await flushMicrotasks()
-    })
-    expect(
-      [...requests, ...second.requests].filter(
-        (request) => request.operation === 'approval.approve',
-      ),
-    ).toHaveLength(0)
-
-    // Window movement right before the review appears is caught on the next frame and restarts the wait.
-    await show(null)
-    const originalScreenX = window.screenX
-    Object.defineProperty(window, 'screenX', { value: 100, configurable: true })
-    try {
-      const third = serve((request) => {
-        if (request.operation === 'app.state') return { ok: true, result: state }
-
-        return 'hold'
-      })
-      await show(
-        h(ApprovalApp, {
-          requestId: 'request-3',
-          origin: 'https://ord.net',
-          initialKind: 'market-package',
-          initialHint: 'listing',
-        }),
-      )
-      await act(async () => {
-        Object.defineProperty(window, 'screenX', { value: 300, configurable: true })
-        third.held
-          .find(({ request }) => request.operation === 'approval.view')
-          ?.respond({
-            ok: true,
-            result: listingView,
-          })
-        await flushMicrotasks()
-      })
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(settleMilliseconds)
-      })
-      expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('true')
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(frameMilliseconds)
-      })
-      expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('false')
-    } finally {
-      Object.defineProperty(window, 'screenX', { value: originalScreenX, configurable: true })
-    }
+    expect(requests.filter(({ operation }) => operation === 'approval.approve')).toHaveLength(1)
   })
 })
 
@@ -439,6 +338,37 @@ describe('prefetched approval views', () => {
     account: 'bcrt1qaccount',
     problem: null,
   }
+
+  it('replaces an already shown view after a lock and unlock', async () => {
+    let state = remoteWalletState()
+    let view = connectView
+    const { requests } = serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+      if (request.operation === 'approval.view') return { ok: true, result: view }
+      return 'hold'
+    })
+    await fakeBrowser.storage.session.set({ [sessionKeys.dataKey]: 'key' })
+    appState.value = { ...state, snapshot: null }
+    await show(h(ApprovalApp, { requestId: 'request', origin: connectView.origin }))
+    await vi.dynamicImportSettled()
+    await settle()
+    expect(buttonNamed('Connect')).toBeDefined()
+
+    state = lockedState()
+    await fakeBrowser.storage.session.remove(sessionKeys.dataKey)
+    await settle()
+    expect(buttonNamed('Connect')).toBeUndefined()
+    expect(screen().textContent).toContain('Welcome back')
+
+    view = { ...connectView, account: 'bcrt1qnextaccount' }
+    state = remoteWalletState()
+    await fakeBrowser.storage.session.set({ [sessionKeys.dataKey]: 'next-key' })
+    await settle()
+    expect(screen().querySelector('[data-testid="approval-account"]')?.textContent).toBe(
+      view.account,
+    )
+    expect(requests.filter(({ operation }) => operation === 'approval.view')).toHaveLength(2)
+  })
 
   it('reuses a view asked for before mount without calling approval.view twice', async () => {
     const state = remoteWalletState()

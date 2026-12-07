@@ -140,6 +140,7 @@ export async function approveIn(page: Page, label: string): Promise<void> {
     await scrollRequest(page, 'end')
     await expect(button).toBeEnabled({ timeout: 1_000 })
   }).toPass({ timeout: 20_000 })
+  await button.hover({ position: { x: 8, y: 8 } })
   await button.click()
 }
 
