@@ -67,7 +67,9 @@ export async function localPayouts(
     if (wallet.kind === 'miniscript' && !hasMiniscriptOutput()) continue
     const addresses = await walletAddresses(wallet, bitcoinNetwork)
     const indexes: number[] = []
+    const previouslyPaid = purpose === 'reserve' ? new Set(used.receive) : null
     for (let index = last; index >= first; index -= 1) {
+      if (previouslyPaid?.has(index)) continue
       if (!paid.has(addresses.payment('receive', index).address)) continue
       indexes.push(index)
       if (!reserving) break

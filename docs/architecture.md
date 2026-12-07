@@ -489,7 +489,9 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
   **All addresses** lists every ordinals address's coins there too, and a wallet with one ordinals address lists all of its coins either way.
   Both lists are only views: Home still offers the Inscriptions tab while the wallet holds an inscription anywhere, every ordinals address stays protected, the **Protected** balance and Send's coin list count every coin, and a site's `getInscriptions` covers the whole wallet (section 11).
 - **Payment lane, receive side.**
-  - Receive shows the issued address or the one after the highest used or reserved index, whichever is later.
+  - Receive keeps the current issued address while it is fresh and past all payout reservations.
+    New addresses follow the used receive addresses a regular seed restore can reach and respect addresses the wallet has already issued or reserved.
+    Finding isolated history in a manual scan keeps that history visible and leaves fresh receive addresses within the recovery window.
     Before broadcasting a transaction or returning signatures, Saffron reserves any local Bitcoin receive addresses the transaction or signatures pay. A marketplace listing reserves its payout even if the buyer broadcasts later. An unanswered broadcast leaves its reservations in place.
     Send, Broadcast and site signing reviews recognize wallet addresses from the current account reservations, including addresses added since the last chain sync.
     A marketplace package's payouts and change may be reserved past the window a seed restore scans (`marketReceiveWindow` in `background/provider/market-account.ts`), so a wallet lists more than 20 inscriptions at once.
@@ -505,7 +507,7 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
   - Receive and the header menu read the current addresses each time they open.
     A new payout reservation or a change in the payment index or the protected address window tells open pages to refresh through `sessionKeys.shownPaymentAddress`.
   - **New address**, beside **Copy address** in Receive's footer on the **Bitcoin** tab, issues the next one, so different payers can get different addresses.
-    The wallet can issue up to 20 unused addresses after the last used or reserved address.
+    The wallet can issue up to 20 unused addresses after the last reachable used address or payout reservation.
     A pending payment keeps its address used even if it drops.
     At the issuance ceiling (`lastIssuableIndex`), the last address can still receive until it is used or reserved.
     When there is no next issuable address, the **Bitcoin** tab shows the address list directly.
@@ -514,7 +516,7 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     It lists issued, reserved and paid addresses in index order.
     A row marked **Reserved for payout** can be inspected and has no copy button or QR code.
     Older accounts recorded only the highest reserved index, so Receive marks the other rows through that index **Previously reserved range** and also withholds copy and QR.
-    Paid addresses beyond the issuance ceiling stay visible for their history with QR and copy disabled.
+    Paid addresses beyond the issuance ceiling or across a gap that a regular restore cannot bridge stay visible for their history with QR and copy disabled.
     Receive labels them **History only** and directs payers to addresses with a copy button in **Bitcoin addresses**.
     If every address is unavailable, the list says **No Bitcoin address is available.**
     Only the address available for the next payment can be **Fresh**.
@@ -566,8 +568,11 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     Manual scanning stops at `lastIssuableIndex` (19,980) so any newly discovered address still leaves a full 20-address gap within `maximumAddressIndex`.
     Issuing or reserving a Bitcoin receive address between syncs leaves the next manual batch at the first index that a completed scan has yet to check.
     Each session remembers how far manual scans reached per wallet, network and Esplora URL in `sessionKeys.addressScans` (cleared on lock, wallet removal and endpoint change), and concurrent calls share the in-flight scan.
-    When any newly used address is found, `syncActiveWalletWithUsed` runs a fresh sync seeded with those indexes and persists them into `AccountState` only once the full read succeeds; failed requests leave both the account state and the scan position untouched.
+    When the batch contains used addresses, `syncActiveWalletWithUsed` runs a fresh sync seeded with those indexes and persists them into `AccountState` once the full read succeeds.
+    A failed chain read leaves both the recorded indexes and the scan position untouched.
     The result counts every inscription on the newly found coins, including those beyond the first 20 IDs kept per coin.
+    When the batch finds activity only on addresses the wallet already tracks, the screen says so and shows the refreshed balance in the wallet.
+    Reopening the screen during a scan shows the next ranges once the running batch finishes.
 - **Wrong-lane detection.**
   - An inscription arriving at a payment address is shown in the gallery, marked as on a payment address, and in the UTXO list.
     Where the gallery shows its collection as a row, the row carries the mark (section 7, **Collections and floor values**).

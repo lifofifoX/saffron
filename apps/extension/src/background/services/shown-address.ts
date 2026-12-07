@@ -1,8 +1,7 @@
-import { highestIndex } from '@saffron/core'
 import { sessionKeys } from '../../shared/storage-keys'
 import type { ShownPaymentAddress, WalletNetwork } from '../../shared/wallet-types'
 import { announceSyncedPrimary } from '../provider/site-events'
-import { lastReservedReceiveIndex } from '../state/address-indexes'
+import { firstUnpaidReceiveIndex, receiveIssuanceAnchor } from '../state/address-indexes'
 import { updateAccountState } from '../state/state-store'
 import type { AccountState, WalletState } from '../state/wallet-state'
 import { removeStorage, writeSession } from '../storage/extension-storage'
@@ -63,13 +62,11 @@ function publishWindow(
   return next
 }
 
-// The payment address Receive shows: the issued one while it is unused, otherwise the one after
-// the last used or reserved for a payout.
+// Keep the issued address while it remains fresh, including an address issued past the gap.
 export function shownPaymentIndex(accountState: AccountState): number {
-  return Math.max(
-    accountState.issuedReceiveIndex,
-    lastReservedReceiveIndex(accountState) + 1,
-    highestIndex(accountState.usedReceiveIndexes) + 1,
+  return firstUnpaidReceiveIndex(
+    accountState,
+    Math.max(accountState.issuedReceiveIndex, receiveIssuanceAnchor(accountState) + 1),
   )
 }
 

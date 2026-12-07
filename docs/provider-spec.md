@@ -201,7 +201,7 @@ On a purchase, `signMarketPackage` names each local wallet paid at a receive add
 Direct listings through `signPsbt` and `signPsbts` use the current reservations to label wallet-owned payouts, including addresses quoted since the last sync.
 Known low: a direct listing may pay any address and gets no freshness check, so one that pays a previewed address reuses it if a payment reached it since the wallet's last sync.
 No Receive screen or signature has given out a previewed address, so such a payment needs a site that paid a quote it never had signed, or the same recovery phrase in another wallet.
-A restore that scans further is [planned](roadmap.md).
+After restoring a recovery phrase, the user can choose **Scan more addresses** to find payouts beyond the gap.
 The extension’s **Receive** page can show the next Bitcoin address after these reservations even when it is beyond that window (see [Addresses](architecture.md#6-addresses)).
 
 `signMarketPackage` checks version 1 listing or buy-now packages.

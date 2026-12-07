@@ -9,6 +9,8 @@ import {
   Spinner,
 } from '@saffron/ui'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { browser } from 'wxt/browser'
+import { sessionKeys } from '../../../../shared/storage-keys'
 import type {
   AddressScanResult,
   AddressScanState,
@@ -76,28 +78,38 @@ export function ScanAddressesScreen() {
   }, [walletId, network])
 
   useLayoutEffect(() => {
-    if (wallet?.kind !== 'mnemonic' || scanningRef.current) return
-    if (syncedAt !== undefined && syncedAt === appliedSyncedAtRef.current) return
+    if (wallet?.kind !== 'mnemonic') return
 
     let current = true
-    const startedRequest = requestIdRef.current
+    function load() {
+      if (scanningRef.current) return
+      const startedRequest = ++requestIdRef.current
+      const isCurrent = () => current && requestIdRef.current === startedRequest
 
-    perform('wallet.addressScanState', null).then(
-      (loaded) => {
-        if (!current || scanningRef.current || requestIdRef.current !== startedRequest) return
+      perform('wallet.addressScanState', null).then(
+        (loaded) => {
+          if (!isCurrent()) return
 
-        setScanState(loaded)
-        setError(null)
-      },
-      (caught: unknown) => {
-        if (current && !scanningRef.current && requestIdRef.current === startedRequest) {
-          setError(errorMessage(caught))
-        }
-      },
-    )
+          setScanState(loaded)
+          setError(null)
+        },
+        (caught: unknown) => {
+          if (isCurrent()) setError(errorMessage(caught))
+        },
+      )
+    }
+
+    // An empty scan can finish after its screen closes. Only its cursor write tells a
+    // reopened screen that the next range moved, since it produced no snapshot.
+    function onChanged(changes: Record<string, unknown>) {
+      if (sessionKeys.addressScans in changes) load()
+    }
+    browser.storage.session.onChanged.addListener(onChanged)
+    if (syncedAt === undefined || syncedAt !== appliedSyncedAtRef.current) load()
 
     return () => {
       current = false
+      browser.storage.session.onChanged.removeListener(onChanged)
     }
   }, [walletId, wallet?.kind, network, syncedAt])
 
@@ -354,7 +366,9 @@ function ScanOutcome({
         data-testid="scan-result"
         class="rounded-control border border-edge bg-surface-raised px-3 py-2.5 text-xs text-content-muted"
       >
-        {emptyScanMessage(result.checked)}
+        {result.snapshot
+          ? 'This wallet already tracks every used address in this batch.'
+          : emptyScanMessage(result.checked)}
       </p>
     )
   }

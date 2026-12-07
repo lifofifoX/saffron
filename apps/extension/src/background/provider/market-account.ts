@@ -2,6 +2,7 @@ import type { TrackChainRead } from '@saffron/chain'
 import {
   carriesInscriptions,
   gapLimit,
+  highestIndex,
   lastIssuableIndex,
   minimumFeeRate,
   networks,
@@ -15,13 +16,13 @@ import { requireUnlockedCoins } from '../services/coin-control'
 import { primaryOrdinalsAddress } from '../services/ordinals-addresses'
 import { pendingOutpoints } from '../services/pending-spends'
 import { requireSameSession } from '../services/session'
-import { shownPaymentIndex, updateAddresses } from '../services/shown-address'
+import { updateAddresses } from '../services/shown-address'
 import { rethrowAsChainRead, siteSync } from '../services/site-sync'
 import { siteWindow } from '../services/site-window'
 import { spendableCoins } from '../services/spend-paths'
 import { staleError } from '../services/stale-review'
 import { type WalletAddresses, walletAddresses } from '../services/wallet-addresses'
-import { withReservedReceiveIndexes } from '../state/address-indexes'
+import { lastReservedReceiveIndex, withReservedReceiveIndexes } from '../state/address-indexes'
 import type { AccountState, WalletRecord } from '../state/wallet-state'
 import { providerUtxoOf, publicKeyOf } from './account-handlers'
 import {
@@ -104,7 +105,13 @@ export async function marketFundingPage(
 // serialized write that checks they are still fresh, after a review against a chain read at most
 // 15 seconds old.
 function firstAvailable(state: AccountState): number {
-  return Math.max(shownPaymentIndex(state), state.issuedReceiveIndex + 1)
+  return (
+    Math.max(
+      state.issuedReceiveIndex,
+      lastReservedReceiveIndex(state),
+      highestIndex(state.usedReceiveIndexes),
+    ) + 1
+  )
 }
 
 export function requireFreshMarketDestinations(

@@ -1,15 +1,14 @@
 import {
-  gapLimit,
   lastIssuableIndex,
+  lastReachableUsedIndex,
   lastRecoverableIndex,
-  lastScannedIndex,
   networks,
   unusedAddressesMessage,
 } from '@saffron/core'
 import { buildNetwork } from '../../config/network'
 import { backupFirstMessage } from '../../shared/miniscript-backup'
 import type { ListedPaymentAddress, ReceiveAnswer, WalletNetwork } from '../../shared/wallet-types'
-import { lastReservedReceiveIndex } from '../state/address-indexes'
+import { firstUnpaidReceiveIndex, receiveIssuanceAnchor } from '../state/address-indexes'
 import {
   type AccountState,
   needsBackup,
@@ -134,14 +133,10 @@ function withShownAddress(accountState: AccountState, limit: number): AccountSta
 }
 
 function withNextAddress(accountState: AccountState): AccountState {
-  const index = shownPaymentIndex(accountState) + 1
+  const index = firstUnpaidReceiveIndex(accountState, shownPaymentIndex(accountState) + 1)
 
   if (index > lastIssuableIndex) throw new Error(addressLimitMessage)
-  const limit = lastScannedIndex(
-    accountState.usedReceiveIndexes,
-    gapLimit,
-    lastReservedReceiveIndex(accountState),
-  )
+  const limit = lastRecoverableIndex(receiveIssuanceAnchor(accountState))
   if (index > limit) throw new Error(unusedAddressesMessage)
 
   return { ...accountState, issuedReceiveIndex: index }
@@ -195,6 +190,7 @@ export function listedPaymentAddresses(
 ): ListedPaymentAddress[] {
   const used = new Set(accountState.usedReceiveIndexes)
   const reserved = new Set(accountState.reservedReceiveIndexes)
+  const reachable = lastReachableUsedIndex(accountState.usedReceiveIndexes)
   const last = Math.max(
     accountState.issuedReceiveIndex,
     Math.min(shownPaymentIndex(accountState), lastIssuableIndex),
@@ -206,7 +202,8 @@ export function listedPaymentAddresses(
       const entry: ListedPaymentAddress = { index, address, used: used.has(index) }
       if (reserved.has(index)) entry.unavailable = 'payout'
       else if (index <= accountState.reservedReceiveIndex) entry.unavailable = 'legacy-reservation'
-      else if (index > lastIssuableIndex) entry.unavailable = true
+      else if (index > lastIssuableIndex || (entry.used && index > reachable))
+        entry.unavailable = true
       return entry
     },
   )

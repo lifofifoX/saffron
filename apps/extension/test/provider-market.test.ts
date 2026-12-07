@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { approvalView, approve, rejectApproval } from '../src/background/provider/approvals'
 import { connectedRecord } from '../src/background/provider/connections'
 import { commitDestinations } from '../src/background/provider/market-account'
+import { scanMoreActiveAddresses } from '../src/background/services/address-scan'
 import { setOutpointLocked } from '../src/background/services/coin-control'
 import {
   rememberTransactionOutput,
@@ -203,6 +204,40 @@ describe('market account', () => {
     // The change quote started a sync, which ends before the next test empties storage.
     await syncActiveWallet()
   })
+  it('gives a site a recoverable address and quotes consecutive payouts past all recovered history', async () => {
+    await connect()
+    const highIndex = gapLimit + 8
+    chain.spend(chain.fund(await paymentAddress('receive', highIndex), 1_000n))
+    await syncActiveWallet()
+    await scanMoreActiveAddresses()
+
+    expect(await call('getAddresses', {})).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          purpose: 'payment',
+          address: await paymentAddress('receive', 0),
+        }),
+      ]),
+    )
+    const quoted = await payouts(2)
+    expect(quoted).toEqual([
+      await paymentAddress('receive', highIndex + 1),
+      await paymentAddress('receive', highIndex + 2),
+    ])
+    await commitDestinations(
+      await connectedRecord(origin),
+      origin,
+      await ordinalsAddress(),
+      quoted,
+      [],
+    )
+    expect((await activeAccountState()).reservedReceiveIndexes).toEqual([
+      highIndex + 1,
+      highIndex + 2,
+    ])
+    expect((await currentReceiveAddresses())?.paymentIndex).toBe(highIndex + 3)
+  })
+
   it('quotes payouts from the account as the last sync saved it, reading nothing from the chain', async () => {
     await connect()
     const first = await paymentAddress('receive', 0)

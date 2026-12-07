@@ -315,7 +315,7 @@ export type AddressScanResult = {
   foundSats: string // unspent SATS currently held on newly discovered addresses
   foundInscriptions: number // inscriptions currently held on newly discovered addresses
   foundOrdinalsCoins: number // unspent coins currently held on newly discovered protected addresses
-  snapshot: WalletSnapshot | null // updated snapshot when newly used addresses triggered a sync
+  snapshot: WalletSnapshot | null // updated snapshot when the batch contained used addresses
 }
 
 // What the service worker tells the pages when the payment address Receive shows moves: the

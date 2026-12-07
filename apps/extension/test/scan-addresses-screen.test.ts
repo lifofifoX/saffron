@@ -1,6 +1,8 @@
+import { defaultEndpoints } from '@saffron/chain'
 import { h } from 'preact'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
+import { sessionKeys } from '../src/shared/storage-keys'
 import type { AddressScanResult, AddressScanState } from '../src/shared/wallet-types'
 import { ScanAddressesScreen } from '../src/ui/pages/popup/wallets/scan-addresses-screen'
 import { appState, resetSyncTracking } from '../src/ui/stores/app'
@@ -44,6 +46,40 @@ function scanState(overrides: Partial<AddressScanState> = {}): AddressScanState 
     },
     ...overrides,
   }
+}
+
+function scannedFirstBatch(): AddressScanResult {
+  const state = scanState()
+  const checked = {
+    receive: state.chains.receive.next,
+    change: state.chains.change.next,
+    ordinals: state.chains.ordinals.next,
+  }
+  for (const chain of Object.values(state.chains)) {
+    chain.scannedThrough = 39
+    chain.next = { start: 40, end: 59 }
+  }
+  return {
+    state,
+    checked,
+    found: { receive: [], change: [], ordinals: [] },
+    foundSats: '0',
+    foundInscriptions: 0,
+    foundOrdinalsCoins: 0,
+    snapshot: null,
+  }
+}
+
+function saveFirstBatchCursor() {
+  return fakeBrowser.storage.session.set({
+    [sessionKeys.addressScans]: {
+      [`first:regtest ${defaultEndpoints.regtest.esploraUrl}`]: {
+        receive: 39,
+        change: 39,
+        ordinals: 39,
+      },
+    },
+  })
 }
 
 beforeEach(() => {
@@ -95,46 +131,12 @@ describe('ScanAddressesScreen', () => {
     )
     expect(screen().querySelector('[data-testid="scan-progress"] .scan-sweep')).not.toBeNull()
 
-    const emptyResult: AddressScanResult = {
-      state: scanState({
-        chains: {
-          receive: {
-            path: "m/84'/1'/0'/0/*",
-            scannedThrough: 39,
-            next: { start: 40, end: 59 },
-            usedCount: 0,
-          },
-          change: {
-            path: "m/84'/1'/0'/1/*",
-            scannedThrough: 39,
-            next: { start: 40, end: 59 },
-            usedCount: 0,
-          },
-          ordinals: {
-            path: "m/86'/1'/0'/0/*",
-            scannedThrough: 39,
-            next: { start: 40, end: 59 },
-            usedCount: 0,
-          },
-        },
-      }),
-      checked: {
-        receive: { start: 20, end: 39 },
-        change: { start: 20, end: 39 },
-        ordinals: { start: 20, end: 39 },
-      },
-      found: { receive: [], change: [], ordinals: [] },
-      foundSats: '0',
-      foundInscriptions: 0,
-      foundOrdinalsCoins: 0,
-      snapshot: null,
-    }
-
+    await saveFirstBatchCursor()
     held
       .find((entry) => entry.request.operation === 'wallet.scanMoreAddresses')
       ?.respond({
         ok: true,
-        result: emptyResult,
+        result: scannedFirstBatch(),
       })
     await settle()
 
@@ -146,6 +148,36 @@ describe('ScanAddressesScreen', () => {
     )
     expect(screen().querySelector('[data-testid="scan-progress"] .scan-sweep')).toBeNull()
     expect(buttonNamed('Scan next 20 addresses')?.hasAttribute('disabled')).toBe(false)
+  })
+
+  it('updates the next range after returning while an empty scan is still running', async () => {
+    let state = scanState()
+    const { held } = serve((request) =>
+      request.operation === 'wallet.addressScanState' ? { ok: true, result: state } : 'hold',
+    )
+    await show(h(ScanAddressesScreen, {}))
+    await settle()
+    await click(buttonNamed('Scan next 20 addresses'))
+    await show(null)
+    await show(h(ScanAddressesScreen, {}))
+    await settle()
+    const receiveRow = () => screen().querySelector('[data-testid="scan-row-receive"]')?.textContent
+    expect(receiveRow()).toContain('0–19')
+
+    const completed = scannedFirstBatch()
+    state = completed.state
+    await saveFirstBatchCursor()
+    held
+      .find(({ request }) => request.operation === 'wallet.scanMoreAddresses')
+      ?.respond({
+        ok: true,
+        result: completed,
+      })
+    await settle()
+
+    expect(receiveRow()).toContain('0–39')
+    await click(buttonNamed('Scan next 20 addresses'))
+    expect(receiveRow()).toContain('40–59')
   })
 
   it('shows discovered balance, inscriptions, row badges, protected hint, and applies the snapshot', async () => {
@@ -208,6 +240,36 @@ describe('ScanAddressesScreen', () => {
     expect(screen().querySelector('[data-testid="scan-row-receive"]')?.textContent).toContain('+1')
     expect(screen().querySelector('[data-testid="scan-row-ordinals"]')?.textContent).toContain('+1')
     expect(appState.value?.snapshot?.balances.total).toBe('60000')
+  })
+
+  it('reports activity on an already known address when a scan refreshes its balance', async () => {
+    const state = scanState()
+    state.chains.receive.usedCount = 1
+    const result = scannedFirstBatch()
+    result.state.chains.receive = {
+      ...state.chains.receive,
+      scannedThrough: 45,
+      next: { start: 46, end: 65 },
+    }
+    result.snapshot = walletSnapshot({
+      syncedAt: 9_999_999,
+      balances: { total: '50000', available: '50000', pending: '0', protected: '0' },
+    })
+    serve((request) => {
+      if (request.operation === 'wallet.addressScanState') return { ok: true, result: state }
+      if (request.operation === 'wallet.scanMoreAddresses') return { ok: true, result }
+      return 'hold'
+    })
+
+    await show(h(ScanAddressesScreen, {}))
+    await settle()
+    await click(buttonNamed('Scan next 20 addresses'))
+    await settle()
+
+    expect(screen().querySelector('[data-testid="scan-result"]')?.textContent).toBe(
+      'This wallet already tracks every used address in this batch.',
+    )
+    expect(appState.value?.snapshot?.balances.total).toBe('50000')
   })
 
   it('notes when newly discovered addresses hold no unspent balance', async () => {

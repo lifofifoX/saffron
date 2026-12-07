@@ -1,8 +1,24 @@
-import { highestIndex } from '@saffron/core'
+import { highestIndex, lastReachableUsedIndex } from '@saffron/core'
 import type { AccountState } from './wallet-state'
 
 export function lastReservedReceiveIndex(account: AccountState): number {
   return Math.max(account.reservedReceiveIndex, account.reservedReceiveIndexes.at(-1) ?? -1)
+}
+
+// A distant payment can be remembered without moving fresh addresses outside seed discovery.
+// An actual payout reservation still advances the local wallet beyond the reserved address.
+export function receiveIssuanceAnchor(account: AccountState): number {
+  return Math.max(
+    lastReachableUsedIndex(account.usedReceiveIndexes),
+    lastReservedReceiveIndex(account),
+  )
+}
+
+export function firstUnpaidReceiveIndex(account: AccountState, first: number): number {
+  const used = new Set(account.usedReceiveIndexes)
+  let index = first
+  while (used.has(index)) index += 1
+  return index
 }
 
 export function withReservedReceiveIndexes(

@@ -1,6 +1,8 @@
-import { lastIssuableIndex, unusedAddressesMessage } from '@saffron/core'
+import { gapLimit, lastIssuableIndex, unusedAddressesMessage } from '@saffron/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
+import { scanMoreActiveAddresses } from '../src/background/services/address-scan'
+import { reserveLocalPayouts } from '../src/background/services/local-payouts'
 import {
   currentReceiveAddresses,
   givenOutAddressMessage,
@@ -10,11 +12,16 @@ import {
 } from '../src/background/services/receive'
 import { lock, unlock } from '../src/background/services/session'
 import { syncActiveWallet } from '../src/background/services/sync'
-import { requireActiveWallet } from '../src/background/services/wallets'
+import {
+  addMnemonicWallet,
+  removeWallet,
+  requireActiveWallet,
+} from '../src/background/services/wallets'
 import { updateAccountState } from '../src/background/state/state-store'
 import type { FakeChain } from './fake-chain'
 import {
   activeAccountState,
+  mnemonic,
   paymentAddress,
   startWallet,
   syncedAddresses,
@@ -85,6 +92,45 @@ describe('receive addresses', () => {
     await syncActiveWallet()
 
     expect(await shownIndex()).toBe(1)
+  })
+
+  it('keeps local payments recoverable after finding receive history beyond the gap', async () => {
+    const highIndex = gapLimit + 8
+    const high = await paymentAddress('receive', highIndex)
+    chain.spend(chain.fund(high, 1_000n))
+    await syncActiveWallet()
+    expect((await scanMoreActiveAddresses()).found.receive).toEqual([highIndex])
+
+    const first = await syncedAddresses(currentReceiveAddresses())
+    expect(first.paymentIndex).toBe(0)
+    expect(first.paymentAddresses).toEqual([
+      { index: 0, used: false, address: await paymentAddress('receive', 0) },
+      { index: highIndex, used: true, address: high, unavailable: true },
+    ])
+    // An ordinary send back to this already-used address need not reserve it.
+    await reserveLocalPayouts('regtest', [{ address: high }], () => false)
+    expect((await activeAccountState()).reservedReceiveIndexes).toEqual([])
+
+    for (let index = 1; index < gapLimit; index += 1) {
+      expect((await newReceiveAddress())?.paymentIndex).toBe(index)
+    }
+    await expect(newReceiveAddress()).rejects.toThrow(unusedAddressesMessage)
+    const last = await paymentAddress('receive', gapLimit - 1)
+    expect((await currentReceiveAddresses())?.payment).toBe(last)
+    chain.fund(last, 12_000n)
+
+    await removeWallet((await requireActiveWallet()).id)
+    await addMnemonicWallet({ name: '', mnemonic, passphrase: '' })
+    const restored = await syncActiveWallet()
+    expect(restored.snapshot.balances.total).toBe('12000')
+    expect(restored.used.receive).toEqual([gapLimit - 1, highIndex])
+    const bridged = await syncedAddresses(currentReceiveAddresses())
+    expect(bridged.paymentIndex).toBe(highIndex + 1)
+    expect(bridged.paymentAddresses[highIndex]).toEqual({
+      index: highIndex,
+      used: true,
+      address: high,
+    })
   })
 
   it('keeps showing an issued address above the last used one', async () => {
@@ -177,6 +223,23 @@ describe('receive addresses', () => {
     const next = await syncedAddresses(newReceiveAddress())
     expect(next.payment).toBe(await paymentAddress('receive', 36))
     expect(next.paymentAddresses[34]?.unavailable).toBe('legacy-reservation')
+  })
+
+  it('skips paid indexes when showing or issuing addresses after a high reservation', async () => {
+    const wallet = await requireActiveWallet()
+    await updateAccountState(wallet.id, 'regtest', (state) => ({
+      ...state,
+      scanned: true,
+      reservedReceiveIndexes: [27],
+      usedReceiveIndexes: [28, 30],
+    }))
+
+    const current = await syncedAddresses(currentReceiveAddresses())
+    expect(current.paymentIndex).toBe(29)
+    const next = await syncedAddresses(newReceiveAddress())
+    expect(next.paymentIndex).toBe(31)
+    expect(next.paymentAddresses[28]?.unavailable).toBe(true)
+    expect(next.paymentAddresses[30]?.unavailable).toBe(true)
   })
 
   it('stops at the last issuable index even when a payout reserves it', async () => {
