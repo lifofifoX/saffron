@@ -22,8 +22,9 @@ import { maximumSighashTypes, maximumToSignInputs } from '../src/background/prov
 import { chainFailure } from '../src/background/provider/site-failures'
 import { pausedSiteMessage } from '../src/background/provider/site-pauses'
 import { siteProblemOf } from '../src/background/provider/site-problems'
+import { withFundingReads } from '../src/background/services/chain-clients'
 import { setOutpointLocked } from '../src/background/services/coin-control'
-import { readListingCoins } from '../src/background/services/listing-coins'
+import { readListingCoins, readMarketListingCoins } from '../src/background/services/listing-coins'
 import { localPayouts } from '../src/background/services/local-payouts'
 import * as miniscriptAddressService from '../src/background/services/miniscript-addresses'
 import { recordPendingSpends } from '../src/background/services/pending-spends'
@@ -2490,6 +2491,51 @@ describe('previous transaction and batch signing fast paths', () => {
     } finally {
       getSpy.mockRestore()
     }
+  })
+
+  it('cancels market reads on a snapshot failure while account setup is still pending', async () => {
+    const wallet = await requireActiveWallet()
+    const snapshotKey = sessionKeys.snapshot(wallet.id, 'regtest')
+    const failure = new Error('Session storage unavailable')
+    const resumeAccount = Promise.withResolvers<void>()
+    const tipSettled = Promise.withResolvers<void>()
+    const session = fakeBrowser.storage.session
+    const get = session.get.bind(session)
+    const getSpy = vi.spyOn(session, 'get').mockImplementation(async (keys) => {
+      if (keys === snapshotKey) throw failure
+      const values = await get(keys as never)
+      if (keys === sessionKeys.dataKey) await resumeAccount.promise
+      return values
+    })
+
+    const before = chain.requests.length
+    const reading = withFundingReads((trackRead) => {
+      // A root read already in flight finishes when the shared tracker cancels it.
+      const roots = trackRead(
+        (signal) =>
+          new Promise<Map<string, never>>((resolve) => {
+            signal?.addEventListener('abort', () => resolve(new Map<string, never>()), {
+              once: true,
+            })
+          }),
+      )
+      return readMarketListingCoins(wallet, 'regtest', roots, (read, kind) =>
+        trackRead(read, kind).finally(tipSettled.resolve),
+      )
+    }).catch((error: unknown) => error)
+
+    try {
+      const early = await Promise.race([
+        reading,
+        new Promise<void>((resolve) => setTimeout(resolve, 0)),
+      ])
+      expect(early).toBe(failure)
+    } finally {
+      resumeAccount.resolve()
+      await Promise.all([reading, tipSettled.promise])
+      getSpy.mockRestore()
+    }
+    expect(chain.requests.slice(before)).not.toContain(`${esploraUrl}blocks`)
   })
 
   it('shares the hex download limit between cached mempool parents and uncached parents', async () => {

@@ -150,7 +150,7 @@ test('two members set up a 2-of-3 in the portal, and both Saffrons show the same
 
       // On a narrow page a key's actions take a line of their own: squeezed in beside the key they
       // cover the 16 characters members compare, where a click would claim and not copy.
-      const wide = second.viewportSize()
+      const wide = await second.evaluate(() => ({ width: innerWidth, height: innerHeight }))
       const row = second.getByTestId('slot-0')
       const claim = row.getByRole('button', { name: 'Claim key' })
 
@@ -169,7 +169,7 @@ test('two members set up a 2-of-3 in the portal, and both Saffrons show the same
       expect(tail && copy && tail.x + tail.width <= copy.x + copy.width).toBe(true)
       expect(tail && claimed && tail.y + tail.height <= claimed.y).toBe(true)
 
-      if (wide) await second.setViewportSize(wide)
+      await second.setViewportSize(wide)
 
       const again = await approvalFor(first, () =>
         first.getByTestId('slot-2').getByRole('button', { name: 'Use Saffron' }).click(),

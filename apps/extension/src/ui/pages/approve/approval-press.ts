@@ -3,7 +3,9 @@ import { useLayoutEffect, useRef } from 'preact/hooks'
 import { windowPlacement } from '../../window-placement'
 
 // A press must begin on the loaded button. A release carried over from loading cannot approve.
-export function useApprovalPress() {
+export function useApprovalPress(ready: boolean, onRelocated: () => void) {
+  const reviewPlacement = useRef<string | null>(null)
+  const needsFreshClick = useRef(false)
   const pressed = useRef<{ id: number; placement: string } | null>(null)
   const spaceAt = useRef<string | null>(null)
 
@@ -11,6 +13,12 @@ export function useApprovalPress() {
     pressed.current = null
     spaceAt.current = null
   }
+
+  useLayoutEffect(() => {
+    reviewPlacement.current = ready ? windowPlacement() : null
+    needsFreshClick.current = false
+    reset()
+  }, [ready])
 
   useLayoutEffect(() => {
     window.addEventListener('blur', reset)
@@ -57,12 +65,18 @@ export function useApprovalPress() {
       pressed.current = null
       // Keyboard and assistive activation dispatch a click with no pointer press.
       if (!event.detail) return true
-      return (
-        press !== null &&
-        'pointerId' in event &&
-        press.id === event.pointerId &&
-        press.placement === windowPlacement()
-      )
+      if (!press || !('pointerId' in event) || press.id !== event.pointerId) return false
+
+      const placement = windowPlacement()
+      if (placement !== reviewPlacement.current || placement !== press.placement) {
+        reviewPlacement.current = placement
+        needsFreshClick.current = true
+        onRelocated()
+        return false
+      }
+
+      // The second click of the interrupted double-click is part of the same gesture.
+      return !needsFreshClick.current || event.detail === 1
     },
   }
 }

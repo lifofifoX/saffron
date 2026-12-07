@@ -2188,7 +2188,9 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
   The approval window (`approve.html?request=<id>`, a 380 × 640 popup) moves itself to the top right of the last focused browser window, under the toolbar, kept on its own screen: Chrome refuses to open a window mostly off screen, and the service worker can't see the screen.
   It unlocks the wallet first if needed, shows the requesting origin in full, wrapped rather than cut short, since the end of a long name such as `market.example.secure-wallet-verification-portal.com` is the domain that owns it, and lets the user pick the seed.
   Once the review is ready and its end is in view, the user can click **Approve** immediately, even if the pointer was already over it while the review loaded (`useApprovalPress` in `ui/pages/approve/approval-press.ts`).
-  A primary pointer press must begin and end on the loaded button with the window in the same position and at the same size (`windowPlacement` in `ui/window-placement.ts`).
+  The review records the window position and size when approval becomes available (`windowPlacement` in `ui/window-placement.ts`).
+  A primary pointer press must begin and end on the loaded button at that placement.
+  If the window moves or resizes before or during the press, the review discards that click and any continuation of its double-click, records the new placement and asks for a fresh click.
   A fresh Enter or Space activates the focused button.
   Repeated key events from a held key are ignored.
   Assistive technology can activate the button through its native action.
@@ -2493,7 +2495,7 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
     Status checks keep their own concurrency (`statsConcurrency`), so `ord` asset reads start as soon as the small status calls finish instead of waiting behind later waves of hex downloads on multi-item listings.
     A spent market root fails the review as soon as Esplora returns its spenders.
     On failure the review stops starting requests and holds the site's approval slot until its active funding reads finish.
-    A marketplace listing (`reviewForMarket`) spends only its roots, so once a sync has scanned the account it is reviewed with no sync: its coins are its verified roots, with the tip, built by `readMarketListingCoins` (`services/listing-coins.ts`, reading the session snapshot alongside the chain calls and forwarding `trackRead` so an early failure cancels the tip read too), and a root carries whether its transaction is a coinbase (`isCoinbaseTransaction` in core) so a coinbase coin's confirmations count its maturity.
+    A marketplace listing (`reviewForMarket`) spends only its roots, so once a sync has scanned the account it is reviewed with no sync: its coins are its verified roots, with the tip, built by `readMarketListingCoins` (`services/listing-coins.ts`, reading the session snapshot alongside account setup and the roots, so a failed snapshot cancels active reads and keeps the tip request from starting if setup is still pending), and a root carries whether its transaction is a coinbase (`isCoinbaseTransaction` in core) so a coinbase coin's confirmations count its maturity.
     Alongside, `recordPaidQuotes` (`provider/market-account.ts`) asks Esplora in one read which addresses of the quote window a payment reached since the last sync, and records each as used without a scan (`recordPaidReceiveIndexes` in `services/address-discovery.ts`), so the review refuses a package that pays one and the next quote skips it.
     `unspentWalletCoins` (`packages/chain/src/spent-coins.ts`) starts `ord` asset reads as soon as funding transactions resolve without waiting for the tip height read first, and `readListingCoins` reads the session snapshot alongside the chain calls.
     The view and the approval each run that read, `marketAccount` and `readPreviousOutputs` at once.

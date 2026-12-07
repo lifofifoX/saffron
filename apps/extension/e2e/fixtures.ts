@@ -51,6 +51,7 @@ export async function launchProfile(
 ): Promise<Profile> {
   const context = await chromium.launchPersistentContext(userDataDirectory, {
     channel: 'chromium',
+    viewport: null,
     args: [
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,
@@ -85,6 +86,17 @@ export async function launchProfile(
     },
     { binding: pageErrorBinding, protocol: extensionProtocol } as const,
   )
+
+  // Size the ordinary tabs' window once. Chrome gives each approval its own window and size.
+  const [desktop] = context.pages()
+
+  if (!desktop) throw new Error('The profile opened without a browser tab')
+
+  const session = await context.newCDPSession(desktop)
+  const { windowId } = await session.send('Browser.getWindowForTarget')
+
+  await session.send('Browser.setContentsSize', { windowId, width: 1280, height: 720 })
+  await session.detach()
 
   const expectCleanRun = () => {
     base.expect([...outsideHosts], 'hosts outside the configured endpoints').toEqual([])

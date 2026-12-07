@@ -99,7 +99,10 @@ export function ApprovalLayout({
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const reviewEnd = useReviewEnd()
-  const { allowsClick, ...pressHandlers } = useApprovalPress()
+  const canApprove = !working && ready && problem === null && walletId !== null
+  const { allowsClick, ...pressHandlers } = useApprovalPress(canApprove, () => {
+    setError(`The window moved or changed size. Click ${approveLabel} again to approve.`)
+  })
   const asksToScroll = approveLabel !== null && problem === null && !working && !reviewEnd.shown
 
   async function run(action: () => Promise<void>) {
@@ -178,7 +181,7 @@ export function ApprovalLayout({
           {approveLabel && (
             <Button
               loading={working}
-              disabled={working || !ready || problem !== null || walletId === null}
+              disabled={!canApprove}
               aria-disabled={!reviewEnd.shown}
               aria-describedby={asksToScroll ? 'approval-scroll' : undefined}
               {...pressHandlers}

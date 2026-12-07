@@ -16,8 +16,6 @@ import { expect } from './fixtures'
 import { approveIn, backUpNewMnemonic, popupSize, setPassword } from './flows'
 import { portalUrl, relayOrigin } from './local-services'
 
-const approvalSize = { width: 380, height: 600 }
-
 export async function startSaffron(context: BrowserContext, extensionId: string): Promise<Page> {
   const popup = await context.newPage()
 
@@ -38,7 +36,6 @@ export async function approvalFor(page: Page, action: () => Promise<unknown>): P
   ])
 
   await approval.waitForLoadState()
-  await approval.setViewportSize(approvalSize)
 
   return approval
 }

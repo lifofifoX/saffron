@@ -146,16 +146,17 @@ export async function readMarketListingCoins(
   record: WalletRecord,
   network: WalletNetwork,
   roots: Promise<ReadonlyMap<string, ReadOutput>>,
-  trackRead?: TrackChainRead,
+  trackRead: TrackChainRead,
 ): Promise<CoinsRead> {
   const lockedSince = watchForLock()
-  const snapshotPromise = readListingSnapshot(record, network)
-  snapshotPromise.catch(() => undefined)
-  const { addresses, coinAddress, clients } = await listingAccount(record, network, trackRead)
-  const [block, read, snapshot] = await Promise.all([
-    clients.esplora.tip(network).catch(chainReadFailure(lockedSince)),
+  const account = listingAccount(record, network, trackRead)
+  const [{ addresses, coinAddress, clients }, block, read, snapshot] = await Promise.all([
+    account,
+    account.then(({ clients }) =>
+      clients.esplora.tip(network).catch(chainReadFailure(lockedSince)),
+    ),
     roots,
-    snapshotPromise,
+    readListingSnapshot(record, network),
   ])
 
   await requireListingWallet(record, lockedSince)

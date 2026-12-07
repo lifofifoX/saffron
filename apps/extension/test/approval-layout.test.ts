@@ -48,10 +48,10 @@ async function pointer(type: string, properties: Partial<PointerEvent> = {}): Pr
   })
 }
 
-async function click(): Promise<void> {
+async function click(clickCount = 1): Promise<void> {
   await pointer('pointerdown')
   await pointer('pointerup')
-  await pointer('click')
+  await pointer('click', { detail: clickCount })
 }
 
 async function keyEvent(type: 'keydown' | 'keyup', key: string, repeat = false): Promise<Event> {
@@ -69,6 +69,7 @@ async function showLayout(
   origin = 'https://site.example',
   approve = noAction,
   reject = noAction,
+  ready = true,
 ): Promise<void> {
   await show(
     h(ApprovalLayout, {
@@ -76,6 +77,7 @@ async function showLayout(
       title: 'Sign PSBT',
       approveLabel: 'Approve',
       walletId: 'first',
+      ready,
       actions: { approve, reject },
     }),
   )
@@ -135,6 +137,42 @@ describe('the approval window', () => {
     expect(approve).toHaveBeenCalledOnce()
   })
 
+  it('takes its placement when approval becomes available', async () => {
+    const approve = vi.fn(noAction)
+    const originalX = window.screenX
+    try {
+      await showLayout(undefined, approve, noAction, false)
+      Object.assign(window, { screenX: originalX + 40 })
+      await showLayout(undefined, approve)
+      await click()
+      expect(approve).toHaveBeenCalledOnce()
+    } finally {
+      Object.assign(window, { screenX: originalX })
+    }
+  })
+
+  it.each(['screenX', 'screenY', 'outerWidth', 'outerHeight'] as const)(
+    'refuses the first click sequence after %s changes before pointerdown',
+    async (measure) => {
+      const approve = vi.fn(noAction)
+      const original = window[measure]
+      try {
+        await showLayout(undefined, approve)
+        Object.assign(window, { [measure]: original + 40 })
+
+        await click()
+        await click(2)
+        await click(3)
+        expect(approve).not.toHaveBeenCalled()
+
+        await click()
+        expect(approve).toHaveBeenCalledOnce()
+      } finally {
+        Object.assign(window, { [measure]: original })
+      }
+    },
+  )
+
   it.each(['screenX', 'screenY', 'outerWidth', 'outerHeight'] as const)(
     'refuses a click if %s changes during the press, then accepts a fresh press',
     async (measure) => {
@@ -146,6 +184,7 @@ describe('the approval window', () => {
         Object.assign(window, { [measure]: original + 40 })
         await pointer('pointerup')
         await pointer('click')
+        await click(2)
         expect(approve).not.toHaveBeenCalled()
 
         await click()
