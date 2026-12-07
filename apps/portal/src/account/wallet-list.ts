@@ -74,7 +74,9 @@ export async function loadWalletList(session: PortalSession): Promise<void> {
 }
 
 // The list goes with its session: the wallets' secrets, and the store that holds the session and
-// the list key. A read or a change still under way finds no store, and shows and writes nothing.
+// the list key. A read still under way shows nothing, and a change still waiting its turn finds no
+// store and writes nothing. A write already on its way lands only in the list of the account that
+// asked for it.
 onSessionEnd(() => openStore(null))
 
 // Each store starts empty, with its own turns: a write the relay never answers has no deadline, and

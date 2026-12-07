@@ -200,11 +200,17 @@ export async function addPasskey(
   passkey: PasskeyEnrollmentRequest,
   proof: IdentityProof,
 ): Promise<void> {
+  const locked = watchForLock()
+
   await confirmIdentity(proof)
 
   const { record, session } = await unlockedRecord()
+  const updated = await enroll(record, session.dataKey, passkey)
 
-  await writeStorage('local', localKeys.vault, await enroll(record, session.dataKey, passkey))
+  // Sealing the key for the passkey leaves time for a reset: the vault it was added to is gone.
+  if (locked()) throw new LockedError()
+
+  await writeStorage('local', localKeys.vault, updated)
 }
 
 export async function removePasskey(credentialId: string, proof: IdentityProof): Promise<void> {

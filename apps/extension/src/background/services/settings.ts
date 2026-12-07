@@ -105,3 +105,8 @@ export function changeSettings(change: (settings: Settings) => Settings): Promis
 
   return changed
 }
+
+// Resolves once every settings change queued so far has landed or failed.
+export function settingsChangesSettled(): Promise<unknown> {
+  return pendingChange
+}

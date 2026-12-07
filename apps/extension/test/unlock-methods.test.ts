@@ -9,6 +9,7 @@ import {
   createVault,
   createVaultWithPasskey,
   keptMethodMessage,
+  LockedError,
   lock,
   removePasskey,
   removePassword,
@@ -17,6 +18,7 @@ import {
   unlockWithPasskey,
   vaultStatus,
 } from '../src/background/services/session'
+import { resetVault } from '../src/background/services/vault-reset'
 import type { IdentityProof, PasskeySummary } from '../src/shared/wallet-types'
 import { formatDate } from '../src/ui/format/time'
 import { UnlockMethods } from '../src/ui/pages/popup/unlock-methods'
@@ -86,6 +88,37 @@ describe('changing how Saffron unlocks', () => {
     await addPasskey(laptop, withPhone)
 
     expect(await passkeyIds()).toEqual(['phone', 'laptop'])
+  })
+
+  it('adds no passkey to a vault that was reset while its key was sealed for it', async () => {
+    const seal = vault.addPasskey
+    let release = () => {}
+    let entered = () => {}
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const sealingStarted = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const sealing = vi.spyOn(vault, 'addPasskey').mockImplementation(async (...given) => {
+      entered()
+      await released
+
+      return seal(...given)
+    })
+
+    try {
+      const adding = addPasskey(phone, { password })
+
+      await sealingStarted
+      await resetVault()
+      release()
+
+      await expect(adding).rejects.toBeInstanceOf(LockedError)
+      expect(await fakeBrowser.storage.local.get(null)).toEqual({})
+    } finally {
+      sealing.mockRestore()
+    }
   })
 
   it('removes the password only for a passkey, which stays', async () => {

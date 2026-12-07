@@ -219,16 +219,28 @@ describe('adding a miniscript wallet', () => {
     expect((await miniscriptKey(parentWalletId)).key).toMatch(/^\[73c5da0a\/87'\/1'\/4'\]tpub/)
   })
 
+  // Each pair starts in the other order, so whichever of two lands last, one pair's is the earlier key.
   it('keeps the account counter past both of two wallets added at once', async () => {
-    const laterKey = keyExpressionAt(ownSeed, "m/87'/1'/3'", networks.regtest)
-    const earlierKey = keyExpressionAt(ownSeed, "m/87'/1'/1'", networks.regtest)
+    const addAtOnce = (accounts: number[]) =>
+      Promise.all(
+        accounts.map((account) =>
+          addMiniscriptWallet({
+            name: '',
+            parentWalletId,
+            text: recoveryDescriptor(
+              keyExpressionAt(ownSeed, `m/87'/1'/${account}'`, networks.regtest),
+            ),
+          }),
+        ),
+      )
 
-    await Promise.all([
-      addMiniscriptWallet({ name: '', parentWalletId, text: recoveryDescriptor(laterKey) }),
-      addMiniscriptWallet({ name: '', parentWalletId, text: recoveryDescriptor(earlierKey) }),
-    ])
+    await addAtOnce([3, 1])
 
     expect((await miniscriptKey(parentWalletId)).key).toMatch(/^\[73c5da0a\/87'\/1'\/4'\]tpub/)
+
+    await addAtOnce([5, 7])
+
+    expect((await miniscriptKey(parentWalletId)).key).toMatch(/^\[73c5da0a\/87'\/1'\/8'\]tpub/)
   })
 
   it('refuses a wallet whose addresses another wallet already has', async () => {
