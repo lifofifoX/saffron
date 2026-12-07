@@ -41,4 +41,13 @@ describe('endpoint URLs', () => {
     expect(() => parseEndpointUrl('https://ord.example.com/?key=1')).toThrow('Leave out')
     expect(() => parseEndpointUrl('https://ord.example.com/#top')).toThrow('Leave out')
   })
+
+  // /\/+$/ took about 4 seconds over this run of slashes.
+  it('reads a path holding a long run of slashes without stalling', () => {
+    const url = `https://mempool.example.com${'/'.repeat(100_000)}api`
+    const started = performance.now()
+
+    expect(parseEndpointUrl(url)).toBe(url)
+    expect(performance.now() - started).toBeLessThan(500)
+  })
 })
