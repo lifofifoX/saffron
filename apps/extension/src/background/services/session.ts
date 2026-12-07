@@ -200,11 +200,22 @@ export async function addPasskey(
   passkey: PasskeyEnrollmentRequest,
   proof: IdentityProof,
 ): Promise<void> {
+  const locked = watchForLock()
+
   await confirmIdentity(proof)
 
   const { record, session } = await unlockedRecord()
 
-  await writeStorage('local', localKeys.vault, await enroll(record, session.dataKey, passkey))
+  try {
+    const updated = await enroll(record, session.dataKey, passkey)
+
+    // Sealing the key for the passkey leaves time for a reset: the vault it was added to is gone.
+    if (locked()) throw new LockedError()
+
+    await writeStorage('local', localKeys.vault, updated)
+  } finally {
+    session.dataKey.fill(0)
+  }
 }
 
 export async function removePasskey(credentialId: string, proof: IdentityProof): Promise<void> {
@@ -214,7 +225,9 @@ export async function removePasskey(credentialId: string, proof: IdentityProof):
 
   await confirmIdentity(proof)
 
-  const { record } = await unlockedRecord()
+  const { record, session } = await unlockedRecord()
+
+  session.dataKey.fill(0)
 
   await writeStorage('local', localKeys.vault, removePasskeyEnvelope(record, credentialId))
 }
@@ -242,7 +255,9 @@ export async function removePassword(proof: IdentityProof): Promise<void> {
 
   await confirmIdentity(proof)
 
-  const { record } = await unlockedRecord()
+  const { record, session } = await unlockedRecord()
+
+  session.dataKey.fill(0)
 
   await writeStorage('local', localKeys.vault, removePasswordEnvelope(record))
 }
@@ -290,19 +305,24 @@ export const otherKeyMessage = "This unlock method doesn't open the vault Saffro
 // written into the stored record since the unlock opens with whatever its writer chose.
 export async function confirmIdentity(proof: IdentityProof): Promise<void> {
   const { record, session } = await unlockedRecord()
-  const dataKey =
-    'password' in proof
-      ? await unlockWithPassword(record, proof.password)
-      : await withPrfBytes(proof.prfOutput, (prfBytes) =>
-          unlockWithPasskeyEnvelope(record, proof.credentialId, prfBytes),
-        )
-  const opensSession =
-    dataKey.length === session.dataKey.length &&
-    dataKey.every((byte, position) => byte === session.dataKey[position])
 
-  dataKey.fill(0)
+  try {
+    const dataKey =
+      'password' in proof
+        ? await unlockWithPassword(record, proof.password)
+        : await withPrfBytes(proof.prfOutput, (prfBytes) =>
+            unlockWithPasskeyEnvelope(record, proof.credentialId, prfBytes),
+          )
+    const opensSession =
+      dataKey.length === session.dataKey.length &&
+      dataKey.every((byte, position) => byte === session.dataKey[position])
 
-  if (!opensSession) throw new TamperedVaultError(otherKeyMessage)
+    dataKey.fill(0)
+
+    if (!opensSession) throw new TamperedVaultError(otherKeyMessage)
+  } finally {
+    session.dataKey.fill(0)
+  }
 }
 
 // Written together so a session is never observed without its first activity timestamp.

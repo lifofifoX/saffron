@@ -9,6 +9,7 @@ import {
   createVault,
   createVaultWithPasskey,
   keptMethodMessage,
+  LockedError,
   lock,
   removePasskey,
   removePassword,
@@ -17,6 +18,7 @@ import {
   unlockWithPasskey,
   vaultStatus,
 } from '../src/background/services/session'
+import { resetVault } from '../src/background/services/vault-reset'
 import type { IdentityProof, PasskeySummary } from '../src/shared/wallet-types'
 import { formatDate } from '../src/ui/format/time'
 import { UnlockMethods } from '../src/ui/pages/popup/unlock-methods'
@@ -86,6 +88,37 @@ describe('changing how Saffron unlocks', () => {
     await addPasskey(laptop, withPhone)
 
     expect(await passkeyIds()).toEqual(['phone', 'laptop'])
+  })
+
+  it('adds no passkey to a vault that was reset while its key was sealed for it', async () => {
+    const seal = vault.addPasskey
+    let release = () => {}
+    let entered = () => {}
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const sealingStarted = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const sealing = vi.spyOn(vault, 'addPasskey').mockImplementation(async (...given) => {
+      entered()
+      await released
+
+      return seal(...given)
+    })
+
+    try {
+      const adding = addPasskey(phone, { password })
+
+      await sealingStarted
+      await resetVault()
+      release()
+
+      await expect(adding).rejects.toBeInstanceOf(LockedError)
+      expect(await fakeBrowser.storage.local.get(null)).toEqual({})
+    } finally {
+      sealing.mockRestore()
+    }
   })
 
   it('removes the password only for a passkey, which stays', async () => {
@@ -216,6 +249,65 @@ describe("a passkey's PRF bytes", () => {
     await createVaultWithPasskey(phone)
 
     expect(enrolled.mock.calls.map(([, , passkey]) => passkey.prfOutput)).toEqual([wiped])
+  })
+})
+
+// A change to the unlock methods decodes the session's key to check who is there and to seal it
+// again, and each copy it decoded is its own to wipe.
+describe("the session key's copies in a change to the unlock methods", () => {
+  const wiped = new Uint8Array(32)
+
+  beforeEach(async () => {
+    await lock()
+    fakeBrowser.reset()
+    await createVault(password)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('are wiped once a passkey is added, and when its proof is refused', async () => {
+    const decoded = vi.spyOn(vault, 'decodeDataKey')
+
+    await addPasskey(phone, { password })
+    await expect(addPasskey(laptop, { password: 'wrong password!' })).rejects.toThrow(
+      'Incorrect password',
+    )
+
+    const copies = decoded.mock.results.map(({ value }) => value)
+
+    expect(copies).toHaveLength(3)
+    expect(copies).toEqual([wiped, wiped, wiped])
+  })
+
+  it('are wiped once a password is set, and when a passkey is refused as already added', async () => {
+    await addPasskey(phone, { password })
+
+    const decoded = vi.spyOn(vault, 'decodeDataKey')
+
+    await setPassword('another horse battery', withPhone)
+    await expect(addPasskey(phone, withPhone)).rejects.toThrow('already enrolled')
+
+    const copies = decoded.mock.results.map(({ value }) => value)
+
+    expect(copies).toHaveLength(4)
+    expect(copies).toEqual([wiped, wiped, wiped, wiped])
+  })
+
+  it('are wiped once a passkey or the password is removed', async () => {
+    await addPasskey(phone, { password })
+    await addPasskey(laptop, { password })
+
+    const decoded = vi.spyOn(vault, 'decodeDataKey')
+
+    await removePasskey('laptop', { password })
+    await removePassword(withPhone)
+
+    const copies = decoded.mock.results.map(({ value }) => value)
+
+    expect(copies).toHaveLength(4)
+    expect(copies).toEqual([wiped, wiped, wiped, wiped])
   })
 })
 

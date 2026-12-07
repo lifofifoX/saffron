@@ -11,6 +11,7 @@ import {
   requireSession,
   unlock,
 } from '../src/background/services/session'
+import { setCollections } from '../src/background/services/settings'
 import { syncActiveWallet } from '../src/background/services/sync'
 import { resetVault } from '../src/background/services/vault-reset'
 import { recordWalletTotal } from '../src/background/services/wallet-totals'
@@ -509,6 +510,22 @@ describe('stored wallet state', () => {
     expect(await fakeBrowser.storage.session.get(null)).toEqual({})
   })
 
+  it('leaves nothing of a setting that was being changed when Saffron was reset', async () => {
+    const write = holdWrite(localKeys.settings, 'local')
+    const changing = setCollections(false)
+
+    await write.held
+
+    const resetting = resetVault()
+
+    await macrotask()
+    write.release()
+    await resetting
+    await changing
+
+    expect(await fakeBrowser.storage.local.get(null)).toEqual({})
+  })
+
   it('keeps nothing a read opened when Saffron locked while it was checking the session', async () => {
     await restartBrowser()
     await unlock(vaultPassword)
@@ -663,9 +680,14 @@ function macrotask(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-// The next write of this session key waits until released, then writes what it was given.
-function holdWrite(key: string): { held: Promise<void>; release: () => void } {
-  const write = fakeBrowser.storage.session.set.bind(fakeBrowser.storage.session)
+// The next write of this key, a session one unless said, waits until released, then writes what it
+// was given.
+function holdWrite(
+  key: string,
+  area: 'session' | 'local' = 'session',
+): { held: Promise<void>; release: () => void } {
+  const storage = fakeBrowser.storage[area]
+  const write = storage.set.bind(storage)
   let markHeld = () => {}
   let release = () => {}
   const held = new Promise<void>((resolve) => {
@@ -676,7 +698,7 @@ function holdWrite(key: string): { held: Promise<void>; release: () => void } {
   })
   let holding = true
 
-  vi.spyOn(fakeBrowser.storage.session, 'set').mockImplementation(async (items) => {
+  vi.spyOn(storage, 'set').mockImplementation(async (items) => {
     if (holding && key in items) {
       holding = false
       markHeld()

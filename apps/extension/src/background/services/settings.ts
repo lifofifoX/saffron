@@ -13,10 +13,11 @@ import {
 import { readStorage, writeStorage } from '../storage/extension-storage'
 
 export const defaultAutoLockMinutes = 15 satisfies AutoLock
+export const defaultToolbarOpens = 'popup' satisfies Surface
 
 const defaultSettings: Omit<Settings, 'network'> = {
   autoLockMinutes: defaultAutoLockMinutes,
-  toolbarOpens: 'popup',
+  toolbarOpens: defaultToolbarOpens,
   endpoints: {},
   trustedPortals: [],
   defaultPortal: null,
@@ -104,4 +105,9 @@ export function changeSettings(change: (settings: Settings) => Settings): Promis
   pendingChange = changed.catch(() => undefined)
 
   return changed
+}
+
+// Resolves once every settings change queued so far has landed or failed.
+export function settingsChangesSettled(): Promise<unknown> {
+  return pendingChange
 }

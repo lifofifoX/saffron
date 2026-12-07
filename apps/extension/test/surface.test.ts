@@ -1,8 +1,9 @@
 import { h } from 'preact'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
-import { loadSettings, setToolbarOpens } from '../src/background/services/settings'
+import { loadSettings, setCollections, setToolbarOpens } from '../src/background/services/settings'
 import { applyToolbarSurface } from '../src/background/services/surface'
+import { resetVault } from '../src/background/services/vault-reset'
 import type { Surface } from '../src/shared/surface'
 import { HomeScreen } from '../src/ui/pages/popup/home/home-screen'
 import { SettingsScreen } from '../src/ui/pages/popup/settings-screen'
@@ -50,6 +51,40 @@ describe('the toolbar surface', () => {
     expect((await loadSettings()).toolbarOpens).toBe('side-panel')
     expect(popups).toEqual(['popup.html', ''])
     expect(panelOpens).toEqual([false, true])
+  })
+
+  it('opens the popup again once Saffron is reset, as the settings it leaves say', async () => {
+    await setToolbarOpens('side-panel')
+    await applyToolbarSurface()
+    await resetVault()
+
+    expect((await loadSettings()).toolbarOpens).toBe('popup')
+    expect(popups).toEqual(['', 'popup.html'])
+    expect(panelOpens).toEqual([true, false])
+  })
+
+  it('erases nothing in a reset that could not set the toolbar back', async () => {
+    await setToolbarOpens('side-panel')
+    await applyToolbarSurface()
+    Object.assign(fakeBrowser, {
+      sidePanel: {
+        setPanelBehavior: async () => {
+          throw new Error('No side panel here')
+        },
+      },
+    })
+
+    await expect(resetVault()).rejects.toThrow('No side panel here')
+    expect((await loadSettings()).toolbarOpens).toBe('side-panel')
+  })
+
+  it('asks nothing of the toolbar in a reset while it opens the popup already', async () => {
+    Object.assign(fakeBrowser, { sidePanel: undefined })
+    await setCollections(false)
+    await resetVault()
+
+    expect(await fakeBrowser.storage.local.get(null)).toEqual({})
+    expect(popups).toEqual([])
   })
 
   it('refuses anything but the popup or the side panel', async () => {

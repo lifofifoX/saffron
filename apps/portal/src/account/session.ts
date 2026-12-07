@@ -61,11 +61,21 @@ export function endSession(ended: PortalSession): void {
 
 // Every tab shares this browser's storage, so a session another tab signed out, or the relay ended
 // there, ends in this tab too. A sign-in in another tab leaves this tab's session as it is: both
-// stay good at the relay.
+// stay good at the relay. A page the browser kept while its tab was at another site hears none of
+// that, so shown again on Back it keeps its session only while the storage still holds that one.
 export function followOtherTabs(): void {
   window.addEventListener('storage', (event) => {
     if (event.key === storageKey && event.newValue === null) endRemovedSession(event.oldValue)
   })
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) endUnstoredSession()
+  })
+}
+
+function endUnstoredSession(): void {
+  const session = currentSession.value
+
+  if (session && storedSession()?.session !== session.session) endSession(session)
 }
 
 export function endRemovedSession(removed: string | null): void {

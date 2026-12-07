@@ -90,11 +90,12 @@ describe('accounts', () => {
     expect((await server.fetch('/accounts/someone/sessions', { method: 'POST' })).status).toBe(404)
   })
 
-  // The first sign-in sets an alarm five minutes off, and the second's text has two seconds left.
+  // The first sign-in sets an alarm five minutes off, and the second's text has five seconds left
+  // once the first is answered, so a slow first answer doesn't expire it.
   it("drops a sign-in's nonce as its text expires, ahead of an alarm set for later", async () => {
     const { account, privateKey } = newAccount()
-    const nearlyExpired = Date.now() - (signInWindowSeconds - 2) * 1000
     const first = await postSignIn(baseUrl, account, signInBody(privateKey))
+    const nearlyExpired = Date.now() - (signInWindowSeconds - 5) * 1000
     const second = await postSignIn(
       baseUrl,
       account,
@@ -107,7 +108,7 @@ describe('accounts', () => {
     const nonces = async () => (await storage.exec('SELECT nonce FROM nonces')).length
 
     expect(await nonces()).toBe(2)
-    await vi.waitFor(async () => expect(await nonces()).toBe(1), { timeout: 10_000, interval: 250 })
+    await vi.waitFor(async () => expect(await nonces()).toBe(1), { timeout: 15_000, interval: 250 })
   })
 
   it('keeps a sealed list over the version its writer read', async () => {
