@@ -166,7 +166,8 @@ service worker ──tabs.sendMessage (tab, document)──▶ bridge.content �
   If Chrome can't open it, Home says why.
   Settings' **Toolbar opens** picks what the toolbar icon opens.
   The service worker applies that choice with `action.setPopup` and `sidePanel.setPanelBehavior` on install, on browser startup and whenever the setting changes (`applyToolbarSurface` in `background/services/surface.ts`).
-  Chrome keeps it apart from the settings, so a reset, which leaves the settings saying the popup, applies it again (`resetVault`).
+  Chrome keeps it apart from the settings, and a reset leaves the settings saying the popup, so a reset of a Saffron whose toolbar opens the side panel sets it back to the popup first, before it erases anything: one Chrome refuses that erases nothing (`resetVault`).
+  A reset while the toolbar opens the popup asks Chrome nothing, so it works in a browser that has no side panel.
 - **Home's tabs.** Activity, Coins, and Inscriptions only while the wallet holds an inscription (`offeredHomeTabs`), so a wallet without any shows no inscription UI and no empty tab, before its first sync too.
   **Activity** has an amber dot after its name while a transaction of the wallet's is pending (`homeTabWaits`), so that shows from the other tabs too; a screen reader hears "Activity has a pending transaction".
   Home opens on Activity the first time, then on the tab it showed last, kept in the extension pages' `localStorage` like the appearance; when the wallet's snapshot doesn't offer that tab, say Inscriptions after the last inscription left or while a move of the only one waits to confirm, Home shows Activity (`shownHomeTab`) and keeps it as the tab it showed, so an inscription arriving later doesn't pull Home back; a wallet with no snapshot yet changes nothing.
@@ -368,6 +369,8 @@ When opening an older wallet, Saffron carries forward the receive addresses rese
   A removal takes a method that stays, a passkey to remove the password and the password or another passkey to remove a passkey, so what is left is known to work.
   Adding a passkey checks the password or passkey before the authenticator makes the new one (`vault.confirmIdentity`), so a wrong password leaves no passkey behind.
   Setting or changing a password wraps the same data key under a fresh Argon2id envelope (`setPassword` in `packages/vault`), wiping the session key copy afterwards and refusing to write if Saffron locked while Argon2id ran.
+  Every change to the unlock methods wipes the copies of the session key it decoded, whether it worked or failed: the one the check of who is there compares (`confirmIdentity`), and the one a new passkey or a removal reads the session with (`addPasskey`, `removePasskey`, `removePassword`).
+  Known low: every other read that needs the session decodes a copy too, which nothing wipes (`requireSession`), so those wipes clear a change's own copies and not the service worker's memory of the key, which session storage holds anyway while Saffron is unlocked.
   Each passkey is named from what WebAuthn reports about the authenticator (**Touch ID**, **Windows Hello**, **This device**, **Security key**, **Phone or tablet**, or **Passkey**; `enrolledPasskeyLabel` in `ui/passkeys/labels.ts`) and listed under **Unlock methods** with its kind and enrollment date (`describePasskey`), while older placeholder labels (`Saffron wallet` and dated `Passkey` names) display as the OS's passkey wording instead.
   When only one method is set, Settings marks it **Active** instead of offering **Remove**, and when no passkey is enrolled yet, lists the passkey option as **Not set**.
 - **Passkey-only vaults** have no password envelope.

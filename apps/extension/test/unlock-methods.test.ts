@@ -252,6 +252,65 @@ describe("a passkey's PRF bytes", () => {
   })
 })
 
+// A change to the unlock methods decodes the session's key to check who is there and to seal it
+// again, and each copy it decoded is its own to wipe.
+describe("the session key's copies in a change to the unlock methods", () => {
+  const wiped = new Uint8Array(32)
+
+  beforeEach(async () => {
+    await lock()
+    fakeBrowser.reset()
+    await createVault(password)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('are wiped once a passkey is added, and when its proof is refused', async () => {
+    const decoded = vi.spyOn(vault, 'decodeDataKey')
+
+    await addPasskey(phone, { password })
+    await expect(addPasskey(laptop, { password: 'wrong password!' })).rejects.toThrow(
+      'Incorrect password',
+    )
+
+    const copies = decoded.mock.results.map(({ value }) => value)
+
+    expect(copies).toHaveLength(3)
+    expect(copies).toEqual([wiped, wiped, wiped])
+  })
+
+  it('are wiped once a password is set, and when a passkey is refused as already added', async () => {
+    await addPasskey(phone, { password })
+
+    const decoded = vi.spyOn(vault, 'decodeDataKey')
+
+    await setPassword('another horse battery', withPhone)
+    await expect(addPasskey(phone, withPhone)).rejects.toThrow('already enrolled')
+
+    const copies = decoded.mock.results.map(({ value }) => value)
+
+    expect(copies).toHaveLength(4)
+    expect(copies).toEqual([wiped, wiped, wiped, wiped])
+  })
+
+  it('are wiped once a passkey or the password is removed', async () => {
+    await addPasskey(phone, { password })
+    await addPasskey(laptop, { password })
+
+    const decoded = vi.spyOn(vault, 'decodeDataKey')
+
+    await removePasskey('laptop', { password })
+    await removePassword(withPhone)
+
+    const copies = decoded.mock.results.map(({ value }) => value)
+
+    expect(copies).toHaveLength(4)
+    expect(copies).toEqual([wiped, wiped, wiped, wiped])
+  })
+})
+
 describe('passkey labels', () => {
   const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
   const windows = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'

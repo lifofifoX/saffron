@@ -23,11 +23,6 @@ for (const area of [fakeBrowser.storage.local, fakeBrowser.storage.session]) {
   })
 }
 
-// The fake browser sets no popup for the toolbar's action and has no side panel. A reset sets both
-// again, so they take the call and keep nothing; a test that watches them puts its own in place.
-Object.assign(fakeBrowser.action, { setPopup: async () => {} })
-Object.assign(fakeBrowser, { sidePanel: { setPanelBehavior: async () => {} } })
-
 // Node has no localStorage, which the pages keep the theme and Home's tab in.
 const pageStorage = new Map<string, string>()
 

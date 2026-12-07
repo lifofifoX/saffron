@@ -13,10 +13,11 @@ import {
 import { readStorage, writeStorage } from '../storage/extension-storage'
 
 export const defaultAutoLockMinutes = 15 satisfies AutoLock
+export const defaultToolbarOpens = 'popup' satisfies Surface
 
 const defaultSettings: Omit<Settings, 'network'> = {
   autoLockMinutes: defaultAutoLockMinutes,
-  toolbarOpens: 'popup',
+  toolbarOpens: defaultToolbarOpens,
   endpoints: {},
   trustedPortals: [],
   defaultPortal: null,
