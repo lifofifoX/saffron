@@ -2,17 +2,14 @@ import { h } from 'preact'
 import { act } from 'preact/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ApprovalView } from '../src/shared/approval-types'
-import { settleMilliseconds } from '../src/ui/hooks/settled-window'
 import { SignInApproval } from '../src/ui/pages/approve/sign-in-approval'
 import { buttonNamed, click, screen, show } from './popup-render'
 
 afterEach(async () => {
   await show(null)
-  vi.useRealTimers()
 })
 
 it('shows the chosen seed’s miniscript wallets and uses that seed to sign in', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const approve = vi.fn(async () => undefined)
   const view: Extract<ApprovalView, { kind: 'portal-sign-in' }> = {
     kind: 'portal-sign-in',
@@ -59,12 +56,6 @@ it('shows the chosen seed’s miniscript wallets and uses that seed to sign in',
   expect([...listed].map((wallet) => wallet.textContent)).toEqual(['Family vault', 'Savings'])
   expect(approve).not.toHaveBeenCalled()
 
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(settleMilliseconds)
-  })
-  await act(() => {
-    window.dispatchEvent(new window.Event('pointerdown'))
-  })
   await click(buttonNamed('Sign in'))
 
   expect(approve).toHaveBeenCalledExactlyOnceWith('second')

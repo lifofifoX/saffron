@@ -1,4 +1,4 @@
-import { requestConcurrency } from '@saffron/chain'
+import { requestConcurrency, statsConcurrency } from '@saffron/chain'
 import * as core from '@saffron/core'
 import {
   gapLimit,
@@ -14,14 +14,17 @@ import { providerErrorCodes } from '@saffron/provider'
 import { base64, hex } from '@scure/base'
 import { p2pkh, p2sh, p2wpkh, Script, SigHash, Transaction } from '@scure/btc-signer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { approvalView, approve, rejectApproval } from '../src/background/provider/approvals'
 import { lockedMessage } from '../src/background/provider/connections'
 import { providerHandlers } from '../src/background/provider/provider-handlers'
 import { maximumSighashTypes, maximumToSignInputs } from '../src/background/provider/psbt-params'
 import { chainFailure } from '../src/background/provider/site-failures'
 import { pausedSiteMessage } from '../src/background/provider/site-pauses'
+import { siteProblemOf } from '../src/background/provider/site-problems'
+import { withFundingReads } from '../src/background/services/chain-clients'
 import { setOutpointLocked } from '../src/background/services/coin-control'
-import { readListingCoins } from '../src/background/services/listing-coins'
+import { readListingCoins, readMarketListingCoins } from '../src/background/services/listing-coins'
 import { localPayouts } from '../src/background/services/local-payouts'
 import * as miniscriptAddressService from '../src/background/services/miniscript-addresses'
 import { recordPendingSpends } from '../src/background/services/pending-spends'
@@ -41,6 +44,7 @@ import { siteWindow } from '../src/background/services/site-window'
 import { invalidateSync, recentSyncResult, syncActiveWallet } from '../src/background/services/sync'
 import { addPrivateKeyWallet, requireActiveWallet } from '../src/background/services/wallets'
 import { loadWalletState, updateAccountState } from '../src/background/state/state-store'
+import { sessionKeys } from '../src/shared/storage-keys'
 import { maximumSyncAgeMilliseconds } from '../src/shared/sync-age'
 import { esploraUrl, externalAddress, type FakeChain, fakeInscriptionId } from './fake-chain'
 import {
@@ -1821,10 +1825,10 @@ describe('refusing', () => {
       pay(transaction, externalAddress, 49_000n)
     })
     const { answer: signed } = await approved('signPsbt', { psbt: spend })
-    const request = call('pushPsbt', { psbt: signed })
-    const requestId = await waitingRequest(page.requests.length + 1)
     invalidateSync()
     lockDuringNextRead()
+    const request = call('pushPsbt', { psbt: signed })
+    const requestId = await waitingRequest(page.requests.length + 1)
     expect(await approvalView(requestId)).toMatchObject({ kind: 'refused', problem: lockedMessage })
     await rejectApproval(requestId)
     expect(await failureOf(request)).toEqual({
@@ -1836,11 +1840,11 @@ describe('refusing', () => {
   it("keeps the site's slot while a window's view reads, even once the page left", async () => {
     const rawtx = await foreignTransactionHex()
     const leaving = new AbortController()
+    const read = chain.hold()
     const asked = providerHandlers
       .pushTx(origin, { options: { rawtx } }, leaving.signal)
       .catch(() => undefined)
     const requestId = await waitingRequest(page.requests.length + 1)
-    const read = chain.hold()
     const view = approvalView(requestId).catch(() => undefined)
 
     await read.held
@@ -1860,6 +1864,8 @@ describe('refusing', () => {
     const rawtx = await foreignTransactionHex()
     const first = call('pushTx', { options: { rawtx } })
     const requestId = await waitingRequest(page.requests.length + 1)
+    // Finish the first request's prefetched sync before counting reads from the second request.
+    expect((await approvalView(requestId)).kind).toBe('broadcast')
     const reads = chain.fetch.mock.calls.length
 
     expect(await failureOf(call('pushTx', { options: { rawtx } }))).toMatchObject({
@@ -2233,13 +2239,17 @@ describe('previous transaction and batch signing fast paths', () => {
     await readPreviousOutputs([cached], 'regtest')
     chain.drop(cachedId)
 
-    const active = Array.from({ length: requestConcurrency }, () =>
+    const active = Array.from({ length: statsConcurrency }, () =>
       chain.fund(externalAddress, 10_000n),
     )
     const queued = chain.fund(externalAddress, 11_000n)
     const [queuedId] = queued.split(':')
-    // Hold the status responses so the cached parent's existence check can still download its hex.
-    const held = active.map((point) => chain.hold(`tx/${point.split(':')[0]}/status`))
+    // Fill all status slots once cached/status releases its worker, and hold the initial hex slots
+    // until cached/hex is queued so it deterministically takes the freed slot.
+    const heldStatuses = active.map((point) => chain.hold(`tx/${point.split(':')[0]}/status`))
+    const heldHexes = active
+      .slice(0, requestConcurrency)
+      .map((point) => chain.hold(`tx/${point.split(':')[0]}/hex`))
     const missing = chain.hold(`tx/${cachedId}/hex`)
     let failed = false
     const review = readPreviousOutputs([cached, ...active, queued], 'regtest')
@@ -2249,19 +2259,152 @@ describe('previous transaction and batch signing fast paths', () => {
         failed = true
       })
 
-    await Promise.all([missing.held, held[0]?.held])
+    await Promise.all([heldStatuses.at(-1)?.held, ...heldHexes.map((read) => read.held)])
+    heldHexes.pop()?.release()
+    await missing.held
     missing.release()
     await new Promise((resolve) => setTimeout(resolve, 0))
     // Give the other workers a chance to take another item while one active read still waits.
-    for (const read of held.slice(1)) read.release()
+    for (const read of [...heldStatuses.slice(1), ...heldHexes]) read.release()
     await new Promise((resolve) => setTimeout(resolve, 0))
     const failedWithActiveRead = failed
-    held[0]?.release()
+    heldStatuses[0]?.release()
     await result
 
     expect.soft(failedWithActiveRead).toBe(false)
     expect(chain.requests).not.toContain(`${esploraUrl}tx/${queuedId}/status`)
     expect(chain.requests).not.toContain(`${esploraUrl}tx/${queuedId}/hex`)
+  })
+
+  it('starts ord output reads as soon as uncached statuses finish while hex downloads are still in flight', async () => {
+    const roots = Array.from({ length: requestConcurrency + 2 }, () =>
+      chain.fund(externalAddress, 10_000n),
+    )
+    const heldHexes = Array.from({ length: requestConcurrency }, () => chain.hold('/hex'))
+    const ordOutputs = chain.hold('/outputs')
+    const reading = readPreviousOutputs(roots, 'regtest', { marketRoots: true })
+
+    await Promise.all([ordOutputs.held, ...heldHexes.map((read) => read.held)])
+    ordOutputs.release()
+    for (const read of heldHexes) read.release()
+
+    expect((await reading).size).toBe(roots.length)
+  })
+
+  it('stops queued funding downloads immediately when ord refuses the review', async () => {
+    const roots = Array.from({ length: 2 * requestConcurrency }, () =>
+      chain.fund(externalAddress, 10_000n),
+    )
+    const heldHexes = Array.from({ length: requestConcurrency }, () => chain.hold('/hex'))
+    const answerRequest = chain.fetch.getMockImplementation()
+    const ordRefused = Promise.withResolvers<void>()
+    chain.fetch.mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/outputs')) {
+        ordRefused.resolve()
+        return new Response('Bad Gateway', { status: 502 })
+      }
+      return answerRequest?.(url, init) ?? Response.error()
+    })
+    const before = chain.requests.length
+    const result = expect(readPreviousOutputs(roots, 'regtest')).rejects.toThrow()
+
+    await Promise.all([ordRefused.promise, ...heldHexes.map((read) => read.held)])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    for (const read of heldHexes) read.release()
+    await result
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    const downloads = chain.requests.slice(before).filter((url) => url.endsWith('/hex'))
+    expect(downloads).toHaveLength(requestConcurrency)
+  })
+
+  it('preserves the spent-root invalid-params refusal when ord reports a confirmed spend before outspends', async () => {
+    const spent = chain.fund(externalAddress, 12_000n)
+    chain.spend(spent)
+    const roots = [
+      spent,
+      ...Array.from({ length: 2 * requestConcurrency - 1 }, () =>
+        chain.fund(externalAddress, 10_000n),
+      ),
+    ]
+    const txids = roots.map((root) => root.split(':')[0])
+    const spenders = chain.hold(`txs/outspends?txids=${txids.join(',')}`)
+    const heldHexes = Array.from({ length: requestConcurrency }, () => chain.hold('/hex'))
+    const ordOutputs = chain.hold('/outputs')
+    const before = chain.requests.length
+    const reading = readPreviousOutputs(roots, 'regtest', { marketRoots: true }).catch(
+      (error: unknown) => error,
+    )
+
+    await Promise.all([spenders.held, ordOutputs.held, ...heldHexes.map((read) => read.held)])
+    ordOutputs.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // Releasing an active hex while outspends is still in flight must not start queued downloads.
+    heldHexes.pop()?.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    spenders.release()
+    for (const read of heldHexes) read.release()
+
+    expect(siteProblemOf(await reading)).toMatchObject({
+      code: providerErrorCodes.invalidParams,
+      message: 'A market package root is already spent.',
+    })
+    const downloads = chain.requests.slice(before).filter((url) => url.endsWith('/hex'))
+    expect(downloads).toHaveLength(requestConcurrency)
+  })
+
+  it('preserves the missing-output invalid-params refusal when ord returns 404 before Esplora hex finishes', async () => {
+    const confirmed = chain.fund(externalAddress, 10_000n)
+    const [txid = ''] = confirmed.split(':')
+    const missing = `${txid}:9`
+    const heldHex = chain.hold(`tx/${txid}/hex`)
+    const ordMissing = Promise.withResolvers<void>()
+    const answerRequest = chain.fetch.getMockImplementation()
+    chain.fetch.mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/outputs')) {
+        ordMissing.resolve()
+        return new Response(`output ${missing} not found`, { status: 404 })
+      }
+      return answerRequest?.(url, init) ?? Response.error()
+    })
+
+    const reading = readPreviousOutputs([missing], 'regtest').catch((error: unknown) => error)
+
+    await Promise.all([ordMissing.promise, heldHex.held])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    heldHex.release()
+
+    expect(siteProblemOf(await reading)).toMatchObject({
+      code: providerErrorCodes.invalidParams,
+      message: `${missing} doesn't exist`,
+    })
+
+    // When every output actually exists on chain, an ord 404 still surfaces as a chain failure (-1003).
+    const valid = await readPreviousOutputs([confirmed], 'regtest').catch((error: unknown) => error)
+    expect(siteProblemOf(valid)).toMatchObject({ code: chainFailure.code })
+  })
+
+  it('releases status workers for cached unconfirmed parents before downloading their hex', async () => {
+    const cached = Array.from({ length: statsConcurrency }, () =>
+      chain.fund(externalAddress, 10_000n, { confirmed: false }),
+    )
+    await readPreviousOutputs(cached, 'regtest')
+    const freshConfirmed = chain.fund(externalAddress, 11_000n)
+    const before = chain.requests.length
+    const heldHexes = Array.from({ length: requestConcurrency }, () => chain.hold('/hex'))
+    const ordOutputs = chain.hold('/outputs')
+    const reading = readPreviousOutputs([...cached, freshConfirmed], 'regtest')
+
+    // All cached unconfirmed parents release their status workers immediately so the 19th
+    // confirmed parent's status check and the ord read start while all hex slots are still held.
+    await Promise.all([ordOutputs.held, ...heldHexes.map((read) => read.held)])
+    const inFlight = chain.requests.slice(before)
+    ordOutputs.release()
+    for (const read of heldHexes) read.release()
+
+    expect((await reading).size).toBe(cached.length + 1)
+    expect(inFlight).toContain(`${esploraUrl}tx/${freshConfirmed.split(':')[0]}/status`)
+    expect(inFlight.filter((url) => url.endsWith('/hex'))).toHaveLength(requestConcurrency)
   })
 
   it('stops queued funding downloads when the outspend check finds a spent market root', async () => {
@@ -2316,6 +2459,83 @@ describe('previous transaction and batch signing fast paths', () => {
 
     const started = chain.requests.slice(before).filter((url) => fundings.includes(url))
     expect(started).toHaveLength(requestConcurrency)
+  })
+
+  it("stops a listing's queued funding reads when its session snapshot read fails", async () => {
+    const wallet = await requireActiveWallet()
+    const snapshotKey = sessionKeys.snapshot(wallet.id, 'regtest')
+    const inputs = Array.from({ length: 2 * requestConcurrency }, () =>
+      chain.fund(externalAddress, 10_000n),
+    )
+    const fundings = inputs.map((input) => `${esploraUrl}tx/${input.split(':')[0]}`)
+    const held = fundings.slice(0, requestConcurrency).map((url) => chain.hold(url))
+    const failSnapshot = Promise.withResolvers<never>()
+    const originalGet = fakeBrowser.storage.session.get.bind(fakeBrowser.storage.session)
+    const getSpy = vi.spyOn(fakeBrowser.storage.session, 'get').mockImplementation((keys) => {
+      if (keys === snapshotKey) return failSnapshot.promise
+      return originalGet(keys as never)
+    })
+
+    try {
+      const before = chain.requests.length
+      const reading = readListingCoins(wallet, 'regtest', inputs).catch((error: unknown) => error)
+
+      await Promise.all(held.map((read) => read.held))
+      failSnapshot.reject(new Error('Session storage unavailable'))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      for (const read of held) read.release()
+
+      expect(await reading).toEqual(new Error('Session storage unavailable'))
+      const started = chain.requests.slice(before).filter((url) => fundings.includes(url))
+      expect(started).toHaveLength(requestConcurrency)
+    } finally {
+      getSpy.mockRestore()
+    }
+  })
+
+  it('cancels market reads on a snapshot failure while account setup is still pending', async () => {
+    const wallet = await requireActiveWallet()
+    const snapshotKey = sessionKeys.snapshot(wallet.id, 'regtest')
+    const failure = new Error('Session storage unavailable')
+    const resumeAccount = Promise.withResolvers<void>()
+    const tipSettled = Promise.withResolvers<void>()
+    const session = fakeBrowser.storage.session
+    const get = session.get.bind(session)
+    const getSpy = vi.spyOn(session, 'get').mockImplementation(async (keys) => {
+      if (keys === snapshotKey) throw failure
+      const values = await get(keys as never)
+      if (keys === sessionKeys.dataKey) await resumeAccount.promise
+      return values
+    })
+
+    const before = chain.requests.length
+    const reading = withFundingReads((trackRead) => {
+      // A root read already in flight finishes when the shared tracker cancels it.
+      const roots = trackRead(
+        (signal) =>
+          new Promise<Map<string, never>>((resolve) => {
+            signal?.addEventListener('abort', () => resolve(new Map<string, never>()), {
+              once: true,
+            })
+          }),
+      )
+      return readMarketListingCoins(wallet, 'regtest', roots, (read, kind) =>
+        trackRead(read, kind).finally(tipSettled.resolve),
+      )
+    }).catch((error: unknown) => error)
+
+    try {
+      const early = await Promise.race([
+        reading,
+        new Promise<void>((resolve) => setTimeout(resolve, 0)),
+      ])
+      expect(early).toBe(failure)
+    } finally {
+      resumeAccount.resolve()
+      await Promise.all([reading, tipSettled.promise])
+      getSpy.mockRestore()
+    }
+    expect(chain.requests.slice(before)).not.toContain(`${esploraUrl}blocks`)
   })
 
   it('shares the hex download limit between cached mempool parents and uncached parents', async () => {
@@ -2794,6 +3014,86 @@ describe('a listing reviewed against its own coins', () => {
 
     expect(view).toMatchObject({ kind: 'sign-psbt', psbts: [{ listings: [{ outpoint }] }] })
     expect(chain.requests.slice(before)).toEqual([])
+  })
+
+  it('opens the single or batch listing shell for the number of PSBTs in signPsbts', async () => {
+    const address = await ordinalsAddress()
+    const payout = await paymentAddress('receive', 1)
+    const first = listingOf(await coin(chain.fund(address, 2_000n)), payout)
+    const second = listingOf(await coin(chain.fund(address, 3_000n)), payout)
+    const create = vi.mocked(fakeBrowser.windows.create)
+    const before = create.mock.calls.length
+
+    for (const psbts of [[first], [first, second]]) {
+      const { view } = await approved('signPsbts', { psbts })
+      expect(view.kind).toBe('sign-psbt')
+    }
+
+    const hints = create.mock.calls
+      .slice(before)
+      .map(([data]) => new URL(String(data?.url)).searchParams.get('hint'))
+    expect(hints).toEqual(['listing', 'listing-batch'])
+  })
+
+  it('reuses the listing outpoints scanned for the popup hint when the sync is stale', async () => {
+    const outpoint = chain.fund(await ordinalsAddress(0), 2_000n)
+    chain.inscribe(outpoint, fakeInscriptionId('reused listing hint'))
+    const listed = await coin(outpoint)
+    const psbt = listingOf(listed, await paymentAddress('receive', 1))
+
+    const getInput = vi.spyOn(Transaction.prototype, 'getInput')
+    try {
+      await approved('signPsbt', { psbt })
+      const freshCalls = getInput.mock.calls.length
+
+      getInput.mockClear()
+      invalidateSync()
+      await approved('signPsbt', { psbt })
+      expect(getInput.mock.calls.length).toBe(freshCalls)
+    } finally {
+      getInput.mockRestore()
+    }
+  })
+
+  it('short-circuits listingOutpoints before cloning remaining inputs and avoids re-cloning asked inputs', () => {
+    const build = (count: number, firstSighash?: number) => {
+      const transaction = new Transaction()
+      for (let index = 0; index < count; index += 1) {
+        transaction.addInput({
+          txid: `${index.toString(16).padStart(2, '0')}${'ab'.repeat(31)}`,
+          index: 0,
+          ...(index === 0 && firstSighash !== undefined ? { sighashType: firstSighash } : {}),
+        })
+      }
+      return { psbt: new Uint8Array(), transaction, toSign: null, finalize: false }
+    }
+
+    const firstListing = build(5, listingSighash)
+    const secondNonListing = build(5, SigHash.ALL)
+    const firstSpy = vi.spyOn(firstListing.transaction, 'getInput')
+    const secondSpy = vi.spyOn(secondNonListing.transaction, 'getInput')
+
+    expect(
+      psbtSigning.listingOutpoints([
+        { ...firstListing, toSign: [{ index: 0 }] },
+        { ...secondNonListing, toSign: [{ index: 0 }] },
+      ]),
+    ).toBeNull()
+    expect(firstSpy).toHaveBeenCalledTimes(1)
+    expect(secondSpy).toHaveBeenCalledTimes(1)
+
+    const allInputsNonListing = build(5, SigHash.ALL)
+    const allSpy = vi.spyOn(allInputsNonListing.transaction, 'getInput')
+    expect(psbtSigning.listingOutpoints([allInputsNonListing])).toBeNull()
+    expect(allSpy).toHaveBeenCalledTimes(1)
+
+    const valid = build(3, listingSighash)
+    const validSpy = vi.spyOn(valid.transaction, 'getInput')
+    const outpoints = psbtSigning.listingOutpoints([
+      { ...valid, toSign: [{ index: 0 }, { index: 0 }] },
+    ])
+    expect(outpoints).toHaveLength(3)
+    expect(validSpy).toHaveBeenCalledTimes(3)
   })
 
   it('refuses a coin something spent since the last sync', async () => {

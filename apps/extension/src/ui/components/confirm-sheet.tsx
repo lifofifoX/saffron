@@ -45,10 +45,8 @@ type ConfirmButtonsProps = Pick<ConfirmSheetProps, 'confirmLabel' | 'onConfirm' 
   busy: boolean
 }
 
-// Any other extension can open one of Saffron's pages in a window it places, with no permission,
-// so the click that opens the sheet and the one that confirms could both be clicks a page lured,
-// as the two of a double-click. The button waits as an approval window's Approve does, from the
-// moment the sheet opens: these mount with it.
+// These buttons mount with the sheet so its confirmation wait starts when it opens. A double-click
+// that opens a Reset or Remove sheet cannot also confirm it.
 function ConfirmButtons({ confirmLabel, busy, onConfirm, onClose }: ConfirmButtonsProps) {
   const settled = useSettledWindow()
 

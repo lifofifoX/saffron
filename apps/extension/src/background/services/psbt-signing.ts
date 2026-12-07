@@ -127,31 +127,63 @@ const maximumOtherTransactions = 100
 // Every input's coin, when each input a request asks Saffron to sign is a listing
 // (SINGLE|ANYONECANPAY), and each input is when it names none; null otherwise. The inputs it
 // leaves unsigned are read too, so a coin of the wallet's among them is still told apart.
-function listingOutpoints(requests: readonly SitePsbtRequest[]): string[] | null {
-  const outpoints: string[] = []
+export function listingOutpoints(requests: readonly SitePsbtRequest[]): string[] | null {
+  const checked: {
+    transaction: ReturnType<typeof readPsbt>
+    read: Map<number, { txid: Uint8Array; index: number }>
+  }[] = []
 
   for (const { psbt, transaction = readPsbt(psbt), toSign } of requests) {
-    const inputs = Array.from({ length: transaction.inputsLength }, (_, index) =>
-      transaction.getInput(index),
-    )
-    const asked = toSign ? toSign.map(({ index }) => inputs[index]) : inputs
-    // The flag tells Taproot apart only for the default sighash, which is no listing.
-    const listsAll = asked.every(
-      (input) =>
-        input?.sighashType !== undefined &&
-        sighashCommitment(input.sighashType, true) === 'listing',
-    )
+    const read = new Map<number, { txid: Uint8Array; index: number }>()
+    const isListingInput = (index: number) => {
+      if (read.has(index)) return true
+      if (!Number.isInteger(index) || index < 0 || index >= transaction.inputsLength) return false
 
-    if (!listsAll) return null
+      const input = transaction.getInput(index)
+      // The flag tells Taproot apart only for the default sighash, which is no listing.
+      if (
+        input.sighashType === undefined ||
+        sighashCommitment(input.sighashType, true) !== 'listing' ||
+        !input.txid ||
+        input.index === undefined
+      ) {
+        return false
+      }
 
-    for (const { txid, index } of inputs) {
-      if (!txid || index === undefined) return null
+      read.set(index, { txid: input.txid, index: input.index })
+      return true
+    }
 
-      outpoints.push(`${hex.encode(txid)}:${index}`)
+    if (toSign) {
+      for (const { index } of toSign) {
+        if (!isListingInput(index)) return null
+      }
+    } else {
+      for (let index = 0; index < transaction.inputsLength; index += 1) {
+        if (!isListingInput(index)) return null
+      }
+    }
+
+    checked.push({ transaction, read })
+  }
+
+  const outpoints: string[] = []
+  const txids = new Set<string>()
+
+  for (const { transaction, read } of checked) {
+    for (let index = 0; index < transaction.inputsLength; index += 1) {
+      const { txid, index: vout } = read.get(index) ?? transaction.getInput(index)
+      if (!txid || vout === undefined) return null
+
+      const txidHex = hex.encode(txid)
+      txids.add(txidHex)
+      if (txids.size > maximumOtherTransactions) return null
+
+      outpoints.push(`${txidHex}:${vout}`)
     }
   }
 
-  return outpointsByTransaction(outpoints).size > maximumOtherTransactions ? null : outpoints
+  return outpoints
 }
 
 // Each PSBT is reviewed against the wallet's coins of a read at most 15 seconds old, as a send is,
@@ -164,6 +196,7 @@ export async function reviewSitePsbts(
   requests: readonly SitePsbtRequest[],
   forBroadcast = false,
   maximumAgeMilliseconds = maximumSyncAgeMilliseconds,
+  precomputedListing?: readonly string[] | null,
 ): Promise<ReviewedPsbt[]> {
   const { scanned } = accountStateFor(await loadWalletState(), record.id, network)
   const readsInputs =
@@ -171,7 +204,11 @@ export async function reviewSitePsbts(
     record.kind !== 'miniscript' &&
     scanned &&
     !freshSyncResult(record.id, network, maximumAgeMilliseconds)
-  const listing = readsInputs ? listingOutpoints(requests) : null
+  const listing = readsInputs
+    ? precomputedListing !== undefined
+      ? precomputedListing
+      : listingOutpoints(requests)
+    : null
   const read: CoinsRead = listing
     ? await readListingCoins(record, network, listing)
     : await siteSync(record, network, maximumAgeMilliseconds)
@@ -612,76 +649,6 @@ export async function readPreviousValues(
 type SuppliedParentOutputs =
   SitePsbt['suppliedParents'] extends ReadonlyMap<string, infer Value> ? Value : never
 
-async function readTransactionOutputs(
-  esplora: EsploraClient,
-  txid: string,
-  inputs: readonly { outpoint: string; vout: number }[],
-  cached: ReadonlyMap<number, CheckedOutput> | undefined,
-  supplied: SuppliedParentOutputs | undefined,
-  startedGeneration: number,
-  onStatus?: (status: EsploraTransactionStatus) => void,
-): Promise<{
-  outputs: ReadonlyMap<number, CheckedOutput>
-  blockHeight: number | null
-  unpublished: boolean
-}> {
-  const readDecoded = () =>
-    esplora.decodedTransaction(txid).catch((error: unknown) => {
-      if (error instanceof ChainRequestError && error.status === 404) return null
-      return rethrowAsChainRead(error)
-    })
-
-  let status: EsploraTransactionStatus
-  let decoded: Awaited<ReturnType<typeof readDecoded>> = null
-
-  if (cached) {
-    status = await esplora.transactionStatus(txid).catch(rethrowAsChainRead)
-    onStatus?.(status)
-
-    if (status.confirmed) {
-      return { outputs: cached, blockHeight: status.blockHeight, unpublished: false }
-    }
-
-    // tx/<txid>/status returns confirmed: false even for unknown txids, so unconfirmed reads still
-    // confirm existence through tx/<txid>/hex.
-    decoded = await readDecoded()
-  } else {
-    ;[status, decoded] = await Promise.all([
-      esplora.transactionStatus(txid).then((resolved) => {
-        onStatus?.(resolved)
-        return resolved
-      }, rethrowAsChainRead),
-      readDecoded(),
-    ])
-  }
-
-  if (!decoded) {
-    if (status.confirmed) {
-      rethrowAsChainRead(new Error(`Esplora confirmed ${txid} but returned no transaction hex`))
-    }
-    if (!supplied) {
-      throw new Error(
-        `This PSBT spends a coin of ${txid}, which isn't on the network yet, so Saffron can't check it.`,
-      )
-    }
-  }
-
-  const outputs = new Map<number, CheckedOutput>()
-
-  for (const { outpoint, vout } of inputs) {
-    const raw = decoded ? vout < decoded.outputsLength && decoded.getOutput(vout) : supplied?.[vout]
-    if (!raw) throw new Error(`${outpoint} doesn't exist`)
-
-    const output: CheckedOutput = decoded
-      ? { ...verifiedPreviousOutput(raw), coinbase: isCoinbaseTransaction(decoded) }
-      : verifiedPreviousOutput(raw)
-    outputs.set(vout, output)
-    if (decoded) rememberTransactionOutput(outpoint, output, startedGeneration)
-  }
-
-  return { outputs, blockHeight: status.blockHeight, unpublished: !decoded }
-}
-
 type PreviousOutputOptions = {
   marketRoots?: boolean
   suppliedParents?: SitePsbt['suppliedParents']
@@ -798,8 +765,12 @@ async function loadPreviousOutputs(
   const statusCoins: { txid: string; vout: number; blockHeight: number | null }[] = new Array(
     outpoints.length,
   )
+  type AssetList = Awaited<ReturnType<typeof readCoinAssets>>
   let remainingStatuses = byTransaction.size
-  let ordAssets: Promise<Awaited<ReturnType<typeof readCoinAssets>>> | null = null
+  let startOrdAssets: (promise: Promise<AssetList>) => void = () => {}
+  const ordAssets = new Promise<AssetList>((resolve) => {
+    startOrdAssets = resolve
+  })
 
   const recordStatus = (
     txid: string,
@@ -813,42 +784,155 @@ async function loadPreviousOutputs(
     remainingStatuses -= 1
     if (remainingStatuses === 0) {
       // Start ord's status + output reads as soon as the small status calls finish, overlapping
-      // with full funding-transaction downloads and spender checks while keeping error order below.
-      ordAssets = readCoinAssets(ord, statusCoins, marketRoots ? network : undefined).catch(
-        rethrowAsChainRead,
-      )
-      ordAssets.catch(() => undefined)
+      // with full funding-transaction downloads and failing the batch at once if ord refuses.
+      startOrdAssets(readCoinAssets(ord, statusCoins, marketRoots ? network : undefined))
     }
   }
 
-  const readGroup = async ({ txid, inputs, cached }: GroupedEntry) => {
-    const { outputs, blockHeight, unpublished } = await readTransactionOutputs(
-      esplora,
-      txid,
-      inputs,
-      cached,
-      marketRoots ? undefined : suppliedParents?.get(txid),
-      startedGeneration,
-      (status) => recordStatus(txid, inputs, status),
-    )
+  const allEntries = [...cachedEntries, ...uncachedEntries]
+  const statuses = new Map<string, EsploraTransactionStatus>()
+  const decodedOutputs = new Map<string, ReadonlyMap<number, CheckedOutput> | null>()
 
-    for (const { outpoint, vout, position } of inputs) {
+  const readDecodedOutputs = async (
+    txid: string,
+    inputs: readonly { outpoint: string; vout: number }[],
+  ): Promise<ReadonlyMap<number, CheckedOutput> | null> => {
+    const decoded = await esplora.decodedTransaction(txid).catch((error: unknown) => {
+      if (error instanceof ChainRequestError && error.status === 404) return null
+      return rethrowAsChainRead(error)
+    })
+
+    if (!decoded) return null
+
+    // Extract only the referenced outputs so the decoded transaction and witnesses are freed early.
+    const outputs = new Map<number, CheckedOutput>()
+    const coinbase = isCoinbaseTransaction(decoded)
+
+    for (const { outpoint, vout } of inputs) {
+      const raw = vout < decoded.outputsLength && decoded.getOutput(vout)
+      if (!raw) throw new Error(`${outpoint} doesn't exist`)
+
+      const output: CheckedOutput = { ...verifiedPreviousOutput(raw), coinbase }
+      outputs.set(vout, output)
+      rememberTransactionOutput(outpoint, output, startedGeneration)
+    }
+
+    return outputs
+  }
+
+  const finishEntry = (entry: GroupedEntry) => {
+    const status = statuses.get(entry.txid)
+    if (!status) return
+
+    let outputs: ReadonlyMap<number, CheckedOutput>
+    let unpublished = false
+
+    if (entry.cached && status.confirmed) {
+      outputs = entry.cached
+    } else {
+      if (!decodedOutputs.has(entry.txid)) return
+
+      const extracted = decodedOutputs.get(entry.txid) ?? null
+
+      if (extracted) {
+        outputs = extracted
+      } else {
+        if (status.confirmed) {
+          rethrowAsChainRead(
+            new Error(`Esplora confirmed ${entry.txid} but returned no transaction hex`),
+          )
+        }
+
+        const supplied = marketRoots ? undefined : suppliedParents?.get(entry.txid)
+        if (!supplied) {
+          throw new Error(
+            `This PSBT spends a coin of ${entry.txid}, which isn't on the network yet, so Saffron can't check it.`,
+          )
+        }
+
+        const fallback = new Map<number, CheckedOutput>()
+        for (const { outpoint, vout } of entry.inputs) {
+          const raw = supplied[vout]
+          if (!raw) throw new Error(`${outpoint} doesn't exist`)
+          fallback.set(vout, verifiedPreviousOutput(raw))
+        }
+        outputs = fallback
+        unpublished = true
+      }
+    }
+
+    for (const { outpoint, vout, position } of entry.inputs) {
       const output = outputs.get(vout)
-
       if (!output) throw new Error(`${outpoint} doesn't exist`)
 
       coins[position] = {
-        txid,
+        txid: entry.txid,
         vout,
         outpoint,
         value: output.amount,
         scriptPubKey: output.scriptPubKey,
-        blockHeight,
+        blockHeight: status.blockHeight,
         unpublished,
         coinbase: output.coinbase,
       }
     }
   }
+
+  const hexQueue: GroupedEntry[] = [...uncachedEntries]
+  const hexWaiters: (() => void)[] = []
+  let statusesDone = false
+  let stopHexDownloads = false
+  const wakeHex = () => {
+    for (const wake of hexWaiters.splice(0)) wake()
+  }
+
+  const readStatus = async (entry: GroupedEntry) => {
+    const status = await esplora.transactionStatus(entry.txid).catch(rethrowAsChainRead)
+    statuses.set(entry.txid, status)
+    recordStatus(entry.txid, entry.inputs, status)
+
+    // tx/<txid>/status returns confirmed: false even for unknown txids, so unconfirmed cached
+    // entries still confirm existence through tx/<txid>/hex without holding a status worker.
+    if (entry.cached && !status.confirmed) {
+      hexQueue.unshift(entry)
+      wakeHex()
+      return
+    }
+
+    finishEntry(entry)
+  }
+
+  const readHex = async (entry: GroupedEntry) => {
+    decodedOutputs.set(entry.txid, await readDecodedOutputs(entry.txid, entry.inputs))
+    finishEntry(entry)
+  }
+
+  const readHexQueue = async () => {
+    const worker = async () => {
+      while (!stopHexDownloads) {
+        const entry = hexQueue.shift()
+        if (entry) {
+          try {
+            await readHex(entry)
+          } catch (error) {
+            stopHexDownloads = true
+            wakeHex()
+            throw error
+          }
+          continue
+        }
+        if (statusesDone) return
+        await new Promise<void>((resolve) => {
+          hexWaiters.push(resolve)
+        })
+      }
+    }
+
+    await Promise.all(
+      Array.from({ length: Math.min(requestConcurrency, allEntries.length) }, worker),
+    )
+  }
+
   async function requireUnspentRoots() {
     const spenders = await esplora.outputSpenders(outpoints).catch(rethrowAsChainRead)
     if (outpoints.some((outpoint) => spenders.get(outpoint) !== null)) {
@@ -856,15 +940,35 @@ async function loadPreviousOutputs(
     }
   }
 
-  // Cached entries start with a small status read. Any hex they need shares the download limit.
-  await Promise.all([
-    mapWithConcurrency(cachedEntries, statsConcurrency, readGroup),
-    mapWithConcurrency(uncachedEntries, requestConcurrency, readGroup),
-    marketRoots ? requireUnspentRoots() : null,
-  ])
+  const readStatuses = mapWithConcurrency(allEntries, statsConcurrency, readStatus)
+    .catch((error: unknown) => {
+      stopHexDownloads = true
+      throw error
+    })
+    .finally(() => {
+      statusesDone = true
+      wakeHex()
+    })
+  const readHexes = readHexQueue()
+  const unspentRoots = marketRoots ? requireUnspentRoots() : null
+  // When ord returns 404, let Esplora finish checking output existence so an out-of-range vout
+  // stays -32602 rather than racing to -1003. When ord rejects a market root first (e.g.
+  // raw.spent === true), stop queued hex downloads at once but let Esplora's outspend check
+  // finish so a spent root stays -32602 rather than -1003.
+  const verifiedOrdAssets = ordAssets.catch(async (error: unknown) => {
+    if (error instanceof ChainRequestError && error.status === 404) {
+      await Promise.all([readHexes, unspentRoots])
+    } else if (unspentRoots) {
+      stopHexDownloads = true
+      wakeHex()
+      await unspentRoots
+    }
+    return rethrowAsChainRead(error)
+  })
 
-  const assets = await (ordAssets ??
-    readCoinAssets(ord, coins, marketRoots ? network : undefined).catch(rethrowAsChainRead))
+  // Run tiny status checks at statsConcurrency independently of full hex downloads so ord reads
+  // start as soon as statuses finish, and reject immediately into withFundingReads if ord refuses.
+  const [, , assets] = await Promise.all([readStatuses, readHexes, verifiedOrdAssets, unspentRoots])
 
   return new Map(
     coins.map((coin, position) => [

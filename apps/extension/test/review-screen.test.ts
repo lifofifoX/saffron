@@ -78,6 +78,12 @@ async function waitFor(milliseconds: number): Promise<void> {
   })
 }
 
+async function windowEvent(type: 'pointerdown' | 'pointerup' | 'blur' | 'focus'): Promise<void> {
+  await act(() => {
+    window.dispatchEvent(new window.Event(type))
+  })
+}
+
 // Confirm acts only on a press begun once Review has been in view a moment, which this waits out.
 async function showSettled(preview: SendPreview): Promise<void> {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -370,6 +376,12 @@ describe('Review screen', () => {
       return buttonNamed('Confirm and send')
     }
 
+    async function releaseAndClickConfirm(): Promise<void> {
+      await windowEvent('pointerup')
+      await click(confirmButton())
+      await waitFor(0)
+    }
+
     // Saffron sends only what Review showed, and a long recipient note or many warnings fit no
     // order on one screen.
     it('sends only while the end of the review is on screen, and says to scroll until then', async () => {
@@ -452,6 +464,48 @@ describe('Review screen', () => {
       await settle()
 
       expect(requestsFor(requests, 'send.confirm')).toBe(1)
+    })
+
+    it('refuses a press held from the opening wait across a loss of focus', async () => {
+      const { requests } = serve(() => 'hold')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await show(h(ReviewScreen, { preview }))
+      await windowEvent('pointerdown')
+      await windowEvent('blur')
+      await windowEvent('focus')
+      await waitFor(settleMilliseconds)
+      expect(confirmButton()?.getAttribute('aria-disabled')).toBe('false')
+
+      await releaseAndClickConfirm()
+      expect(requestsFor(requests, 'send.confirm')).toBe(0)
+
+      await windowEvent('pointerdown')
+      await releaseAndClickConfirm()
+      expect(requestsFor(requests, 'send.confirm')).toBe(1)
+    })
+
+    it('starts a fresh confirmation wait if the window moved before the press', async () => {
+      const { requests } = serve(() => 'hold')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await show(h(ReviewScreen, { preview }))
+      await waitFor(settleMilliseconds)
+
+      const original = window.screenX
+      try {
+        Object.assign(window, { screenX: original + 40 })
+        await windowEvent('pointerdown')
+        await releaseAndClickConfirm()
+        expect(requestsFor(requests, 'send.confirm')).toBe(0)
+        await waitFor(settleMilliseconds - 1)
+        expect(confirmButton()?.getAttribute('aria-disabled')).toBe('true')
+
+        await waitFor(1)
+        await windowEvent('pointerdown')
+        await releaseAndClickConfirm()
+        expect(requestsFor(requests, 'send.confirm')).toBe(1)
+      } finally {
+        Object.assign(window, { screenX: original })
+      }
     })
 
     it('cancels at any scroll', async () => {

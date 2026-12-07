@@ -7,7 +7,6 @@ const requestId = new URLSearchParams(location.search).get('request') ?? ''
 
 startPage(false, false)
 askForApprovalView(requestId)
-// Where the window sits is a convenience; moving it before the approval UI mounts keeps the move
-// from resetting Approve's settle wait when the view loads quickly.
+// Start positioning the window beside the toolbar while the approval UI loads.
 moveBesideToolbar().catch(() => undefined)
 import('./app')

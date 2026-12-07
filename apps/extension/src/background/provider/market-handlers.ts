@@ -187,6 +187,7 @@ export const marketHandlers: Record<keyof MarketRequests, ProviderHandler> = {
         origin,
         reasonsFor: 'any site',
         viewKind: 'market-package',
+        viewHint: () => prepared.request.kind,
         check: async () => {
           prepared = invalidUnless(() => prepareMarketPackage(optionsOf(params)))
         },

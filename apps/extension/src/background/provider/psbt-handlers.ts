@@ -2,7 +2,7 @@ import { completesTransaction, networks, readPsbt } from '@saffron/core'
 import type { CommonRequests } from '@saffron/provider'
 import { hex } from '@scure/base'
 import { buildNetwork } from '../../config/network'
-import { type ReviewedPsbt, signReviewedPsbts } from '../services/psbt-signing'
+import { listingOutpoints, type ReviewedPsbt, signReviewedPsbts } from '../services/psbt-signing'
 import { requireSameSession, watchForLock } from '../services/session'
 import { type BroadcastReview, broadcastForSite, reviewBroadcast } from '../services/site-broadcast'
 import { siteWindow } from '../services/site-window'
@@ -113,19 +113,36 @@ export async function signPsbtsForSite(
   await requireKeyWalletUnlessLocked(origin)
 
   let calls: SitePsbtCall[] = []
+  let cachedListing: readonly string[] | null | undefined
   let shown: { view: ReturnType<typeof psbtView>; reviewed: ReviewedPsbt[] } | null = null
+  const listing = () => {
+    if (cachedListing === undefined) cachedListing = broadcast ? null : listingOutpoints(calls)
+    return cachedListing
+  }
 
   return requestApproval(
     {
       origin,
       reasonsFor: 'any site',
       viewKind: 'sign-psbt',
+      viewHint: () => {
+        if (!listing()?.length) return undefined
+        return calls.length > 1 ? 'listing-batch' : 'listing'
+      },
       check: async () => {
         calls = readCalls()
+        cachedListing = undefined
       },
       view: async () => {
         const { record, network } = await siteKeyWallet(origin)
-        const reviewed = await reviewedOrRefused(record, network, calls, broadcast)
+        const reviewed = await reviewedOrRefused(
+          record,
+          network,
+          calls,
+          broadcast,
+          undefined,
+          cachedListing,
+        )
 
         if (broadcast) requireCompleted(reviewed)
 

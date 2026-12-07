@@ -3,7 +3,6 @@ import { act } from 'preact/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import type { ApprovalView } from '../src/shared/approval-types'
-import { settleMilliseconds } from '../src/ui/hooks/settled-window'
 import type { ApprovalActions } from '../src/ui/pages/approve/approval-app'
 import { KeyApproval } from '../src/ui/pages/approve/key-approval'
 import { buttonNamed, click, screen, serve, show } from './popup-render'
@@ -37,17 +36,6 @@ function shareButton(): Element {
   return button
 }
 
-// Approve acts once the window has settled, on a click whose press began after that.
-async function approve(): Promise<void> {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(settleMilliseconds)
-  })
-  await act(() => {
-    window.dispatchEvent(new window.Event('pointerdown'))
-  })
-  await click(shareButton())
-}
-
 async function showWindow(seeds: KeyView['seeds']): Promise<ReturnType<typeof vi.fn>> {
   const approved = vi.fn(async () => undefined)
   const actions: ApprovalActions = {
@@ -63,12 +51,10 @@ async function showWindow(seeds: KeyView['seeds']): Promise<ReturnType<typeof vi
 beforeEach(() => {
   fakeBrowser.reset()
   serve(() => 'hold')
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 })
 
 afterEach(async () => {
   await show(null)
-  vi.useRealTimers()
 })
 
 it('shares the one recovery phrase’s key without asking which', async () => {
@@ -77,7 +63,7 @@ it('shares the one recovery phrase’s key without asking which', async () => {
   expect(shownKey()).toBe(hot.key)
   expect(screen().querySelector('select[aria-label="Wallet"]')).toBeNull()
 
-  await approve()
+  await click(shareButton())
 
   expect(approved).toHaveBeenCalledWith('hot')
 })
@@ -99,7 +85,7 @@ it('selects the first recovery phrase by default and lets the user switch', asyn
 
   expect(shownKey()).toBe(cold.key)
 
-  await approve()
+  await click(shareButton())
 
   expect(approved).toHaveBeenCalledWith('cold')
 })
@@ -109,7 +95,7 @@ it('approves the default recovery phrase without changing the picker', async () 
 
   expect(shownKey()).toBe(hot.key)
 
-  await approve()
+  await click(shareButton())
 
   expect(approved).toHaveBeenCalledWith('hot')
 })

@@ -18,6 +18,7 @@ import {
   ApprovalInscriptionThumb,
   CopyableAddress,
   CopyableInscriptionId,
+  eagerApprovalThumbnails,
 } from './approval-inscriptions'
 import { ApprovalLayout, Section } from './approval-layout'
 import { OutputRow } from './output-address'
@@ -76,6 +77,8 @@ export function MarketApproval({ view, actions }: { view: MarketView; actions: A
         : totalInscriptions === 1
           ? 'Inscription'
           : 'Inscriptions'
+
+  const eagerCounts = eagerCountsFor(view.assets)
 
   return (
     <ApprovalLayout
@@ -197,14 +200,15 @@ export function MarketApproval({ view, actions }: { view: MarketView; actions: A
                 <ListingAsset
                   asset={asset}
                   price={multiListing ? (view.payouts[index]?.value ?? null) : null}
+                  eagerCount={eagerCounts[index] ?? 0}
                 />
               </li>
             ))}
           </ul>
         ) : (
-          view.assets.map((asset) => (
+          view.assets.map((asset, index) => (
             <div key={asset.outpoint} class={`flex flex-col gap-2.5 px-3.5 py-3 ${groupClass}`}>
-              <PurchaseAsset asset={asset} />
+              <PurchaseAsset asset={asset} eagerCount={eagerCounts[index] ?? 0} />
             </div>
           ))
         )}
@@ -236,7 +240,25 @@ function WalletDestination({ walletName }: { walletName: string }) {
   )
 }
 
-function ListingAsset({ asset, price }: { asset: MarketAsset; price: string | null }) {
+function eagerCountsFor(assets: readonly MarketAsset[]): number[] {
+  let remaining = eagerApprovalThumbnails
+
+  return assets.map((asset) => {
+    const count = Math.min(remaining, asset.inscriptions.length)
+    remaining -= count
+    return count
+  })
+}
+
+function ListingAsset({
+  asset,
+  price,
+  eagerCount = 0,
+}: {
+  asset: MarketAsset
+  price: string | null
+  eagerCount?: number
+}) {
   const { shown, showAll } = useFirstRows(
     asset.inscriptions,
     asset.outpoint,
@@ -261,7 +283,11 @@ function ListingAsset({ asset, price }: { asset: MarketAsset; price: string | nu
     return (
       <>
         <div class="flex items-center gap-2.5">
-          <ApprovalInscriptionThumb inscription={only} size={price !== null ? 'row' : 'small'} />
+          <ApprovalInscriptionThumb
+            inscription={only}
+            size={price !== null ? 'row' : 'small'}
+            eager={eagerCount > 0}
+          />
           <div class="flex min-w-0 flex-1 flex-col gap-0.5">
             <span class="truncate text-sm leading-snug font-semibold">{title}</span>
             <span class="text-[11.5px] text-content-faint tabular-nums">{coinValue}</span>
@@ -285,10 +311,14 @@ function ListingAsset({ asset, price }: { asset: MarketAsset; price: string | nu
         {priceTag}
       </div>
       <div class="flex flex-col divide-y divide-line border-t border-line pt-2">
-        {shown.map((inscription) => (
+        {shown.map((inscription, index) => (
           <div key={inscription.id} class="flex flex-col gap-1.5 py-2 first:pt-0 last:pb-0">
             <div class="flex items-center gap-2.5">
-              <ApprovalInscriptionThumb inscription={inscription} size="row" />
+              <ApprovalInscriptionThumb
+                inscription={inscription}
+                size="row"
+                eager={index < eagerCount}
+              />
               <span class="min-w-0 truncate text-[13px] leading-snug font-semibold">
                 {inscriptionLabel(inscription)}
               </span>
@@ -302,7 +332,7 @@ function ListingAsset({ asset, price }: { asset: MarketAsset; price: string | nu
   )
 }
 
-function PurchaseAsset({ asset }: { asset: MarketAsset }) {
+function PurchaseAsset({ asset, eagerCount = 0 }: { asset: MarketAsset; eagerCount?: number }) {
   const { shown, showAll } = useFirstRows(
     asset.inscriptions,
     asset.outpoint,
@@ -318,6 +348,7 @@ function PurchaseAsset({ asset }: { asset: MarketAsset }) {
         subtext={coinValue}
         size="medium"
         idLabel="Inscription ID"
+        eager={eagerCount > 0}
       />
     )
   }
@@ -329,12 +360,13 @@ function PurchaseAsset({ asset }: { asset: MarketAsset }) {
         <span>{coinValue}</span>
       </div>
       <div class="flex flex-col divide-y divide-line">
-        {shown.map((inscription) => (
+        {shown.map((inscription, index) => (
           <div key={inscription.id} class="py-2.5 first:pt-0 last:pb-0">
             <ApprovalInscriptionCard
               inscription={inscription}
               size="small"
               idLabel="Inscription ID"
+              eager={index < eagerCount}
             />
           </div>
         ))}

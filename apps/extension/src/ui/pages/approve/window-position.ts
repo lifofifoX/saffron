@@ -1,9 +1,8 @@
 import { browser } from 'wxt/browser'
 import { besideToolbar } from '../../../shared/approval-window'
 
-// openWindow places the popup at the top right of the browser window when it can; this clamps it
-// onto its screen (which the service worker can't read) and moves it if Chrome had to open it
-// unplaced. Skipping the update when it already landed avoids resetting Approve's settle wait.
+// openWindow places the popup at the top right of the browser window when it can. The page can
+// read its screen bounds and move into place if Chrome had to open it elsewhere.
 export async function moveBesideToolbar(): Promise<void> {
   const [current, browserWindow] = await Promise.all([
     browser.windows.getCurrent(),

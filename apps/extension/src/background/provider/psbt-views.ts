@@ -25,12 +25,18 @@ export async function reviewedOrRefused(
   requests: readonly SitePsbtRequest[],
   forBroadcast: boolean,
   maximumAgeMilliseconds?: number,
+  precomputedListing?: readonly string[] | null,
 ): Promise<ReviewedPsbt[]> {
-  return reviewSitePsbts(record, network, requests, forBroadcast, maximumAgeMilliseconds).catch(
-    (error: unknown) => {
-      throw siteProblemOf(error)
-    },
-  )
+  return reviewSitePsbts(
+    record,
+    network,
+    requests,
+    forBroadcast,
+    maximumAgeMilliseconds,
+    precomputedListing,
+  ).catch((error: unknown) => {
+    throw siteProblemOf(error)
+  })
 }
 
 // An input that ord had not indexed when the window opened may now have known inscriptions.
