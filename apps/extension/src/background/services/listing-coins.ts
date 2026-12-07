@@ -101,25 +101,30 @@ export async function readListingCoins(
   outpoints: readonly string[],
 ): Promise<CoinsRead> {
   const lockedSince = watchForLock()
-  const snapshotPromise = readListingSnapshot(record, network)
-  snapshotPromise.catch(() => undefined)
-  const { addresses, ownAddress, block, utxos } = await withFundingReads(async (trackRead) => {
-    const account = await listingAccount(record, network, trackRead)
-    const { clients, coinAddress } = account
-    const tip = clients.esplora.tip(network)
-    const [block, utxos] = await Promise.all([
-      tip,
-      unspentWalletCoins(clients, outpoints, {
-        coinAddress,
-        tipHeight: tip.then(({ height }) => height),
-        readsLockStarts: false, // only a miniscript coin's timelocks need them, and it lists nothing
-        network: clients.network,
-      }),
-    ]).catch(chainReadFailure(lockedSince))
+  const { addresses, ownAddress, block, utxos, snapshot } = await withFundingReads(
+    async (trackRead) => {
+      const snapshotPromise = readListingSnapshot(record, network)
+      const chainWork = (async () => {
+        const account = await listingAccount(record, network, trackRead)
+        const { clients, coinAddress } = account
+        const tip = clients.esplora.tip(network)
+        const [block, utxos] = await Promise.all([
+          tip,
+          unspentWalletCoins(clients, outpoints, {
+            coinAddress,
+            tipHeight: tip.then(({ height }) => height),
+            readsLockStarts: false, // only a miniscript coin's timelocks need them, and it lists nothing
+            network: clients.network,
+          }),
+        ]).catch(chainReadFailure(lockedSince))
 
-    return { ...account, block, utxos }
-  })
-  const snapshot = await snapshotPromise
+        return { ...account, block, utxos }
+      })()
+
+      const [snapshot, read] = await Promise.all([snapshotPromise, chainWork])
+      return { ...read, snapshot }
+    },
+  )
 
   await requireListingWallet(record, lockedSince)
   await recordPaidReceiveIndexes(

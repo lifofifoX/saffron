@@ -7,7 +7,7 @@ import { errorMessage } from '../../stores/app'
 import { ApprovalHeader } from './approval-layout'
 import { RejectButton } from './reject-button'
 
-type ShellKind = 'listing' | 'summary' | 'message' | 'generic'
+type ShellKind = 'listing' | 'psbt-listing' | 'summary' | 'message' | 'generic'
 
 type LoadingShell = {
   title: string
@@ -45,7 +45,7 @@ function shellFor(
           title: 'Reviewing listing',
           badge: 'Listing',
           usesWalletBar: true,
-          body: 'listing',
+          body: 'psbt-listing',
         }
       }
       return { title: 'Reviewing transaction', usesWalletBar: true, body: 'summary' }
@@ -127,35 +127,57 @@ export function LoadingApproval({
 }
 
 function LoadingBody({ body }: { body: ShellKind }) {
-  if (body === 'listing') {
+  if (body === 'listing' || body === 'psbt-listing') {
+    const payout = (
+      <div class={groupClass} aria-hidden="true" data-loading-section="payout">
+        <div class="px-3.5 py-3">
+          <span class={`h-3.5 w-20 ${placeholderClass}`} />
+          <span class={`mt-2 h-6.5 w-36 ${placeholderClass}`} />
+        </div>
+        <div class="flex flex-col gap-1.5 rounded-b-[calc(var(--saffron-radius-group)-1px)] border-t border-line balance-parts px-3.5 py-2.5">
+          <span class={`h-3.5 w-24 ${placeholderClass}`} />
+          <span class={`h-3.5 w-full ${placeholderClass}`} />
+        </div>
+      </div>
+    )
+    const asset = (
+      <div class="flex flex-col gap-2" aria-hidden="true" data-loading-section="asset">
+        <span class={`h-3.5 w-18 ${placeholderClass}`} />
+        <div class={`flex flex-col gap-2.5 px-3.5 py-3 ${groupClass}`}>
+          <div class="flex items-center gap-2.5">
+            <span class={`${tileSizes.heading.box} shrink-0 ${placeholderClass}`} />
+            <div class="flex min-w-0 flex-1 flex-col gap-1.5">
+              <span class={`h-4 w-28 ${placeholderClass}`} />
+              <span class={`h-3 w-16 ${placeholderClass}`} />
+            </div>
+          </div>
+          <div class="flex flex-col gap-1">
+            <span class={`h-3 w-full ${placeholderClass}`} />
+            <span class={`h-3 w-3/5 ${placeholderClass}`} />
+          </div>
+        </div>
+      </div>
+    )
+
+    if (body === 'psbt-listing') {
+      return (
+        <>
+          {asset}
+          <div class="flex flex-col gap-2" aria-hidden="true" data-loading-section="payout">
+            <span class={`h-3.5 w-10 ${placeholderClass}`} />
+            <div class={`flex flex-col gap-1.5 px-3.5 py-3 ${groupClass}`}>
+              <span class={`h-4 w-28 ${placeholderClass}`} />
+              <span class={`h-3.5 w-full ${placeholderClass}`} />
+            </div>
+          </div>
+        </>
+      )
+    }
+
     return (
       <>
-        <div class={groupClass} aria-hidden="true">
-          <div class="px-3.5 py-3">
-            <span class={`h-3.5 w-20 ${placeholderClass}`} />
-            <span class={`mt-2 h-6.5 w-36 ${placeholderClass}`} />
-          </div>
-          <div class="flex flex-col gap-1.5 rounded-b-[calc(var(--saffron-radius-group)-1px)] border-t border-line balance-parts px-3.5 py-2.5">
-            <span class={`h-3.5 w-24 ${placeholderClass}`} />
-            <span class={`h-3.5 w-full ${placeholderClass}`} />
-          </div>
-        </div>
-        <div class="flex flex-col gap-2" aria-hidden="true">
-          <span class={`h-3.5 w-18 ${placeholderClass}`} />
-          <div class={`flex flex-col gap-2.5 px-3.5 py-3 ${groupClass}`}>
-            <div class="flex items-center gap-2.5">
-              <span class={`${tileSizes.heading.box} shrink-0 ${placeholderClass}`} />
-              <div class="flex min-w-0 flex-1 flex-col gap-1.5">
-                <span class={`h-4 w-28 ${placeholderClass}`} />
-                <span class={`h-3 w-16 ${placeholderClass}`} />
-              </div>
-            </div>
-            <div class="flex flex-col gap-1">
-              <span class={`h-3 w-full ${placeholderClass}`} />
-              <span class={`h-3 w-3/5 ${placeholderClass}`} />
-            </div>
-          </div>
-        </div>
+        {payout}
+        {asset}
       </>
     )
   }

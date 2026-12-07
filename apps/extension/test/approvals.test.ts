@@ -15,13 +15,14 @@ import {
 import { chainFailure } from '../src/background/provider/site-failures'
 import { pausedSiteMessage, sitePauseMilliseconds } from '../src/background/provider/site-pauses'
 import { siteProblemOf } from '../src/background/provider/site-problems'
-import { createVault, lock, unlock } from '../src/background/services/session'
+import { createVault, lock, requireSession, unlock } from '../src/background/services/session'
 import { ChainReadError } from '../src/background/services/site-sync'
 import { siteWindow } from '../src/background/services/site-window'
 import { staleError } from '../src/background/services/stale-review'
 import { localPortalUrl as portalUrl } from '../src/config/portal'
 import { localContactMessage } from '../src/shared/address-book'
 import { approvalWindow } from '../src/shared/approval-window'
+import { localKeys } from '../src/shared/storage-keys'
 import { moveBesideToolbar } from '../src/ui/pages/approve/window-position'
 
 type Deferred = {
@@ -807,5 +808,28 @@ describe('preloading the first view beside openWindow', () => {
     } finally {
       getSpy.mockRestore()
     }
+  })
+
+  it('opens the window and returns generic rejection to an untrusted site when vault parsing fails before preload', async () => {
+    await createVault(password)
+    await fakeBrowser.storage.local.set({ [localKeys.vault]: 'damaged' })
+
+    const answer = requestApproval(
+      {
+        origin: 'https://untrusted.example',
+        reasonsFor: 'trusted portals',
+        view: async () => {
+          await requireSession()
+          return keyView()
+        },
+        perform: async () => 'done',
+      },
+      site.signal,
+    )
+    const requestId = await waitingRequest()
+
+    await expect(approvalView(requestId)).rejects.toThrow('The stored vault is damaged')
+    await rejectApproval(requestId)
+    expect(await failureOf(answer)).toEqual(rejectedInSaffron)
   })
 })

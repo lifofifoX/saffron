@@ -124,14 +124,9 @@ export async function requestApproval<Result>(
       .getLastFocused({ windowTypes: ['normal'] })
       .catch(() => undefined)
     const lockedSince = watchForLock()
-    let unlocked = false
-
-    try {
-      unlocked = await isUnlocked()
-    } catch (error) {
-      pending.delete(requestId)
-      throw error
-    }
+    // Preload only when the vault cleanly reports unlocked; any vault/storage error surfaces
+    // inside the approval window so closing it still follows this request's refusal policy.
+    const unlocked = await isUnlocked().catch(() => false)
 
     const entry = pending.get(requestId)
 

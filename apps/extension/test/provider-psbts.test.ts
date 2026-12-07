@@ -14,6 +14,7 @@ import { providerErrorCodes } from '@saffron/provider'
 import { base64, hex } from '@scure/base'
 import { p2pkh, p2sh, p2wpkh, Script, SigHash, Transaction } from '@scure/btc-signer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { approvalView, approve, rejectApproval } from '../src/background/provider/approvals'
 import { lockedMessage } from '../src/background/provider/connections'
 import { providerHandlers } from '../src/background/provider/provider-handlers'
@@ -42,6 +43,7 @@ import { siteWindow } from '../src/background/services/site-window'
 import { invalidateSync, recentSyncResult, syncActiveWallet } from '../src/background/services/sync'
 import { addPrivateKeyWallet, requireActiveWallet } from '../src/background/services/wallets'
 import { loadWalletState, updateAccountState } from '../src/background/state/state-store'
+import { sessionKeys } from '../src/shared/storage-keys'
 import { maximumSyncAgeMilliseconds } from '../src/shared/sync-age'
 import { esploraUrl, externalAddress, type FakeChain, fakeInscriptionId } from './fake-chain'
 import {
@@ -2454,6 +2456,38 @@ describe('previous transaction and batch signing fast paths', () => {
 
     const started = chain.requests.slice(before).filter((url) => fundings.includes(url))
     expect(started).toHaveLength(requestConcurrency)
+  })
+
+  it("stops a listing's queued funding reads when its session snapshot read fails", async () => {
+    const wallet = await requireActiveWallet()
+    const snapshotKey = sessionKeys.snapshot(wallet.id, 'regtest')
+    const inputs = Array.from({ length: 2 * requestConcurrency }, () =>
+      chain.fund(externalAddress, 10_000n),
+    )
+    const fundings = inputs.map((input) => `${esploraUrl}tx/${input.split(':')[0]}`)
+    const held = fundings.slice(0, requestConcurrency).map((url) => chain.hold(url))
+    const failSnapshot = Promise.withResolvers<never>()
+    const originalGet = fakeBrowser.storage.session.get.bind(fakeBrowser.storage.session)
+    const getSpy = vi.spyOn(fakeBrowser.storage.session, 'get').mockImplementation((keys) => {
+      if (keys === snapshotKey) return failSnapshot.promise
+      return originalGet(keys as never)
+    })
+
+    try {
+      const before = chain.requests.length
+      const reading = readListingCoins(wallet, 'regtest', inputs).catch((error: unknown) => error)
+
+      await Promise.all(held.map((read) => read.held))
+      failSnapshot.reject(new Error('Session storage unavailable'))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      for (const read of held) read.release()
+
+      expect(await reading).toEqual(new Error('Session storage unavailable'))
+      const started = chain.requests.slice(before).filter((url) => fundings.includes(url))
+      expect(started).toHaveLength(requestConcurrency)
+    } finally {
+      getSpy.mockRestore()
+    }
   })
 
   it('shares the hex download limit between cached mempool parents and uncached parents', async () => {

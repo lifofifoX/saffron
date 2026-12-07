@@ -140,7 +140,29 @@ describe('an approval window loading its view', () => {
     expect(loading).not.toBeNull()
     expect(loading?.getAttribute('role')).toBe('status')
     expect(loading?.hasAttribute('aria-busy')).toBe(false)
+    expect(
+      [...(loading?.querySelectorAll('[data-loading-section]') ?? [])].map((node) =>
+        node.getAttribute('data-loading-section'),
+      ),
+    ).toEqual(['payout', 'asset'])
     expect(buttonNamed('Sign listing')).toBeUndefined()
+
+    // Direct PSBT listings show Lists before For, matching PsbtApproval's section order.
+    await show(
+      h(ApprovalApp, {
+        requestId: 'request-psbt',
+        origin: 'https://ord.net',
+        initialKind: 'sign-psbt',
+        initialHint: 'listing',
+      }),
+    )
+    await settle()
+    expect(
+      [
+        ...(screen().querySelectorAll('[data-testid="approval-loading"] [data-loading-section]') ??
+          []),
+      ].map((node) => node.getAttribute('data-loading-section')),
+    ).toEqual(['asset', 'payout'])
   })
 
   it('starts the settle wait when the review appears, tracks presses and blur during loading, and resets after locking', async () => {
