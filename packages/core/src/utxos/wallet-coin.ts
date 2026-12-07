@@ -6,7 +6,7 @@ import type { AddressRole, Spend, WalletUtxo } from './types'
 // A coin can carry thousands of inscriptions; only the first few are kept.
 export const maximumInscriptionsPerCoin = 20
 
-const coinbaseMaturity = 100
+export const coinbaseMaturity = 100
 
 export type ChainCoin = { txid: string; vout: number; value: bigint; blockHeight: number | null }
 

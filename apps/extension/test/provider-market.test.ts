@@ -604,3 +604,44 @@ it('avoids full tx JSON and skips confirmed root hex downloads and duplicate pro
   // Only reviewForMarket runs refreshProtectedWindow; commitDestinations reuses its addresses.
   expect(approveRequests.filter((url) => url === `${esploraUrl}blocks`)).toHaveLength(1)
 })
+
+it('skips historical payment reads, address histories and repeat inscription fetches across consecutive listings', async () => {
+  await connect()
+  const seller = await read()
+  const receive0 = await paymentAddress('receive', 0)
+  const change0 = await paymentAddress('change', 0)
+  chain.fund(receive0, 40_000n)
+  chain.fund(change0, 25_000n)
+
+  const firstCarrier = chain.fund(seller.ordinals.address, 777n)
+  const firstAnchor = chain.fund(externalAddress, 500n)
+  chain.inscribe(firstCarrier, fakeInscriptionId('consecutive-listing-1'))
+  await syncActiveWallet()
+
+  // Mint a second inscription after the snapshot so view must ask ord once, and approve reuses it.
+  const secondCarrier = chain.fund(seller.ordinals.address, 777n)
+  const secondAnchor = chain.fund(externalAddress, 500n)
+  const secondInscription = fakeInscriptionId('consecutive-listing-2')
+  chain.inscribe(secondCarrier, secondInscription)
+
+  const [firstPayout] = await payouts(1)
+  await signPackage(listingPackage(seller, firstCarrier, firstAnchor, firstPayout ?? '').request)
+
+  // Signing the first listing invalidated the sync and reserved receive(1); the second listing
+  // runs against the targeted market listing read instead of syncing historical payment addresses.
+  const beforeSecond = chain.requests.length
+  const beforeAsked = chain.askedInscriptions.length
+  const [secondPayout] = await payouts(1)
+  const secondResult = await signPackage(
+    listingPackage(seller, secondCarrier, secondAnchor, secondPayout ?? '').request,
+  )
+  const secondRequests = chain.requests.slice(beforeSecond)
+
+  expect(secondResult.signed).toHaveLength(3)
+  expect(secondRequests.some((url) => url.includes(`address/${receive0}`))).toBe(false)
+  expect(secondRequests.some((url) => url.includes(`address/${change0}`))).toBe(false)
+  expect(secondRequests.some((url) => url.includes('/address/') && url.includes('/txs'))).toBe(
+    false,
+  )
+  expect(chain.askedInscriptions.slice(beforeAsked)).toEqual([secondInscription])
+})

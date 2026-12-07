@@ -1,4 +1,5 @@
 import { h } from 'preact'
+import { act } from 'preact/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { sessionKeys } from '../src/shared/storage-keys'
@@ -356,5 +357,45 @@ describe('prefetched approval views', () => {
     await settle()
 
     expect(screen().textContent).toContain('Welcome back')
+  })
+
+  it('preloads the screen chunk from initialKind while approval.view is still in flight', async () => {
+    const state = remoteWalletState()
+    const messageView = {
+      kind: 'sign-message' as const,
+      origin: 'https://site.example',
+      network: 'regtest' as const,
+      walletId: 'first',
+      walletName: 'Main',
+      address: 'bcrt1qaccount',
+      ledger: null,
+      problem: null,
+      messages: [{ type: 'bip322-simple' as const, text: 'Hello Saffron' }],
+    }
+    const { held } = serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+
+      return 'hold'
+    })
+
+    appState.value = { ...state, snapshot: null }
+    await show(
+      h(ApprovalApp, {
+        requestId: 'request',
+        origin: 'https://site.example',
+        initialKind: 'sign-message',
+      }),
+    )
+    await settle()
+    expect(screen().textContent).toContain('Saffron is reading the wallet for this request.')
+
+    await act(async () => {
+      held
+        .find(({ request }) => request.operation === 'approval.view')
+        ?.respond({ ok: true, result: messageView })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    expect(screen().textContent).toContain('Hello Saffron')
   })
 })

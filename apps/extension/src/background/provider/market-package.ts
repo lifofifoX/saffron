@@ -13,7 +13,8 @@ import { maximumSyncAgeMilliseconds } from '../../shared/sync-age'
 import { ownAddressesForAccount } from '../services/address-discovery'
 import { chainClients, withFundingReads } from '../services/chain-clients'
 import { requireUnlockedCoins } from '../services/coin-control'
-import { readInscriptionNamer } from '../services/inscription-names'
+import { type InscriptionNamer, readInscriptionNamer } from '../services/inscription-names'
+import { completeMarketListingSync, warmMarketListingSync } from '../services/listing-sync'
 import { localPayouts, reserveLocalPayouts } from '../services/local-payouts'
 import { pendingOutpoints, spentElsewhere } from '../services/pending-spends'
 import { otherWalletsOf, readPreviousOutputs } from '../services/psbt-signing'
@@ -40,17 +41,23 @@ export async function reviewForMarket(
   wallet: ConnectedWallet,
   origin: string,
   { request, rootOutpoints, buyerFunding }: PreparedMarketPackage,
+  knownNamer?: InscriptionNamer,
 ) {
   const { record, network } = wallet
   requireMarketSeed(record)
   await readSiteAccount(wallet, origin)
 
+  const isListing = request.kind === 'listing'
   // Purchases verify buyer funding ownership before requesting roots from Esplora and ord.
-  const [account, sync, listingPreviousOutputs] = await withFundingReads((trackRead) =>
+  const [account, syncOrBase, listingPreviousOutputs] = await withFundingReads((trackRead) =>
     Promise.all([
       trackRead(() => marketAccount(wallet, origin)),
-      trackRead(() => siteSync(record, network, maximumSyncAgeMilliseconds)),
-      buyerFunding.length === 0
+      trackRead(() =>
+        isListing
+          ? warmMarketListingSync(record, network, maximumSyncAgeMilliseconds)
+          : siteSync(record, network, maximumSyncAgeMilliseconds),
+      ),
+      isListing
         ? readPreviousOutputs(rootOutpoints, network, { marketRoots: true }, trackRead)
         : null,
     ]),
@@ -59,14 +66,27 @@ export async function reviewForMarket(
     readSiteAccount(wallet, origin, account.ordinals.address),
     pendingOutpoints({ walletId: record.id, network }),
   ])
-  const walletOutpoints = new Set(sync.utxos.map(outpointOf))
-  if (buyerFunding.some((point) => !walletOutpoints.has(point))) {
-    throw new Error('Purchase funding must belong to the connected wallet.')
+  if ('utxos' in syncOrBase && buyerFunding.length > 0) {
+    const walletOutpoints = new Set(syncOrBase.utxos.map(outpointOf))
+    if (buyerFunding.some((point) => !walletOutpoints.has(point))) {
+      throw new Error('Purchase funding must belong to the connected wallet.')
+    }
   }
 
   const previousOutputs =
     listingPreviousOutputs ??
     (await readPreviousOutputs(rootOutpoints, network, { marketRoots: true }))
+  const sync =
+    'utxos' in syncOrBase
+      ? syncOrBase
+      : await completeMarketListingSync(
+          record,
+          network,
+          account.ordinals,
+          syncOrBase,
+          rootOutpoints,
+          previousOutputs,
+        )
   const fresh = marketReceiveWindow(state, account.addresses)
   const ownAddress = ownAddressesForAccount(account.addresses, state)
   const review = reviewMarketPackage(request, {
@@ -83,15 +103,22 @@ export async function reviewForMarket(
 
   requireFreshMarketDestinations(review.paymentDestinations, fresh)
 
-  const [{ ord }, wallets] = await Promise.all([chainClients(network), loadWalletState()])
-  const [named, sibling, pastWindow] = await Promise.all([
-    readInscriptionNamer(
-      review.assets.flatMap((asset) => asset.inscriptions),
-      sync.snapshot,
-      ord,
-    ),
-    review.kind === 'purchase' ? otherWalletsOf(wallets, record, network) : null,
-    review.kind === 'purchase'
+  const assetInscriptionIds = review.assets.flatMap((asset) => asset.inscriptions)
+  const reusableNamer =
+    knownNamer !== undefined && assetInscriptionIds.every((id) => knownNamer(id).number !== null)
+      ? knownNamer
+      : null
+
+  const [named, wallets] = await Promise.all([
+    reusableNamer ??
+      chainClients(network).then(({ ord }) =>
+        readInscriptionNamer(assetInscriptionIds, sync.snapshot, ord),
+      ),
+    review.kind === 'purchase' ? loadWalletState() : Promise.resolve(null),
+  ])
+  const [sibling, pastWindow] = await Promise.all([
+    review.kind === 'purchase' && wallets ? otherWalletsOf(wallets, record, network) : null,
+    review.kind === 'purchase' && wallets
       ? localPayouts(wallets, network, review.outputs, 'past-restore-window')
       : [],
   ])
@@ -144,6 +171,7 @@ export async function reviewForMarket(
   return {
     review,
     view,
+    named,
     wallet,
     ordinalsAddress: account.ordinals.address,
     addresses: account.addresses,

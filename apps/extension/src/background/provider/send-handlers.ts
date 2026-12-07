@@ -103,6 +103,7 @@ async function sendFor(
     {
       origin,
       reasonsFor: 'any site',
+      viewKind: 'send',
       view: async () => {
         const { record, network } = await siteWallet(origin)
         const sends = await reviewSiteSends(record, network, request).catch((error: unknown) => {

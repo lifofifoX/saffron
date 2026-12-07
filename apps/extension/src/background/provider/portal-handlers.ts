@@ -32,6 +32,7 @@ export const portalHandlers: Record<keyof PortalRequests, ProviderHandler> = {
       {
         origin,
         reasonsFor: 'trusted portals',
+        viewKind: 'portal-sign-in',
         view: () => signInView(origin),
         // The window may stay open past the sign-in's window, so it is checked again.
         perform: async ({ walletId }) => {
@@ -59,6 +60,7 @@ export const portalHandlers: Record<keyof PortalRequests, ProviderHandler> = {
       {
         origin,
         reasonsFor: 'trusted portals',
+        viewKind: 'miniscript-proof',
         view: () => proofView(origin, network, key, slot, statement),
         // The portal may have been removed while the window was open.
         perform: async ({ walletId }) => {
@@ -79,6 +81,7 @@ export const portalHandlers: Record<keyof PortalRequests, ProviderHandler> = {
       {
         origin,
         reasonsFor: 'trusted portals',
+        viewKind: 'portal-set-up',
         view: () => setUpView(origin, walletId),
         perform: async () => {
           await requireTrustedPortal(origin)

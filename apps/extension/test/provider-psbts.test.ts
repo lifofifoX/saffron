@@ -2721,4 +2721,108 @@ describe('previous transaction and batch signing fast paths', () => {
     await shared.decodedTransaction(txid)
     expect(calls).toBe(3)
   })
+
+  it('reads only the listed address and coin when signing a listing PSBT after sync invalidation', async () => {
+    const receive0 = await paymentAddress('receive', 0)
+    const change0 = await paymentAddress('change', 0)
+    const ordinals0 = await ordinalsAddress(0)
+    chain.fund(receive0, 40_000n)
+    chain.fund(change0, 25_000n)
+    const listedOutpoint = chain.fund(ordinals0, 2_000n)
+    const otherOutpoint = chain.fund(ordinals0, 2_000n)
+    chain.inscribe(listedOutpoint, fakeInscriptionId('listed-fast'))
+    chain.inscribe(otherOutpoint, fakeInscriptionId('unrelated-inscription'))
+
+    const listedCoin = await coin(listedOutpoint)
+    const payout = await paymentAddress('receive', 1)
+    const listingPsbt = psbtHex((transaction) => {
+      transaction.addInput(inputOf(listedCoin, { sighashType: listingSighash }))
+      pay(transaction, payout, 50_000n)
+    })
+
+    invalidateSync()
+    const before = chain.requests.length
+    const beforeInscriptions = chain.askedInscriptions.length
+    const result = await approved('signPsbt', {
+      psbt: listingPsbt,
+      options: { autoFinalized: false, toSignInputs: [{ index: 0, disableTweakSigner: false }] },
+    })
+    const requests = chain.requests.slice(before)
+
+    expect(result.view.kind).toBe('sign-psbt')
+    expect(requests.some((url) => url.includes(`address/${receive0}`))).toBe(false)
+    expect(requests.some((url) => url.includes(`address/${change0}`))).toBe(false)
+    expect(requests.some((url) => url.includes('/txs'))).toBe(false)
+    expect(requests).toContain(`${esploraUrl}address/${ordinals0}/utxo`)
+    expect(chain.askedInscriptions.slice(beforeInscriptions)).toEqual([])
+
+    // Spending the listed coin after invalidation still refuses the listing.
+    chain.spend(listedOutpoint)
+    invalidateSync()
+    const spentAttempt = await approved('signPsbt', {
+      psbt: listingPsbt,
+      options: { autoFinalized: false, toSignInputs: [{ index: 0, disableTweakSigner: false }] },
+    })
+    expect(spentAttempt.view).toMatchObject({
+      kind: 'refused',
+      problem: expect.stringContaining("isn't a coin of this wallet"),
+    })
+  })
+
+  it('scans used addresses in parallel for external payouts on a listing PSBT and falls back when a new wallet address was paid', async () => {
+    const ordinals0 = await ordinalsAddress(0)
+    const listedOutpoint = chain.fund(ordinals0, 546n)
+    chain.inscribe(listedOutpoint, fakeInscriptionId('external-payout-listing'))
+    const listedCoin = await coin(listedOutpoint)
+
+    const externalListing = psbtHex((transaction) => {
+      transaction.addInput(inputOf(listedCoin, { sighashType: listingSighash }))
+      pay(transaction, externalAddress, 50_000n)
+    })
+
+    invalidateSync()
+    const beforeExternal = chain.requests.length
+    const externalResult = await approved('signPsbt', {
+      psbt: externalListing,
+      options: { autoFinalized: false, toSignInputs: [{ index: 0 }] },
+    })
+    const externalRequests = chain.requests.slice(beforeExternal)
+
+    expect(externalResult.view).toMatchObject({
+      kind: 'sign-psbt',
+      psbts: [{ ownNotices: [expect.stringContaining('goes to someone else')] }],
+    })
+    expect(externalRequests.some((url) => url.includes('addresses/txs'))).toBe(true)
+    expect(externalRequests.some((url) => url.includes(`address/${ordinals0}/txs`))).toBe(false)
+
+    // When a new wallet address was paid since the last sync, the scan detects it and falls back
+    // to a full sync so an unsigned wallet carrier input is still caught as at-risk.
+    const newlyPaid = await paymentAddress('receive', 5)
+    const fallbackPayout = await paymentAddress('receive', 1)
+    const newCarrier = chain.fund(newlyPaid, 600n)
+    chain.inscribe(newCarrier, fakeInscriptionId('new-wallet-carrier'))
+    const [newTxid = '', newVout = '0'] = newCarrier.split(':')
+    const mixedListing = psbtHex((transaction) => {
+      transaction.addInput(inputOf(listedCoin, { sighashType: listingSighash }))
+      transaction.addInput({
+        txid: newTxid,
+        index: Number(newVout),
+        witnessUtxo: {
+          script: parseAddress(newlyPaid, network).scriptPubKey,
+          amount: 600n,
+        },
+      })
+      pay(transaction, fallbackPayout, 50_000n)
+    })
+
+    invalidateSync()
+    const fallbackResult = await approved('signPsbt', {
+      psbt: mixedListing,
+      options: { autoFinalized: false, toSignInputs: [{ index: 0 }] },
+    })
+    expect(fallbackResult.view).toMatchObject({
+      kind: 'sign-psbt',
+      psbts: [{ atRiskInscriptions: [{ input: 1 }] }],
+    })
+  })
 })

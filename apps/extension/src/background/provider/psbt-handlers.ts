@@ -119,6 +119,7 @@ export async function signPsbtsForSite(
     {
       origin,
       reasonsFor: 'any site',
+      viewKind: 'sign-psbt',
       check: async () => {
         calls = readCalls()
       },
@@ -181,6 +182,7 @@ async function pushForSite(
     {
       origin,
       reasonsFor: 'any site',
+      viewKind: 'broadcast',
       check: async () => {
         transactionHex = readTransaction()
       },

@@ -25,6 +25,7 @@ export type Approval<Result> = {
   // the user rejected it, so it can't learn what the user holds from the windows the user closes.
   // Every site hears of a broadcast that may have gone out (broadcastUnknownOf).
   reasonsFor: 'any site' | 'trusted portals'
+  viewKind?: ApprovalView['kind'] // non-authoritative hint so the window preloads its screen chunk
   check?: () => Promise<void> // runs once the site holds its slot, and keeps it, before a window opens
   view: () => Promise<ApprovalView>
   perform: (choice: ApprovalChoice) => Promise<Result>
@@ -110,7 +111,7 @@ export async function requestApproval<Result>(
   }
 
   if (pending.has(requestId)) {
-    const windowId = await openWindow(requestId, approval.origin)
+    const windowId = await openWindow(requestId, approval.origin, approval.viewKind)
 
     if (windowId !== null) {
       const entry = pending.get(requestId)
@@ -270,8 +271,16 @@ export function approvalWindowClosed(windowId: number): void {
   }
 }
 
-async function openWindow(requestId: string, origin: string): Promise<number | null> {
-  const query = new URLSearchParams({ request: requestId, origin })
+async function openWindow(
+  requestId: string,
+  origin: string,
+  viewKind?: ApprovalView['kind'],
+): Promise<number | null> {
+  const query = new URLSearchParams({
+    request: requestId,
+    origin,
+    ...(viewKind ? { kind: viewKind } : {}),
+  })
   const browserWindow = await browser.windows
     .getLastFocused({ windowTypes: ['normal'] })
     .catch(() => undefined)

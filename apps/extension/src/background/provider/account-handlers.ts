@@ -178,6 +178,7 @@ export async function requestSiteAddresses(
     {
       origin,
       reasonsFor: 'trusted portals',
+      viewKind: 'connect',
       view: async () => {
         shown = null
         shown = await connectView(origin)

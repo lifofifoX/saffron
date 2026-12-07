@@ -396,6 +396,7 @@ export {
   type CoinAddress,
   type CoinAssets,
   type CoinTimes,
+  coinbaseMaturity,
   coinConfirmations,
   confirmationsAt,
   maximumInscriptionsPerCoin,

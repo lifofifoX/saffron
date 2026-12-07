@@ -21,7 +21,9 @@ import { readRawTransaction } from './transaction-id'
 export type { MarketPackage, MarketPackageContext, MarketPackageReview } from './market-check'
 
 type Reviewed = { transaction: Transaction; signers: MarketSigner[] }
+type ParsedGraph = ReturnType<typeof readPackage>
 const authorizations = new WeakMap<MarketPackageReview, Reviewed[]>()
+const preparedGraphs = new WeakMap<MarketPackage, ParsedGraph>()
 
 const maximumMarketEntries = 20
 const maximumMarketInputs = 2500
@@ -133,8 +135,18 @@ function rootsOf({ transfers, settlement, purchase }: ReturnType<typeof readPack
   return { rootOutpoints, buyerFunding }
 }
 
+function clonedGraph(graph: ParsedGraph): ParsedGraph {
+  return {
+    ...graph,
+    transfers: graph.transfers.map((transfer) => transfer.clone()),
+    settlement: graph.settlement.clone(),
+    recovery: graph.recovery ? graph.recovery.clone() : null,
+  }
+}
+
 export function prepareMarketPackage(value: Record<string, unknown>) {
   const graph = readPackage(value)
+  preparedGraphs.set(graph.request, graph)
   return { request: graph.request, ...rootsOf(graph) }
 }
 
@@ -144,7 +156,8 @@ export function reviewMarketPackage(
   request: MarketPackage,
   context: MarketPackageContext,
 ): MarketPackageReview {
-  const graph = readPackage(request)
+  const cached = preparedGraphs.get(request)
+  const graph = cached ? clonedGraph(cached) : readPackage(request)
 
   const { rootOutpoints } = rootsOf(graph)
 

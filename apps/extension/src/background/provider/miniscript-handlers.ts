@@ -65,6 +65,7 @@ export const miniscriptHandlers: Record<keyof MiniscriptRequests, ProviderHandle
       {
         origin,
         reasonsFor: 'trusted portals',
+        viewKind: 'miniscript-key',
         view: async () => {
           const view = await keyView(origin, network, proof)
 
@@ -111,6 +112,7 @@ export const miniscriptHandlers: Record<keyof MiniscriptRequests, ProviderHandle
       {
         origin,
         reasonsFor: 'trusted portals',
+        viewKind: 'miniscript-wallet',
         // A backup opens with Saffron's seeds, so before the window unlocks only its header is
         // read; it opens when the window asks for the view.
         check: async () => {
@@ -205,6 +207,7 @@ export const miniscriptHandlers: Record<keyof MiniscriptRequests, ProviderHandle
       {
         origin,
         reasonsFor: 'trusted portals',
+        viewKind: 'miniscript-transaction',
         // The check reads the wallet, so it runs once the window has unlocked Saffron, and again
         // for a view loaded again, as after a lock: what arose meanwhile shows, and approving
         // signs the plan of the view the window shows, never one it didn't.

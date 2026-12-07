@@ -32,6 +32,7 @@ import {
   removeWallet,
   requireActiveWallet,
 } from '../src/background/services/wallets'
+import { withReservedReceiveIndexes } from '../src/background/state/address-indexes'
 import { loadWalletState, updateAccountState } from '../src/background/state/state-store'
 import { accountStateFor } from '../src/background/state/wallet-state'
 import { readStorage, sessionFullMessage } from '../src/background/storage/extension-storage'
@@ -1211,5 +1212,34 @@ describe('a send someone else replaced', () => {
 
     expect(outpoints(await syncing)).not.toContain(spent)
     expect(await pendingOutpoints(scope)).toEqual(new Set([spent]))
+  })
+})
+
+describe('reserved listing payouts', () => {
+  beforeEach(async () => {
+    chain = await startWallet()
+  })
+
+  it('discovers payments to reserved listing payout addresses through the bulk scan without individual stats reads', async () => {
+    const wallet = await requireActiveWallet()
+    const unpaidReserved = await Promise.all(
+      [1, 2, 3, 5].map((index) => paymentAddress('receive', index)),
+    )
+    const paidReserved = await paymentAddress('receive', 4)
+
+    await updateAccountState(wallet.id, 'regtest', (account) =>
+      withReservedReceiveIndexes(account, [1, 2, 3, 4, 5]),
+    )
+    invalidateSync()
+    chain.fund(paidReserved, 15_000n)
+
+    const before = chain.requests.length
+    const { snapshot } = await syncActiveWallet()
+    const requests = chain.requests.slice(before)
+
+    for (const address of unpaidReserved) {
+      expect(requests).not.toContain(`${esploraUrl}address/${address}`)
+    }
+    expect(snapshot.utxos.some((utxo) => utxo.address === paidReserved)).toBe(true)
   })
 })

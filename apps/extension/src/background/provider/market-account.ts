@@ -10,6 +10,7 @@ import { ProviderError, providerErrorCodes } from '@saffron/provider'
 import { browsingSyncMilliseconds, maximumSyncAgeMilliseconds } from '../../shared/sync-age'
 import { chainClients } from '../services/chain-clients'
 import { requireUnlockedCoins } from '../services/coin-control'
+import { warmMarketListingSync } from '../services/listing-sync'
 import { primaryOrdinalsAddress } from '../services/ordinals-addresses'
 import { pendingOutpoints } from '../services/pending-spends'
 import { requireSameSession } from '../services/session'
@@ -128,8 +129,12 @@ export function marketReceiveWindow(state: AccountState, addresses: WalletAddres
 // The package a quote is for is reviewed against a sync at most 15 seconds old. The quote starts
 // that sync, so it runs while the site builds the package and not after the window opens. The
 // quote waits for none of it: a sync that fails here is not kept, and the review's own shows why.
-function startReviewSync({ record, network }: ConnectedWallet): void {
-  void siteSync(record, network, maximumSyncAgeMilliseconds).catch(() => undefined)
+function startReviewSync({ record, network }: ConnectedWallet, purpose: 'payout' | 'change'): void {
+  const warming =
+    purpose === 'payout'
+      ? warmMarketListingSync(record, network, maximumSyncAgeMilliseconds)
+      : siteSync(record, network, maximumSyncAgeMilliseconds)
+  void warming.catch(() => undefined)
 }
 
 export async function previewDestinations(
@@ -140,7 +145,7 @@ export async function previewDestinations(
 ) {
   requireMarketSeed(wallet.record)
   await readSiteAccount(wallet, origin)
-  startReviewSync(wallet)
+  startReviewSync(wallet, purpose)
 
   const addresses = await walletAddresses(wallet.record, networks[wallet.network])
   const state = await readSiteAccount(wallet, origin)

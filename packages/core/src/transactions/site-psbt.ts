@@ -166,6 +166,8 @@ export function readPsbt(psbt: Uint8Array): Transaction {
   }
 }
 
+const decodedTransactions = new WeakMap<SitePsbt['suppliedParents'], Transaction>()
+
 // Match the requested inputs to wallet coins and determine the scope of each signature.
 export function readSitePsbt({
   psbt,
@@ -180,6 +182,7 @@ export function readSitePsbt({
 }): SitePsbt {
   const byOutpoint = new Map(coins.map((coin) => [outpointOf(coin), coin]))
   const suppliedParents = new Map<string, ParentOutputs>()
+  decodedTransactions.set(suppliedParents, transaction)
   const inputs = range(transaction.inputsLength).map((index) => {
     const input = transaction.getInput(index)
 
@@ -316,7 +319,7 @@ export function assertUnlockedSiteInputs(
 // paying the output at its index, whatever else the PSBT holds. A whole signature fixes the
 // transaction, so its fee, its sat-flow and where every inscription lands are known.
 export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtReview {
-  const transaction = readPsbt(site.psbt)
+  const transaction = decodedTransactions.get(site.suppliedParents) ?? readPsbt(site.psbt)
   const signed = new Map(site.signing.map((entry) => [entry.index, entry]))
   const otherCoins = new Map(site.otherInputs.map(({ index, coin }) => [index, coin]))
   const spendContext = {

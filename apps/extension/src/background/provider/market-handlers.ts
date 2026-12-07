@@ -125,6 +125,7 @@ export const marketHandlers: Record<keyof MarketRequests, ProviderHandler> = {
       {
         origin,
         reasonsFor: 'any site',
+        viewKind: 'sign-message',
         view: async (): Promise<MessageView> => {
           const wallet = await connectedRecord(origin).catch(refuseMarketRequest)
           const account = await proofAccount(wallet, origin, messages).catch(refuseMarketRequest)
@@ -185,6 +186,7 @@ export const marketHandlers: Record<keyof MarketRequests, ProviderHandler> = {
       {
         origin,
         reasonsFor: 'any site',
+        viewKind: 'market-package',
         check: async () => {
           prepared = invalidUnless(() => prepareMarketPackage(optionsOf(params)))
         },
@@ -198,7 +200,7 @@ export const marketHandlers: Record<keyof MarketRequests, ProviderHandler> = {
         perform: async ({ walletId }) => {
           if (!shown || walletId !== shown.wallet.record.id) throw switchedError()
 
-          const current = await reviewForMarket(shown.wallet, origin, prepared).catch(
+          const current = await reviewForMarket(shown.wallet, origin, prepared, shown.named).catch(
             refuseMarketRequest,
           )
 

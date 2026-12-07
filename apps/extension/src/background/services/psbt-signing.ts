@@ -43,6 +43,7 @@ import { type BatchOutput, reviewChainedPsbts } from './chained-psbts'
 import { requireUnlockedCoins } from './coin-control'
 import { type InscriptionNamer, readInscriptionNamer } from './inscription-names'
 import { ledgerPsbtSignatures } from './ledger-signing'
+import { readListingSync } from './listing-sync'
 import { reserveLocalPayouts } from './local-payouts'
 import { pendingOutpoints, spentElsewhere } from './pending-spends'
 import {
@@ -57,10 +58,15 @@ import { coinKeys, wipeKeys } from './signing-keys'
 import { rethrowAsChainRead, siteSync } from './site-sync'
 import { siteWindow } from './site-window'
 import { staleError } from './stale-review'
-import { invalidateSync } from './sync'
+import { invalidateSync, warmSyncResult } from './sync'
 import { walletAddresses } from './wallet-addresses'
 
-export type SitePsbtRequest = { psbt: Uint8Array; toSign: ToSignInput[] | null; finalize: boolean }
+export type SitePsbtRequest = {
+  psbt: Uint8Array
+  transaction?: ReturnType<typeof readPsbt>
+  toSign: ToSignInput[] | null
+  finalize: boolean
+}
 
 export type ReviewedPsbt = {
   request: SitePsbtRequest
@@ -124,7 +130,19 @@ export async function reviewSitePsbts(
   forBroadcast = false,
   maximumAgeMilliseconds = maximumSyncAgeMilliseconds,
 ): Promise<ReviewedPsbt[]> {
-  const sync = await siteSync(record, network, maximumAgeMilliseconds)
+  const initialState = await loadWalletState()
+  const warm = warmSyncResult(record.id, network, maximumAgeMilliseconds)
+  const listingRead =
+    !warm && !forBroadcast
+      ? await readListingSync(
+          record,
+          network,
+          accountStateFor(initialState, record.id, network),
+          requests,
+          maximumAgeMilliseconds,
+        )
+      : null
+  const sync = listingRead ?? warm ?? (await siteSync(record, network, maximumAgeMilliseconds))
   const [state, pending] = await Promise.all([
     loadWalletState(),
     pendingOutpoints({ walletId: record.id, network }),
@@ -567,6 +585,7 @@ async function readTransactionOutputs(
   cached: ReadonlyMap<number, VerifiedPreviousOutput> | undefined,
   supplied: SuppliedParentOutputs | undefined,
   startedGeneration: number,
+  onStatus?: (status: EsploraTransactionStatus) => void,
 ): Promise<{
   outputs: ReadonlyMap<number, VerifiedPreviousOutput>
   blockHeight: number | null
@@ -583,6 +602,7 @@ async function readTransactionOutputs(
 
   if (cached) {
     status = await esplora.transactionStatus(txid).catch(rethrowAsChainRead)
+    onStatus?.(status)
 
     if (status.confirmed) {
       return { outputs: cached, blockHeight: status.blockHeight, unpublished: false }
@@ -593,7 +613,10 @@ async function readTransactionOutputs(
     decoded = await readDecoded()
   } else {
     ;[status, decoded] = await Promise.all([
-      esplora.transactionStatus(txid).catch(rethrowAsChainRead),
+      esplora.transactionStatus(txid).then((resolved) => {
+        onStatus?.(resolved)
+        return resolved
+      }, rethrowAsChainRead),
       readDecoded(),
     ])
   }
@@ -723,6 +746,32 @@ async function loadPreviousOutputs(
   }
 
   const coins: (ChainCoin & { outpoint: string; scriptPubKey: string; unpublished: boolean })[] = []
+  const statusCoins: { txid: string; vout: number; blockHeight: number | null }[] = new Array(
+    outpoints.length,
+  )
+  let remainingStatuses = byTransaction.size
+  let ordAssets: Promise<Awaited<ReturnType<typeof readCoinAssets>>> | null = null
+
+  const recordStatus = (
+    txid: string,
+    inputs: readonly { vout: number; position: number }[],
+    status: EsploraTransactionStatus,
+  ) => {
+    const blockHeight = status.confirmed ? status.blockHeight : null
+    for (const { vout, position } of inputs) {
+      statusCoins[position] = { txid, vout, blockHeight }
+    }
+    remainingStatuses -= 1
+    if (remainingStatuses === 0) {
+      // Start ord's status + output reads as soon as the small status calls finish, overlapping
+      // with full funding-transaction downloads and spender checks while keeping error order below.
+      ordAssets = readCoinAssets(ord, statusCoins, marketRoots ? network : undefined).catch(
+        rethrowAsChainRead,
+      )
+      ordAssets.catch(() => undefined)
+    }
+  }
+
   const readGroup = async ({ txid, inputs, cached }: GroupedEntry) => {
     const { outputs, blockHeight, unpublished } = await readTransactionOutputs(
       esplora,
@@ -731,6 +780,7 @@ async function loadPreviousOutputs(
       cached,
       marketRoots ? undefined : suppliedParents?.get(txid),
       startedGeneration,
+      (status) => recordStatus(txid, inputs, status),
     )
 
     for (const { outpoint, vout, position } of inputs) {
@@ -763,9 +813,8 @@ async function loadPreviousOutputs(
     marketRoots ? requireUnspentRoots() : null,
   ])
 
-  const assets = await readCoinAssets(ord, coins, marketRoots ? network : undefined).catch(
-    rethrowAsChainRead,
-  )
+  const assets = await (ordAssets ??
+    readCoinAssets(ord, coins, marketRoots ? network : undefined).catch(rethrowAsChainRead))
 
   return new Map(
     coins.map((coin, position) => [
