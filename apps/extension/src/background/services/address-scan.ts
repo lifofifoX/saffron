@@ -9,6 +9,7 @@ import {
   nextAddressScanRange,
   ordinalsAccountPath,
   paymentAccountPath,
+  type WalletUtxo,
 } from '@saffron/core'
 import { buildNetwork, endpointsFor } from '../../config/network'
 import type {
@@ -272,6 +273,12 @@ function buildScanState(
   const paymentPath = paymentAccountPath(network)
   const ordinalsPath = ordinalsAccountPath(network)
   const stored = storedUsedIndexes(accountState)
+  // Older accounts kept the confirmed receive index from a sync, but their latest issue or
+  // payout reservation could have happened after it.
+  const receiveThrough =
+    accountState.scannedReceiveThrough === -1
+      ? lastScannedIndex([accountState.confirmedReceiveIndex])
+      : accountState.scannedReceiveThrough
 
   return {
     network: networkName,
@@ -283,21 +290,19 @@ function buildScanState(
         `${paymentPath}/${chainIndex('receive')}/*`,
         accountState.scanned,
         stored.receive,
-        stored.handedOutReceive,
         cursor.receive,
+        receiveThrough,
       ),
       change: chainState(
         `${paymentPath}/${chainIndex('change')}/*`,
         accountState.scanned,
         stored.change,
-        -1,
         cursor.change,
       ),
       ordinals: chainState(
         `${ordinalsPath}/0/*`,
         accountState.scanned,
         stored.ordinals,
-        -1,
         cursor.ordinals,
       ),
     },
@@ -308,18 +313,17 @@ function chainState(
   path: string,
   scanned: boolean,
   usedIndexes: readonly number[],
-  handedOutIndex: number,
   extraScannedThrough: number | undefined,
+  normalThrough = lastScannedIndex(usedIndexes),
 ): ChainScanState {
   if (!scanned) {
     return { path, scannedThrough: -1, next: null, usedCount: usedIndexes.length }
   }
 
-  const normalThrough = Math.min(
-    lastScannedIndex(usedIndexes, gapLimit, handedOutIndex),
-    maximumAddressIndex,
+  const scannedThrough = Math.max(
+    Math.min(normalThrough, maximumAddressIndex),
+    extraScannedThrough ?? -1,
   )
-  const scannedThrough = Math.max(normalThrough, extraScannedThrough ?? -1)
 
   return {
     path,
@@ -360,7 +364,7 @@ function newlyFound(before: readonly number[], after: readonly number[]): number
 function summarizeFoundCoins(
   addresses: WalletAddresses,
   found: Record<SeedScanChain, readonly number[]>,
-  utxos: readonly { address: string; value: bigint; inscriptions: readonly unknown[] }[],
+  utxos: readonly WalletUtxo[],
 ): { sats: bigint; inscriptions: number; ordinalsCoins: number } {
   const ordinalsAddresses = new Set(
     found.ordinals.map((index) => addresses.ordinals(index).address),
@@ -378,7 +382,7 @@ function summarizeFoundCoins(
     if (!allFoundAddresses.has(utxo.address)) continue
 
     sats += utxo.value
-    inscriptions += utxo.inscriptions.length
+    inscriptions += utxo.inscriptionCount
     if (ordinalsAddresses.has(utxo.address)) ordinalsCoins += 1
   }
 

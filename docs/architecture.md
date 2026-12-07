@@ -542,7 +542,8 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     A refusal leaves the menu open while its rows reload.
     The rows are one wallet's on one network, so the menu starts over, closed, once its page shows another: a switch made in another window leaves no row of the wallet before it to copy while the new wallet's are read.
     Home offers the menu where Receive would show an address: after a first sync, while the last sync didn't fail, and for a miniscript wallet once its backup is saved.
-- **Payment lane, change side.** Change goes to the first index after the highest one used or reserved on the internal chain (`/1/*`), within the gap of 20 past the last index a sync found used.
+- **Payment lane, change side.** Change goes to the first free index on the internal chain (`/1/*`) past the wallet's reservations and the last used index a regular seed restore can reach.
+  A manual scan can find older change beyond a gap and track its coins without moving new change past that gap.
   If reservations fill that window, the send is refused (`changeWindowFullMessage`, `freeChangeIndex` in core) until a sync finds one of them used.
   Known low: a send that would pay no change, such as **Max**, is refused then too, since a plan takes its change address before it knows whether it pays change (`changeTarget`).
   A speed up of a send that pays change takes no index: its change goes where that send paid its own (section 8, **Speed up and Cancel**), so bumping one send again and again leaves the window where it was.
@@ -563,8 +564,10 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     Regular syncs stay unchanged (`discoverUsedIndexes`).
     Pressing **Scan next 20 addresses** (`wallet.scanMoreAddresses`, with `wallet.addressScanState` reading current ranges without contacting a server, both in `background/services/address-scan.ts`) asks Esplora about the next 20 indexes (`nextAddressScanRange` in `packages/core/src/scan/gap-limit.ts`) on payment receive, payment change and protected chains in one bulk request alongside `tip(network)` so a stale mainnet server never advances past recent transactions.
     Manual scanning stops at `lastIssuableIndex` (19,980) so any newly discovered address still leaves a full 20-address gap within `maximumAddressIndex`.
+    Issuing or reserving a Bitcoin receive address between syncs leaves the next manual batch at the first index that a completed scan has yet to check.
     Each session remembers how far manual scans reached per wallet, network and Esplora URL in `sessionKeys.addressScans` (cleared on lock, wallet removal and endpoint change), and concurrent calls share the in-flight scan.
     When any newly used address is found, `syncActiveWalletWithUsed` runs a fresh sync seeded with those indexes and persists them into `AccountState` only once the full read succeeds; failed requests leave both the account state and the scan position untouched.
+    The result counts every inscription on the newly found coins, including those beyond the first 20 IDs kept per coin.
 - **Wrong-lane detection.**
   - An inscription arriving at a payment address is shown in the gallery, marked as on a payment address, and in the UTXO list.
     Where the gallery shows its collection as a row, the row carries the mark (section 7, **Collections and floor values**).
@@ -790,7 +793,7 @@ interface OrdClient {      // ord server, Accept: application/json
     Once a sync has scanned the account, the chains' unused gap windows go out in one request whenever they fit within `addressBatchSize`, after which a chain asks only about the indexes past its window, and only once an address found used has widened it.
     Whether they fit is counted from their indexes, before any address is derived, so chains too wide for one request derive each address once.
     A sync shows the read made beside the scan unless the scan makes it wrong or old.
-    That read takes the addresses the account's syncs found used and, with them, the change addresses a broadcast of the wallet's own took that no sync has found used yet: the indexes past the last one found used, up to the last one reserved (`awaitedChangeIndexes` in `background/state/address-indexes.ts`).
+    That read takes the addresses the account's syncs found used and, with them, the change addresses a broadcast of the wallet's own took that no sync has found used yet: the indexes through the last reservation, starting after the highest used index in that range (`awaitedChangeIndexes` in `background/state/address-indexes.ts`).
     So the sync after a send finds its change in the read it already made, and reads once.
     A scan that found an address used that the read didn't show used saw the chain after that read did, and a coin the read lists may since be spent into the new address, so every address is then read again after the scan and neither the coin nor its change counts twice (`foundNewlyUsed` in `address-discovery.ts`).
     A change address the read showed without a transaction is such an address, as when one of several servers behind Esplora's name answered the read before it heard of the send.
@@ -2708,7 +2711,7 @@ How the snapshot works:
 - Five end-to-end checks hold part of the budget (`e2e/performance.spec.ts`): the popup's first paint and balance with the service worker running, its first paint with the service worker stopped, its first paint of a Send draft it opens again on, which must show Send by then, the size of the scripts the sandbox page and a wallet page start with, plus the sandbox page's stylesheet (`startingScriptBytes` and `startingStyleBytes` in `e2e/built-scripts.ts`, each of which fails for a page that names none), and that each wallet page names its app's scripts (`appScriptsLeftToFetch`, which fails for a page that imports none).
   On CI's shared runners, which draw about twice as slowly, the time budgets are three times as long (`runnerSlowdown`), so there they catch only a paint that got much slower.
   A test in core fails if loading it builds a taproot output (`packages/core/test/load-cost.test.ts`): that multiplies a curve point, which takes milliseconds in every page and keeps core's code in the sandbox page's script.
-- At rest, besides the sealed snapshots, only address indexes (used, issued, reserved, and the ordinals ones added and chosen), whether a sync has scanned the account yet, locks, coin labels, the connected sites, the sends Saffron built and the marks of SVGs that drew too long persist, in the encrypted wallet state.
+- At rest, besides the sealed snapshots, only address indexes (used, issued, reserved, the last receive index scanned, and the ordinals ones added and chosen), whether a sync has scanned the account yet, locks, coin labels, the connected sites, the sends Saffron built and the marks of SVGs that drew too long persist, in the encrypted wallet state.
 
 ## 14. Networks
 

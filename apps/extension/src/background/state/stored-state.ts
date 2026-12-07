@@ -258,6 +258,7 @@ function isAccountState(value: unknown): value is Partial<AccountState> {
 
   const checks: Record<keyof AccountState, (field: unknown) => boolean> = {
     scanned: (field) => typeof field === 'boolean',
+    scannedReceiveThrough: isIndexOrNone,
     issuedReceiveIndex: isIndexOrNone,
     reservedReceiveIndex: isIndexOrNone,
     reservedReceiveIndexes: (field) => Array.isArray(field) && field.every(isCount),

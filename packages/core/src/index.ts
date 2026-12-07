@@ -143,6 +143,7 @@ export {
   highestIndex,
   isScannedIndex,
   lastIssuableIndex,
+  lastReachableUsedIndex,
   lastRecoverableIndex,
   lastScannedIndex,
   maximumAddressIndex,

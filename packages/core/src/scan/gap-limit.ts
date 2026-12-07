@@ -33,8 +33,8 @@ export const maximumAddressIndex = 20_000
 export const lastIssuableIndex = maximumAddressIndex - gapLimit
 
 // Leave a full gap after the last issued address so a restore can finish scanning.
-export function lastRecoverableIndex(confirmedIndex: number): number {
-  return Math.min(lastScannedIndex([confirmedIndex]), lastIssuableIndex)
+export function lastRecoverableIndex(reachableIndex: number): number {
+  return Math.min(lastScannedIndex([reachableIndex]), lastIssuableIndex)
 }
 
 export class AddressScanLimitError extends Error {
@@ -87,6 +87,20 @@ export function lastScannedIndex(
 // where a restore would not find it.
 export function isScannedIndex(usedIndexes: readonly number[], index: number): boolean {
   return index <= lastScannedIndex(usedIndexes)
+}
+
+// The last payment reachable from index zero without crossing a full gap. A caller proving a
+// confirmed recovery window counts only payments that have confirmed.
+export function lastReachableUsedIndex(
+  indexes: readonly number[],
+  counts: (index: number) => boolean = () => true,
+): number {
+  let last = -1
+  for (const index of [...indexes].sort((a, b) => a - b)) {
+    if (!isScannedIndex([last], index)) break
+    if (counts(index)) last = index
+  }
+  return last
 }
 
 // The next inclusive batch past what discovery and earlier manual scans checked, capped at

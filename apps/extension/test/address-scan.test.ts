@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { defaultEndpoints } from '@saffron/chain'
-import { gapLimit, lastIssuableIndex } from '@saffron/core'
+import { gapLimit, lastIssuableIndex, maximumInscriptionsPerCoin } from '@saffron/core'
 import { loadMiniscript } from '@saffron/miniscript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
@@ -13,6 +13,7 @@ import {
 } from '../src/background/services/address-scan'
 import { setEndpoints } from '../src/background/services/endpoints'
 import { addMiniscriptWallet, miniscriptKey } from '../src/background/services/miniscript-wallets'
+import { currentReceiveAddresses, newReceiveAddress } from '../src/background/services/receive'
 import { lock, unlock } from '../src/background/services/session'
 import {
   esploraUnreachableMessage,
@@ -167,6 +168,22 @@ describe('additional address scanning for seed wallets', () => {
     expect(queriedDuringSync.has(await ordinalsAddress(20))).toBe(false)
   })
 
+  it('starts after the completed receive scan when an address was issued since', async () => {
+    const chain = await startWallet()
+    chain.fund(await paymentAddress('receive', 21), 75_000n)
+    await syncActiveWallet()
+    expect((await currentReceiveAddresses())?.paymentIndex).toBe(0)
+    expect((await syncActiveWallet()).snapshot.balances.total).toBe('0')
+
+    expect((await newReceiveAddress())?.paymentIndex).toBe(1)
+    expect((await activeAddressScanState()).chains.receive.scannedThrough).toBe(20)
+
+    const scan = await scanMoreActiveAddresses()
+    expect(scan.checked.receive).toEqual({ start: 21, end: 40 })
+    expect(scan.found.receive).toEqual([21])
+    expect(scan.snapshot?.balances.total).toBe('75000')
+  })
+
   it('finds funds on higher receive indexes, chains past their gap, and keeps tracking them', async () => {
     const chain = await startWallet()
     const highReceive = await paymentAddress('receive', 45)
@@ -224,7 +241,10 @@ describe('additional address scanning for seed wallets', () => {
 
     chain.fund(highChange, 40_000n)
     const inscribedOutpoint = chain.fund(highOrdinals, 10_000n)
-    chain.inscribe(inscribedOutpoint, fakeInscriptionId('higher-ordinal'))
+    const inscriptionCount = maximumInscriptionsPerCoin + 1
+    for (let index = 0; index < inscriptionCount; index += 1) {
+      chain.inscribe(inscribedOutpoint, fakeInscriptionId(`higher-ordinal-${index}`))
+    }
 
     await syncActiveWallet()
 
@@ -232,11 +252,11 @@ describe('additional address scanning for seed wallets', () => {
 
     expect(result.found).toEqual({ receive: [], change: [28], ordinals: [32] })
     expect(result.foundSats).toBe('50000')
-    expect(result.foundInscriptions).toBe(1)
+    expect(result.foundInscriptions).toBe(inscriptionCount)
     expect(result.foundOrdinalsCoins).toBe(1)
     expect(result.snapshot?.balances.available).toBe('40000')
     expect(result.snapshot?.balances.protected).toBe('10000')
-    expect(result.snapshot?.inscriptions).toHaveLength(1)
+    expect(result.snapshot?.inscriptions).toHaveLength(maximumInscriptionsPerCoin)
 
     const account = await activeAccountState()
 
@@ -320,6 +340,7 @@ describe('additional address scanning for seed wallets', () => {
     await updateAccountState(wallet.id, 'regtest', (current) => ({
       ...current,
       usedReceiveIndexes: [lastIssuableIndex - gapLimit],
+      scannedReceiveThrough: lastIssuableIndex,
       usedChangeIndexes: [lastIssuableIndex - gapLimit - 5],
       usedOrdinalsIndexes: [lastIssuableIndex - gapLimit - 2],
     }))

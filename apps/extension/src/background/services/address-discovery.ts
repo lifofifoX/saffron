@@ -1,7 +1,7 @@
 import { addressBatchSize, type EsploraClient } from '@saffron/chain'
 import {
   gapLimit,
-  isScannedIndex,
+  lastReachableUsedIndex,
   lastScannedIndex,
   maximumAddressIndex,
   scanAddressChain,
@@ -181,12 +181,7 @@ export function lastConfirmedIndex(
   addressAt: (index: number) => WalletAddress,
   confirmed: ReadonlySet<string>,
 ): number {
-  let last = -1
-  for (const index of used) {
-    if (!isScannedIndex([last], index)) break
-    if (confirmed.has(addressAt(index).address)) last = index
-  }
-  return last
+  return lastReachableUsedIndex(used, (index) => confirmed.has(addressAt(index).address))
 }
 
 export async function recordUsedIndexes(
@@ -196,10 +191,18 @@ export async function recordUsedIndexes(
   confirmed?: { receive: number; ordinals: ProtectedWindowProof },
 ): Promise<void> {
   function record(current: AccountState): AccountState {
+    const scannedReceiveThrough =
+      used.handedOutReceive === undefined
+        ? current.scannedReceiveThrough
+        : Math.max(
+            current.scannedReceiveThrough,
+            lastScannedIndex(used.receive, gapLimit, used.handedOutReceive),
+          )
     const confirmedReceiveIndex = confirmed?.receive ?? current.confirmedReceiveIndex
     const confirmedOrdinalsIndex = confirmed?.ordinals.index ?? current.confirmedOrdinalsIndex
     if (
       current.scanned &&
+      scannedReceiveThrough === current.scannedReceiveThrough &&
       confirmedReceiveIndex === current.confirmedReceiveIndex &&
       confirmedOrdinalsIndex === current.confirmedOrdinalsIndex &&
       !foundNewlyUsed(storedUsedIndexes(current), used)
@@ -210,6 +213,7 @@ export async function recordUsedIndexes(
     return {
       ...current,
       scanned: true,
+      scannedReceiveThrough,
       confirmedReceiveIndex,
       confirmedOrdinalsIndex,
       usedReceiveIndexes: unionIndexes(current.usedReceiveIndexes, used.receive),

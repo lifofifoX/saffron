@@ -80,6 +80,7 @@ export const sentLimit = 100
 export type AccountState = {
   // A sync has read this account's addresses at least once.
   scanned: boolean
+  scannedReceiveThrough: number // The last receive index a completed discovery checked.
   issuedReceiveIndex: number
   reservedReceiveIndex: number // Older wallets recorded only the highest payout index.
   reservedReceiveIndexes: number[] // Exact receive indexes committed to payouts, in order.
@@ -124,6 +125,7 @@ export function addressBookFor(state: WalletState, network: WalletNetwork): Addr
 export function emptyAccountState(): AccountState {
   return {
     scanned: false,
+    scannedReceiveThrough: -1,
     issuedReceiveIndex: -1,
     reservedReceiveIndex: -1,
     reservedReceiveIndexes: [],

@@ -6,6 +6,7 @@ import {
 } from '@saffron/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
+import { scanMoreActiveAddresses } from '../src/background/services/address-scan'
 import { lockedMeanwhileProblem, setOutpointLocked } from '../src/background/services/coin-control'
 import { currentReceiveAddresses } from '../src/background/services/receive'
 import {
@@ -27,6 +28,7 @@ import {
 } from '../src/background/services/sync'
 import {
   addMnemonicWallet,
+  removeWallet,
   requireActiveWallet,
   selectWallet,
 } from '../src/background/services/wallets'
@@ -94,6 +96,29 @@ describe('change addresses', () => {
 
     expect(changeAddressOf(first)).toBe(await paymentAddress('change', 4))
     expect(changeAddressOf(await send('10000'))).toBe(await paymentAddress('change', 5))
+  })
+
+  it('keeps new change recoverable after finding spent history beyond the gap', async () => {
+    chain.fund(await paymentAddress('receive', 0), 100_000n)
+    const highIndex = gapLimit + 8
+    chain.spend(chain.fund(await paymentAddress('change', highIndex), 1_000n))
+    await syncActiveWallet()
+    expect((await scanMoreActiveAddresses()).found.change).toEqual([highIndex])
+
+    await restartBrowser()
+    await unlock(vaultPassword)
+    const preview = await send('10000')
+    const change = await paymentAddress('change', 0)
+    expect(changeAddressOf(preview)).toBe(change)
+    const { txid } = await confirmSend(preview.planId)
+    chain.applyBroadcast(txid)
+    chain.mine()
+
+    await removeWallet((await requireActiveWallet()).id)
+    await addMnemonicWallet({ name: '', mnemonic, passphrase: '' })
+    const restored = await syncActiveWallet()
+    expect(restored.used.change).toEqual([0])
+    expect(restored.utxos.map((coin) => coin.address)).toEqual([change])
   })
 
   it('refuses a review whose change address a sync found used since', async () => {

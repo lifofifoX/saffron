@@ -29,13 +29,15 @@ export function storedUsedIndexes(accountState: AccountState) {
   }
 }
 
-// The change indexes a broadcast took that no sync has found used yet: those past the last one a
-// sync found used, up to the last one reserved.
+// Change a broadcast took that no sync has found used yet. A used index discovered above the
+// last reservation says nothing about payments to recent change below it.
 export function awaitedChangeIndexes(accountState: AccountState): number[] {
   const indexes: number[] = []
-  const firstIndex = highestIndex(accountState.usedChangeIndexes) + 1
+  const reserved = accountState.reservedChangeIndex
+  const firstIndex =
+    highestIndex(accountState.usedChangeIndexes.filter((index) => index <= reserved)) + 1
 
-  for (let index = firstIndex; index <= accountState.reservedChangeIndex; index += 1) {
+  for (let index = firstIndex; index <= reserved; index += 1) {
     indexes.push(index)
   }
 

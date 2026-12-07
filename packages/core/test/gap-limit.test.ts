@@ -137,6 +137,14 @@ describe('the next free change index', () => {
     ).toThrow(changeWindowFullMessage)
   })
 
+  it('ignores history across a gap until a reachable payment bridges it', () => {
+    const high = gapLimit + 8
+    expect(freeChangeIndex([high], -1, [])).toBe(0)
+    expect(freeChangeIndex([high], 1, [2])).toBe(3)
+    expect(() => freeChangeIndex([high], high + 1, [])).toThrow(changeWindowFullMessage)
+    expect(freeChangeIndex([high, gapLimit - 1], -1, [])).toBe(high + 1)
+  })
+
   it('refuses an index past the gap that reservations alone reach, where a restore would not look', () => {
     expect(freeChangeIndex([], gapLimit - 2, [])).toBe(gapLimit - 1)
     expect(() => freeChangeIndex([], gapLimit - 1, [])).toThrow(changeWindowFullMessage)
