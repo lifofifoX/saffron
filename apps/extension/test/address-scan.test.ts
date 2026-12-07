@@ -1,0 +1,444 @@
+import { readFileSync } from 'node:fs'
+import { defaultEndpoints } from '@saffron/chain'
+import { gapLimit, lastIssuableIndex } from '@saffron/core'
+import { loadMiniscript } from '@saffron/miniscript'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fakeBrowser } from 'wxt/testing/fake-browser'
+import {
+  activeAddressScanState,
+  scanLimitReachedMessage,
+  scanMoreActiveAddresses,
+  seedWalletOnlyMessage,
+  syncBeforeScanMessage,
+} from '../src/background/services/address-scan'
+import { setEndpoints } from '../src/background/services/endpoints'
+import { addMiniscriptWallet, miniscriptKey } from '../src/background/services/miniscript-wallets'
+import { lock, unlock } from '../src/background/services/session'
+import {
+  esploraUnreachableMessage,
+  ordUnreachableMessage,
+  syncActiveWallet,
+} from '../src/background/services/sync'
+import { cachedWalletTotals } from '../src/background/services/wallet-totals'
+import {
+  addLedgerWallet,
+  addMnemonicWallet,
+  addPrivateKeyWallet,
+  removeWallet,
+  requireActiveWallet,
+  selectWallet,
+} from '../src/background/services/wallets'
+import { updateAccountState } from '../src/background/state/state-store'
+import { sessionKeys } from '../src/shared/storage-keys'
+import { esploraUrl, fakeInscriptionId, medianTimeAt, ordUrl } from './fake-chain'
+import {
+  activeAccountState,
+  asMainnetBuild,
+  ordinalsAddress,
+  paymentAddress,
+  startWallet,
+  vaultPassword,
+} from './service-setup'
+import { ledgerOf } from './software-ledger'
+
+const privateKeyHex = `${'01'.repeat(31)}02`
+const secondMnemonic = 'zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong'
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
+})
+
+describe('additional address scanning for seed wallets', () => {
+  it('refuses non-seed wallets', async () => {
+    await loadMiniscript(
+      readFileSync(
+        new URL('../../../packages/miniscript/wasm/saffron_miniscript_bg.wasm', import.meta.url),
+      ),
+    )
+    await startWallet()
+    const seed = await requireActiveWallet()
+    const { key: firstKey } = await miniscriptKey(seed.id)
+
+    await addMiniscriptWallet({
+      name: 'Vault',
+      parentWalletId: seed.id,
+      text: `wsh(and_v(v:pk(${firstKey}/<0;1>/*),older(10)))`,
+    })
+
+    await expect(activeAddressScanState()).rejects.toThrow(seedWalletOnlyMessage)
+    await expect(scanMoreActiveAddresses()).rejects.toThrow(seedWalletOnlyMessage)
+
+    await addPrivateKeyWallet({ name: 'Key', privateKey: privateKeyHex, scriptType: 'p2wpkh' })
+
+    await expect(activeAddressScanState()).rejects.toThrow(seedWalletOnlyMessage)
+    await expect(scanMoreActiveAddresses()).rejects.toThrow(seedWalletOnlyMessage)
+
+    const { keys } = await ledgerOf()
+    await addLedgerWallet({ name: 'Ledger', network: 'regtest', keys })
+
+    await expect(activeAddressScanState()).rejects.toThrow(seedWalletOnlyMessage)
+    await expect(scanMoreActiveAddresses()).rejects.toThrow(seedWalletOnlyMessage)
+  })
+
+  it('reports unsynced state and refuses manual scans before the first sync', async () => {
+    const chain = await startWallet()
+    const state = await activeAddressScanState()
+
+    expect(state).toEqual({
+      network: 'regtest',
+      scanned: false,
+      batchSize: gapLimit,
+      maximumIndex: lastIssuableIndex,
+      chains: {
+        receive: { path: "m/84'/1'/0'/0/*", scannedThrough: -1, next: null, usedCount: 0 },
+        change: { path: "m/84'/1'/0'/1/*", scannedThrough: -1, next: null, usedCount: 0 },
+        ordinals: { path: "m/86'/1'/0'/0/*", scannedThrough: -1, next: null, usedCount: 0 },
+      },
+    })
+    expect(chain.requests).toEqual([])
+    await expect(scanMoreActiveAddresses()).rejects.toThrow(syncBeforeScanMessage)
+  })
+
+  it('steps forward in 20-address batches without altering normal discovery', async () => {
+    const chain = await startWallet()
+
+    await syncActiveWallet()
+    chain.requests.length = 0
+
+    const initial = await activeAddressScanState()
+
+    expect(chain.requests).toEqual([])
+    expect(initial.chains.receive).toEqual({
+      path: "m/84'/1'/0'/0/*",
+      scannedThrough: 19,
+      next: { start: 20, end: 39 },
+      usedCount: 0,
+    })
+
+    const askedBatches: string[][] = []
+    const baseFetch = chain.fetch
+
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url.includes('/addresses/txs')) {
+        askedBatches.push(JSON.parse(String(init?.body)) as string[])
+      }
+
+      return baseFetch(url, init)
+    })
+
+    const first = await scanMoreActiveAddresses()
+
+    expect(first.checked).toEqual({
+      receive: { start: 20, end: 39 },
+      change: { start: 20, end: 39 },
+      ordinals: { start: 20, end: 39 },
+    })
+    expect(first.found).toEqual({ receive: [], change: [], ordinals: [] })
+    expect(first.foundSats).toBe('0')
+    expect(first.foundInscriptions).toBe(0)
+    expect(first.foundOrdinalsCoins).toBe(0)
+    expect(first.snapshot).toBeNull()
+    expect(first.state.chains.receive.scannedThrough).toBe(39)
+    expect(first.state.chains.receive.next).toEqual({ start: 40, end: 59 })
+    expect(askedBatches).toEqual([expect.objectContaining({ length: 60 })])
+
+    const second = await scanMoreActiveAddresses()
+
+    expect(second.checked).toEqual({
+      receive: { start: 40, end: 59 },
+      change: { start: 40, end: 59 },
+      ordinals: { start: 40, end: 59 },
+    })
+    expect(second.state.chains.receive.scannedThrough).toBe(59)
+    expect(second.state.chains.change.scannedThrough).toBe(59)
+    expect(second.state.chains.ordinals.scannedThrough).toBe(59)
+
+    // Subsequent normal sync must still only query the default 0..19 gap window (60 addresses).
+    askedBatches.length = 0
+    await syncActiveWallet()
+
+    const queriedDuringSync = new Set(askedBatches.flat())
+
+    expect(queriedDuringSync.size).toBe(60)
+    expect(queriedDuringSync.has(await paymentAddress('receive', 19))).toBe(true)
+    expect(queriedDuringSync.has(await paymentAddress('receive', 20))).toBe(false)
+    expect(queriedDuringSync.has(await paymentAddress('change', 20))).toBe(false)
+    expect(queriedDuringSync.has(await ordinalsAddress(20))).toBe(false)
+  })
+
+  it('finds funds on higher receive indexes, chains past their gap, and keeps tracking them', async () => {
+    const chain = await startWallet()
+    const highReceive = await paymentAddress('receive', 45)
+    const chainedReceive = await paymentAddress('receive', 60)
+
+    chain.fund(highReceive, 50_000n)
+    chain.fund(chainedReceive, 25_000n)
+
+    const initialSync = await syncActiveWallet()
+
+    expect(initialSync.snapshot.balances.total).toBe('0')
+
+    // 20..39 is still empty.
+    const first = await scanMoreActiveAddresses()
+
+    expect(first.found.receive).toEqual([])
+    expect(first.snapshot).toBeNull()
+
+    // 40..59 discovers index 45, and the follow-up sync extends its gap to find index 60 too.
+    const second = await scanMoreActiveAddresses()
+
+    expect(second.found).toEqual({ receive: [45, 60], change: [], ordinals: [] })
+    expect(second.foundSats).toBe('75000')
+    expect(second.foundInscriptions).toBe(0)
+    expect(second.foundOrdinalsCoins).toBe(0)
+    expect(second.snapshot?.balances.total).toBe('75000')
+    expect(second.snapshot?.balances.available).toBe('75000')
+    expect(second.state.chains.receive.usedCount).toBe(2)
+    expect(second.state.chains.receive.scannedThrough).toBe(60 + gapLimit)
+    expect(second.state.chains.receive.next).toEqual({
+      start: 60 + gapLimit + 1,
+      end: 60 + gapLimit * 2,
+    })
+    // Empty chains still advance past 40..59 so the next click doesn't repeat them.
+    expect(second.state.chains.change.scannedThrough).toBe(59)
+    expect(second.state.chains.ordinals.scannedThrough).toBe(59)
+
+    const account = await activeAccountState()
+
+    expect(account.usedReceiveIndexes).toEqual([45, 60])
+    expect(account.confirmedReceiveIndex).toBe(-1)
+
+    const wallet = await requireActiveWallet()
+    expect((await cachedWalletTotals())[wallet.id]).toBe('75000')
+
+    // Normal sync continues tracking the newly found addresses.
+    const laterSync = await syncActiveWallet()
+    expect(laterSync.snapshot.balances.total).toBe('75000')
+  })
+
+  it('finds funds on higher change and protected addresses, including inscriptions', async () => {
+    const chain = await startWallet()
+    const highChange = await paymentAddress('change', 28)
+    const highOrdinals = await ordinalsAddress(32)
+
+    chain.fund(highChange, 40_000n)
+    const inscribedOutpoint = chain.fund(highOrdinals, 10_000n)
+    chain.inscribe(inscribedOutpoint, fakeInscriptionId('higher-ordinal'))
+
+    await syncActiveWallet()
+
+    const result = await scanMoreActiveAddresses()
+
+    expect(result.found).toEqual({ receive: [], change: [28], ordinals: [32] })
+    expect(result.foundSats).toBe('50000')
+    expect(result.foundInscriptions).toBe(1)
+    expect(result.foundOrdinalsCoins).toBe(1)
+    expect(result.snapshot?.balances.available).toBe('40000')
+    expect(result.snapshot?.balances.protected).toBe('10000')
+    expect(result.snapshot?.inscriptions).toHaveLength(1)
+
+    const account = await activeAccountState()
+
+    expect(account.usedChangeIndexes).toEqual([28])
+    expect(account.usedOrdinalsIndexes).toEqual([32])
+    expect(account.confirmedOrdinalsIndex).toBe(-1)
+  })
+
+  it('reports zero unspent SATS when a discovered address was already spent', async () => {
+    const chain = await startWallet()
+    const spentReceive = await paymentAddress('receive', 25)
+    const outpoint = chain.fund(spentReceive, 30_000n)
+
+    chain.spend(outpoint)
+    await syncActiveWallet()
+
+    const result = await scanMoreActiveAddresses()
+
+    expect(result.found).toEqual({ receive: [25], change: [], ordinals: [] })
+    expect(result.foundSats).toBe('0')
+    expect(result.foundInscriptions).toBe(0)
+    expect(result.snapshot?.balances.total).toBe('0')
+    expect((await activeAccountState()).usedReceiveIndexes).toEqual([25])
+  })
+
+  it('leaves cursor and account state untouched when Esplora or ord fails', async () => {
+    const chain = await startWallet()
+    const highReceive = await paymentAddress('receive', 24)
+
+    chain.fund(highReceive, 12_000n)
+    await syncActiveWallet()
+
+    chain.setEsploraDown(true)
+    await expect(scanMoreActiveAddresses()).rejects.toThrow(esploraUnreachableMessage)
+    expect((await activeAddressScanState()).chains.receive.scannedThrough).toBe(19)
+    chain.setEsploraDown(false)
+
+    // Esplora finds index 24, but ord fails during the follow-up sync: nothing is persisted.
+    chain.setOrdDown(true)
+    await expect(scanMoreActiveAddresses()).rejects.toThrow(ordUnreachableMessage)
+    expect((await activeAccountState()).usedReceiveIndexes).toEqual([])
+    expect((await activeAddressScanState()).chains.receive.scannedThrough).toBe(19)
+    chain.setOrdDown(false)
+
+    // Retrying scans the exact same 20..39 range and succeeds.
+    const recovered = await scanMoreActiveAddresses()
+    expect(recovered.found.receive).toEqual([24])
+    expect(recovered.foundSats).toBe('12000')
+  })
+
+  it('refuses to advance on mainnet when Esplora serves a stale tip', async () => {
+    const chain = await startWallet()
+
+    asMainnetBuild()
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) =>
+      chain.fetch(
+        url
+          .replace(`${defaultEndpoints.mainnet.esploraUrl}/`, esploraUrl)
+          .replace(`${defaultEndpoints.mainnet.ordUrl}/`, ordUrl),
+        init,
+      ),
+    )
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const tipTime = medianTimeAt(chain.tipHeight())
+    vi.setSystemTime(tipTime * 1_000)
+
+    await syncActiveWallet()
+
+    vi.setSystemTime((tipTime + 86_400) * 1_000)
+
+    await expect(scanMoreActiveAddresses()).rejects.toThrow("behind this computer's clock")
+    expect((await activeAddressScanState()).chains.receive.scannedThrough).toBe(19)
+  })
+
+  it('clamps final batches at lastIssuableIndex and stops when every chain reaches the limit', async () => {
+    await startWallet()
+    await syncActiveWallet()
+
+    const wallet = await requireActiveWallet()
+
+    await updateAccountState(wallet.id, 'regtest', (current) => ({
+      ...current,
+      usedReceiveIndexes: [lastIssuableIndex - gapLimit],
+      usedChangeIndexes: [lastIssuableIndex - gapLimit - 5],
+      usedOrdinalsIndexes: [lastIssuableIndex - gapLimit - 2],
+    }))
+
+    const before = await activeAddressScanState()
+
+    expect(before.chains.receive.next).toBeNull()
+    expect(before.chains.change.next).toEqual({
+      start: lastIssuableIndex - 4,
+      end: lastIssuableIndex,
+    })
+    expect(before.chains.ordinals.next).toEqual({
+      start: lastIssuableIndex - 1,
+      end: lastIssuableIndex,
+    })
+
+    const finalScan = await scanMoreActiveAddresses()
+
+    expect(finalScan.checked).toEqual({
+      receive: null,
+      change: { start: lastIssuableIndex - 4, end: lastIssuableIndex },
+      ordinals: { start: lastIssuableIndex - 1, end: lastIssuableIndex },
+    })
+    expect(finalScan.state.chains.receive.next).toBeNull()
+    expect(finalScan.state.chains.change.next).toBeNull()
+    expect(finalScan.state.chains.ordinals.next).toBeNull()
+
+    await expect(scanMoreActiveAddresses()).rejects.toThrow(scanLimitReachedMessage)
+  })
+
+  it('clears manual scan progress on lock, wallet removal, and endpoint change', async () => {
+    const chain = await startWallet()
+    const firstWallet = await requireActiveWallet()
+
+    await syncActiveWallet()
+    await scanMoreActiveAddresses()
+    expect((await activeAddressScanState()).chains.receive.scannedThrough).toBe(39)
+
+    await lock()
+    await unlock(vaultPassword)
+    expect((await activeAddressScanState()).chains.receive.scannedThrough).toBe(19)
+
+    // Remove a wallet and verify its stored cursor entry is pruned while another's stays.
+    await scanMoreActiveAddresses()
+    const second = await addMnemonicWallet({
+      name: 'Second',
+      mnemonic: secondMnemonic,
+      passphrase: '',
+    })
+    await syncActiveWallet()
+    await scanMoreActiveAddresses()
+    await removeWallet(second.id)
+
+    const storedAfterRemove = (await fakeBrowser.storage.session.get(sessionKeys.addressScans))[
+      sessionKeys.addressScans
+    ] as Record<string, unknown> | undefined
+    const keysAfterRemove = Object.keys(storedAfterRemove ?? {})
+
+    expect(keysAfterRemove.some((key) => key.startsWith(`${second.id}:`))).toBe(false)
+    expect(keysAfterRemove.some((key) => key.startsWith(`${firstWallet.id}:`))).toBe(true)
+
+    await selectWallet(firstWallet.id)
+    expect((await activeAddressScanState()).chains.receive.scannedThrough).toBe(39)
+
+    // Switching to custom endpoints clears the previous server's scan cursor.
+    const customEsplora = 'http://127.0.0.1:13002'
+    const customOrd = 'http://127.0.0.1:18080'
+
+    fakeBrowser.runtime.getManifest = () =>
+      ({ host_permissions: ['http://127.0.0.1/*'] }) as ReturnType<
+        typeof fakeBrowser.runtime.getManifest
+      >
+    fakeBrowser.permissions.contains = async () => true
+    fakeBrowser.permissions.getAll = async () => ({ origins: ['http://127.0.0.1/*'] })
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url === `${customOrd}/status`) {
+        return Promise.resolve(
+          Response.json({
+            chain: 'regtest',
+            height: chain.tipHeight(),
+            inscription_index: true,
+            sat_index: true,
+          }),
+        )
+      }
+
+      return chain.fetch(
+        url.replace(`${customEsplora}/`, esploraUrl).replace(`${customOrd}/`, ordUrl),
+        init,
+      )
+    })
+
+    const saved = await setEndpoints({
+      network: 'regtest',
+      endpoints: { esploraUrl: customEsplora, ordUrl: customOrd },
+    })
+
+    expect(saved.problems).toEqual([])
+    expect((await activeAddressScanState()).chains.receive.scannedThrough).toBe(19)
+  })
+
+  it('shares an in-flight manual scan so double triggers do not skip a batch', async () => {
+    const chain = await startWallet()
+
+    await syncActiveWallet()
+
+    const held = chain.hold('/addresses/txs?max_txs=5')
+    const first = scanMoreActiveAddresses()
+
+    await held.held
+
+    const second = scanMoreActiveAddresses()
+
+    held.release()
+
+    const [firstResult, secondResult] = await Promise.all([first, second])
+
+    expect(firstResult.checked.receive).toEqual({ start: 20, end: 39 })
+    expect(secondResult.checked.receive).toEqual({ start: 20, end: 39 })
+    expect((await activeAddressScanState()).chains.receive.scannedThrough).toBe(39)
+  })
+})

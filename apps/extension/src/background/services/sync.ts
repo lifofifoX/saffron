@@ -55,6 +55,7 @@ import {
   foundNewlyUsed,
   lastConfirmedIndex,
   recordUsedIndexes,
+  unionIndexes,
   usedWalletAddresses,
 } from './address-discovery'
 import {
@@ -155,6 +156,8 @@ onEndpointsChanged(() => {
   forgetLockStartTimes()
 })
 
+export type DiscoveredUsedIndexes = Pick<UsedIndexes, 'receive' | 'change' | 'ordinals'>
+
 // One sync runs at a time per wallet and network, and callers share it. A sync
 // that started before an invalidation is never returned, cached or stored.
 export async function syncActiveWallet(): Promise<SyncResult> {
@@ -166,6 +169,33 @@ export async function syncActiveWallet(): Promise<SyncResult> {
   const result = await current.result
 
   return current.generation === generation ? result : syncActiveWallet()
+}
+
+// Runs a fresh sync of the active wallet seeded with additional used indexes discovered past the
+// gap limit. Those indexes are saved only after the full sync read succeeds.
+export async function syncActiveWalletWithUsed(
+  walletId: string,
+  network: WalletNetwork,
+  discovered: DiscoveredUsedIndexes,
+  requireCurrent: () => void,
+): Promise<SyncResult> {
+  requireCurrent()
+
+  const record = await requireActiveWallet()
+
+  if (record.id !== walletId) throw new Error(otherWalletMessage)
+
+  invalidateSync()
+
+  const key = accountStateKey(record.id, network)
+  const current = startSync(key, record, network, discovered)
+  const result = await current.result
+
+  requireCurrent()
+
+  return current.generation === generation
+    ? result
+    : syncActiveWalletWithUsed(walletId, network, discovered, requireCurrent)
 }
 
 // After a broadcast or a lock change, a sync that read the old state is stale.
@@ -266,11 +296,16 @@ export function lastSyncedTip(walletId: string, network: WalletNetwork): ChainTi
   return result ? { tipHeight: result.tipHeight, tipMedianTime: result.tipMedianTime } : null
 }
 
-function startSync(key: string, record: WalletRecord, network: WalletNetwork): RunningSync {
+function startSync(
+  key: string,
+  record: WalletRecord,
+  network: WalletNetwork,
+  discovered?: DiscoveredUsedIndexes,
+): RunningSync {
   const started: RunningSync = {
     generation,
     result: withProtectedWindowRead(key, 'sync', (read) =>
-      syncWallet(record, network, generation, read),
+      syncWallet(record, network, generation, read, discovered),
     ),
   }
 
@@ -289,9 +324,10 @@ async function syncWallet(
   network: WalletNetwork,
   syncGeneration: number,
   read: ProtectedWindowRead,
+  discovered?: DiscoveredUsedIndexes,
 ): Promise<SyncResult> {
   const [clients, state] = await Promise.all([chainClients(network), loadWalletState()])
-  const { result, used } = await readWallet(record, network, state, clients).catch(
+  const { result, used } = await readWallet(record, network, state, clients, discovered).catch(
     (error: unknown) => {
       throw syncError(error, clients.endpoints)
     },
@@ -586,6 +622,7 @@ async function readWallet(
   networkName: WalletNetwork,
   state: WalletState,
   clients: ChainClients,
+  discovered?: DiscoveredUsedIndexes,
 ): Promise<{ result: SyncResult; used: UsedIndexes }> {
   const { endpoints, ord } = clients
   const accountState = accountStateFor(state, record.id, networkName)
@@ -604,7 +641,7 @@ async function readWallet(
     },
   ] = await Promise.all([
     readStorage<WalletSnapshot>('session', sessionKeys.snapshot(record.id, networkName)),
-    readCoins(record, networkName, state, clients),
+    readCoins(record, networkName, state, clients, discovered),
   ])
   const context: ProtectionContext = { lockedOutpoints: new Set(accountState.lockedOutpoints) }
   const [openings, details, bumps, miniscriptPolicy] = await Promise.all([
@@ -678,8 +715,10 @@ async function readCoins(
   networkName: WalletNetwork,
   state: WalletState,
   { network, endpoints, esplora, ord }: ChainClients,
+  discovered?: DiscoveredUsedIndexes,
 ): Promise<CoinRead> {
-  const accountState = accountStateFor(state, record.id, networkName)
+  const storedAccount = accountStateFor(state, record.id, networkName)
+  const accountState = discovered ? withDiscoveredUsed(storedAccount, discovered) : storedAccount
   const [cache, addresses] = await Promise.all([
     historyCache(`${accountStateKey(record.id, networkName)} ${endpoints.esploraUrl}`),
     walletAddresses(record, network),
@@ -911,8 +950,20 @@ async function readsLockStarts(record: WalletRecord): Promise<boolean> {
   return needsLockStartTimes(await analyzeDescriptor(record.descriptor, record.network))
 }
 
+function withDiscoveredUsed(
+  accountState: AccountState,
+  discovered: DiscoveredUsedIndexes,
+): AccountState {
+  return {
+    ...accountState,
+    usedReceiveIndexes: unionIndexes(accountState.usedReceiveIndexes, discovered.receive),
+    usedChangeIndexes: unionIndexes(accountState.usedChangeIndexes, discovered.change),
+    usedOrdinalsIndexes: unionIndexes(accountState.usedOrdinalsIndexes, discovered.ordinals),
+  }
+}
+
 // A request without a status never got an answer: the network failed or it timed out.
-function syncError(error: unknown, endpoints: ChainEndpoints): unknown {
+export function syncError(error: unknown, endpoints: ChainEndpoints): unknown {
   if (error instanceof TooManyUtxosError) return new Error(tooManyCoinsMessage)
   if (!(error instanceof ChainRequestError)) return error
 

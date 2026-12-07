@@ -1,0 +1,464 @@
+import { h } from 'preact'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { fakeBrowser } from 'wxt/testing/fake-browser'
+import type { AddressScanResult, AddressScanState } from '../src/shared/wallet-types'
+import { ScanAddressesScreen } from '../src/ui/pages/popup/wallets/scan-addresses-screen'
+import { appState, resetSyncTracking } from '../src/ui/stores/app'
+import { resetTo } from '../src/ui/stores/navigation'
+import {
+  buttonNamed,
+  click,
+  screen,
+  serve,
+  settle,
+  show,
+  walletSnapshot,
+  walletState,
+} from './popup-render'
+
+function scanState(overrides: Partial<AddressScanState> = {}): AddressScanState {
+  return {
+    network: 'regtest',
+    scanned: true,
+    batchSize: 20,
+    maximumIndex: 19_980,
+    chains: {
+      receive: {
+        path: "m/84'/1'/0'/0/*",
+        scannedThrough: 19,
+        next: { start: 20, end: 39 },
+        usedCount: 0,
+      },
+      change: {
+        path: "m/84'/1'/0'/1/*",
+        scannedThrough: 19,
+        next: { start: 20, end: 39 },
+        usedCount: 0,
+      },
+      ordinals: {
+        path: "m/86'/1'/0'/0/*",
+        scannedThrough: 19,
+        next: { start: 20, end: 39 },
+        usedCount: 0,
+      },
+    },
+    ...overrides,
+  }
+}
+
+beforeEach(() => {
+  fakeBrowser.reset()
+  localStorage.clear()
+  resetSyncTracking()
+  resetTo({ name: 'scan-addresses' })
+  appState.value = walletState()
+})
+
+afterEach(async () => {
+  await show(null)
+  resetTo({ name: 'home' })
+})
+
+describe('ScanAddressesScreen', () => {
+  it('shows derivation paths, a busy scanning state, and quiet empty feedback', async () => {
+    const { held } = serve((request) => {
+      if (request.operation === 'wallet.addressScanState') return { ok: true, result: scanState() }
+      if (request.operation === 'wallet.scanMoreAddresses') return 'hold'
+
+      return 'hold'
+    })
+
+    await show(h(ScanAddressesScreen, {}))
+    await settle()
+
+    expect(screen().textContent).toContain("m/84'/1'/0'/0/*")
+    expect(screen().textContent).toContain("m/84'/1'/0'/1/*")
+    expect(screen().textContent).toContain("m/86'/1'/0'/0/*")
+    expect(screen().querySelector('[data-testid="scan-row-receive"]')?.textContent).toContain(
+      '0–19',
+    )
+
+    const scanButton = buttonNamed('Scan next 20 addresses')
+    expect(scanButton?.hasAttribute('disabled')).toBe(false)
+
+    await click(scanButton)
+
+    const busyButton = buttonNamed('Scanning next 20 addresses…')
+    expect(busyButton?.hasAttribute('disabled')).toBe(true)
+    expect(busyButton?.getAttribute('aria-busy')).toBe('true')
+    expect(screen().textContent).toContain('Scanning…')
+    expect(screen().querySelector('[data-testid="scan-row-receive"]')?.textContent).toContain(
+      '20–39',
+    )
+    expect(screen().querySelector('[data-testid="scan-row-receive"]')?.textContent).toContain(
+      'Checking',
+    )
+    expect(screen().querySelector('[data-testid="scan-progress"] .scan-sweep')).not.toBeNull()
+
+    const emptyResult: AddressScanResult = {
+      state: scanState({
+        chains: {
+          receive: {
+            path: "m/84'/1'/0'/0/*",
+            scannedThrough: 39,
+            next: { start: 40, end: 59 },
+            usedCount: 0,
+          },
+          change: {
+            path: "m/84'/1'/0'/1/*",
+            scannedThrough: 39,
+            next: { start: 40, end: 59 },
+            usedCount: 0,
+          },
+          ordinals: {
+            path: "m/86'/1'/0'/0/*",
+            scannedThrough: 39,
+            next: { start: 40, end: 59 },
+            usedCount: 0,
+          },
+        },
+      }),
+      checked: {
+        receive: { start: 20, end: 39 },
+        change: { start: 20, end: 39 },
+        ordinals: { start: 20, end: 39 },
+      },
+      found: { receive: [], change: [], ordinals: [] },
+      foundSats: '0',
+      foundInscriptions: 0,
+      foundOrdinalsCoins: 0,
+      snapshot: null,
+    }
+
+    held
+      .find((entry) => entry.request.operation === 'wallet.scanMoreAddresses')
+      ?.respond({
+        ok: true,
+        result: emptyResult,
+      })
+    await settle()
+
+    expect(screen().querySelector('[data-testid="scan-result"]')?.textContent).toBe(
+      'No activity found in indexes 20–39.',
+    )
+    expect(screen().querySelector('[data-testid="scan-row-receive"]')?.textContent).toContain(
+      '0–39',
+    )
+    expect(screen().querySelector('[data-testid="scan-progress"] .scan-sweep')).toBeNull()
+    expect(buttonNamed('Scan next 20 addresses')?.hasAttribute('disabled')).toBe(false)
+  })
+
+  it('shows discovered balance, inscriptions, row badges, protected hint, and applies the snapshot', async () => {
+    const nextSnapshot = walletSnapshot({
+      syncedAt: 9_999_999,
+      balances: { total: '60000', available: '50000', pending: '0', protected: '10000' },
+    })
+    const foundResult: AddressScanResult = {
+      state: scanState({
+        chains: {
+          receive: {
+            path: "m/84'/1'/0'/0/*",
+            scannedThrough: 45,
+            next: { start: 46, end: 65 },
+            usedCount: 1,
+          },
+          change: {
+            path: "m/84'/1'/0'/1/*",
+            scannedThrough: 39,
+            next: { start: 40, end: 59 },
+            usedCount: 0,
+          },
+          ordinals: {
+            path: "m/86'/1'/0'/0/*",
+            scannedThrough: 52,
+            next: { start: 53, end: 72 },
+            usedCount: 1,
+          },
+        },
+      }),
+      checked: {
+        receive: { start: 20, end: 39 },
+        change: { start: 20, end: 39 },
+        ordinals: { start: 20, end: 39 },
+      },
+      found: { receive: [25], change: [], ordinals: [32] },
+      foundSats: '60000',
+      foundInscriptions: 1,
+      foundOrdinalsCoins: 1,
+      snapshot: nextSnapshot,
+    }
+
+    serve((request) => {
+      if (request.operation === 'wallet.addressScanState') return { ok: true, result: scanState() }
+      if (request.operation === 'wallet.scanMoreAddresses') return { ok: true, result: foundResult }
+
+      return 'hold'
+    })
+
+    await show(h(ScanAddressesScreen, {}))
+    await settle()
+    await click(buttonNamed('Scan next 20 addresses'))
+    await settle()
+
+    const outcome = screen().querySelector('[data-testid="scan-result"]')?.textContent ?? ''
+
+    expect(outcome).toContain('Found 2 used addresses')
+    expect(outcome).toContain('0.0006 BTC and 1 inscription added to this wallet.')
+    expect(outcome).toContain('Settings can list coins on other protected addresses too.')
+    expect(screen().querySelector('[data-testid="scan-row-receive"]')?.textContent).toContain('+1')
+    expect(screen().querySelector('[data-testid="scan-row-ordinals"]')?.textContent).toContain('+1')
+    expect(appState.value?.snapshot?.balances.total).toBe('60000')
+  })
+
+  it('notes when newly discovered addresses hold no unspent balance', async () => {
+    const spentResult: AddressScanResult = {
+      state: scanState(),
+      checked: {
+        receive: { start: 20, end: 39 },
+        change: { start: 20, end: 39 },
+        ordinals: { start: 20, end: 39 },
+      },
+      found: { receive: [22], change: [], ordinals: [] },
+      foundSats: '0',
+      foundInscriptions: 0,
+      foundOrdinalsCoins: 0,
+      snapshot: null,
+    }
+
+    serve((request) => {
+      if (request.operation === 'wallet.addressScanState') return { ok: true, result: scanState() }
+      if (request.operation === 'wallet.scanMoreAddresses') return { ok: true, result: spentResult }
+
+      return 'hold'
+    })
+
+    await show(h(ScanAddressesScreen, {}))
+    await settle()
+    await click(buttonNamed('Scan next 20 addresses'))
+    await settle()
+
+    expect(screen().querySelector('[data-testid="scan-result"]')?.textContent).toContain(
+      'No unspent balance on this address.',
+    )
+  })
+
+  it('shows errors without advancing scanned ranges', async () => {
+    serve((request) => {
+      if (request.operation === 'wallet.addressScanState') return { ok: true, result: scanState() }
+      if (request.operation === 'wallet.scanMoreAddresses') {
+        return { ok: false, error: "Saffron can't reach the Esplora server." }
+      }
+
+      return 'hold'
+    })
+
+    await show(h(ScanAddressesScreen, {}))
+    await settle()
+    await click(buttonNamed('Scan next 20 addresses'))
+    await settle()
+
+    expect(screen().textContent).toContain("Saffron can't reach the Esplora server.")
+    expect(screen().querySelector('[data-testid="scan-row-receive"]')?.textContent).toContain(
+      '0–19',
+    )
+  })
+
+  it('triggers initial sync when the wallet has not been scanned yet', async () => {
+    let syncs = 0
+
+    serve((request) => {
+      if (request.operation === 'wallet.addressScanState') {
+        return {
+          ok: true,
+          result: scanState({
+            scanned: false,
+            chains: {
+              receive: { path: "m/84'/1'/0'/0/*", scannedThrough: -1, next: null, usedCount: 0 },
+              change: { path: "m/84'/1'/0'/1/*", scannedThrough: -1, next: null, usedCount: 0 },
+              ordinals: { path: "m/86'/1'/0'/0/*", scannedThrough: -1, next: null, usedCount: 0 },
+            },
+          }),
+        }
+      }
+      if (request.operation === 'wallet.sync') {
+        syncs += 1
+        return 'hold'
+      }
+
+      return 'hold'
+    })
+
+    await show(h(ScanAddressesScreen, {}))
+    await settle()
+
+    expect(syncs).toBe(1)
+    expect(screen().textContent).toContain('Finishing initial scan…')
+    expect(buttonNamed('Scan next 20 addresses')?.hasAttribute('disabled')).toBe(true)
+  })
+
+  it('disables scanning once every chain reaches the ceiling and uses exact partial counts', async () => {
+    serve(() => ({
+      ok: true,
+      result: scanState({
+        chains: {
+          receive: { path: "m/84'/1'/0'/0/*", scannedThrough: 19_980, next: null, usedCount: 0 },
+          change: {
+            path: "m/84'/1'/0'/1/*",
+            scannedThrough: 19_975,
+            next: { start: 19_976, end: 19_980 },
+            usedCount: 0,
+          },
+          ordinals: { path: "m/86'/1'/0'/0/*", scannedThrough: 19_980, next: null, usedCount: 0 },
+        },
+      }),
+    }))
+
+    await show(h(ScanAddressesScreen, {}))
+    await settle()
+
+    expect(buttonNamed('Scan next 5 addresses')?.hasAttribute('disabled')).toBe(false)
+
+    await show(null)
+    fakeBrowser.reset()
+    serve(() => ({
+      ok: true,
+      result: scanState({
+        chains: {
+          receive: { path: "m/84'/1'/0'/0/*", scannedThrough: 19_980, next: null, usedCount: 0 },
+          change: { path: "m/84'/1'/0'/1/*", scannedThrough: 19_980, next: null, usedCount: 0 },
+          ordinals: { path: "m/86'/1'/0'/0/*", scannedThrough: 19_980, next: null, usedCount: 0 },
+        },
+      }),
+    }))
+
+    await show(h(ScanAddressesScreen, {}))
+    await settle()
+
+    expect(buttonNamed('Scan limit reached')?.hasAttribute('disabled')).toBe(true)
+    expect(screen().textContent).toContain('Every path has been scanned through index 19,980.')
+  })
+
+  it('ignores a stale state refresh once a manual scan starts and clears prior results on failure', async () => {
+    let stateReads = 0
+    let scans = 0
+    const { held } = serve((request) => {
+      if (request.operation === 'wallet.addressScanState') {
+        stateReads += 1
+        return stateReads === 1 ? { ok: true, result: scanState() } : 'hold'
+      }
+      if (request.operation === 'wallet.scanMoreAddresses') {
+        scans += 1
+        if (scans === 1) {
+          return {
+            ok: true,
+            result: {
+              state: scanState({
+                chains: {
+                  receive: {
+                    path: "m/84'/1'/0'/0/*",
+                    scannedThrough: 45,
+                    next: { start: 46, end: 65 },
+                    usedCount: 1,
+                  },
+                  change: {
+                    path: "m/84'/1'/0'/1/*",
+                    scannedThrough: 39,
+                    next: { start: 40, end: 59 },
+                    usedCount: 0,
+                  },
+                  ordinals: {
+                    path: "m/86'/1'/0'/0/*",
+                    scannedThrough: 39,
+                    next: { start: 40, end: 59 },
+                    usedCount: 0,
+                  },
+                },
+              }),
+              checked: {
+                receive: { start: 20, end: 39 },
+                change: { start: 20, end: 39 },
+                ordinals: { start: 20, end: 39 },
+              },
+              found: { receive: [25], change: [], ordinals: [] },
+              foundSats: '50000',
+              foundInscriptions: 0,
+              foundOrdinalsCoins: 0,
+              snapshot: null,
+            },
+          }
+        }
+        return { ok: false, error: 'The Esplora server returned an error.' }
+      }
+
+      return 'hold'
+    })
+
+    await show(h(ScanAddressesScreen, {}))
+    await settle()
+
+    // Trigger a passive state refresh (e.g. from another sync) that stays in flight.
+    appState.value = walletState({ syncedAt: 5_000_000 })
+    await settle()
+
+    await click(buttonNamed('Scan next 20 addresses'))
+    await settle()
+
+    // The earlier state read finally resolves with stale 0–19 data and must be ignored.
+    held
+      .find((entry) => entry.request.operation === 'wallet.addressScanState')
+      ?.respond({
+        ok: true,
+        result: scanState(),
+      })
+    await settle()
+
+    expect(screen().querySelector('[data-testid="scan-row-receive"]')?.textContent).toContain(
+      '0–45',
+    )
+    expect(screen().querySelector('[data-testid="scan-result"]')?.textContent).toContain(
+      'Found 1 used address',
+    )
+
+    // Starting a second scan that fails clears the previous scan's success banner.
+    await click(buttonNamed('Scan next 20 addresses'))
+    await settle()
+
+    expect(screen().querySelector('[data-testid="scan-result"]')).toBeNull()
+    expect(screen().textContent).toContain('The Esplora server returned an error.')
+  })
+
+  it('uses generic empty wording when chains checked different index ranges', async () => {
+    serve((request) => {
+      if (request.operation === 'wallet.addressScanState') return { ok: true, result: scanState() }
+      if (request.operation === 'wallet.scanMoreAddresses') {
+        return {
+          ok: true,
+          result: {
+            state: scanState(),
+            checked: {
+              receive: { start: 46, end: 65 },
+              change: { start: 40, end: 59 },
+              ordinals: { start: 40, end: 59 },
+            },
+            found: { receive: [], change: [], ordinals: [] },
+            foundSats: '0',
+            foundInscriptions: 0,
+            foundOrdinalsCoins: 0,
+            snapshot: null,
+          },
+        }
+      }
+
+      return 'hold'
+    })
+
+    await show(h(ScanAddressesScreen, {}))
+    await settle()
+    await click(buttonNamed('Scan next 20 addresses'))
+    await settle()
+
+    expect(screen().querySelector('[data-testid="scan-result"]')?.textContent).toBe(
+      'No activity found in the scanned indexes.',
+    )
+  })
+})

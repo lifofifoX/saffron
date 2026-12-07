@@ -290,7 +290,8 @@ Not needed for launch; each gets its own plan when it starts.
   BIP329 label import and export, with locks as `spendable: false`.
   Rare-sat awareness, using the sat index `node.ord.net` already has.
 - **More on pending transactions.** A send and its replacements shown as one item, of which only one can confirm; a stuck alert when a send has waited several blocks below the next block's fee rate; and a sync as soon as a pending send confirms (ideas from the [research notes](research/rabby.md)).
-- **Restores past the gap.** A restore from the recovery phrase that scans further than 20 addresses past the last confirmed payment, so it shows a marketplace payout reserved past that gap before earlier payments reach it.
+- **Restores past the gap.** Explicit higher-index scanning is built for recovery-phrase wallets via **Scan more addresses** (20 addresses per path at a time, without changing normal sync discovery).
+  Planned: an automatic deeper restore option when importing a recovery phrase.
 - **Recipients in Send.** Send's first step offering the addresses the wallet paid before, from the past recipients Review's check already reads, once it is settled how a lookalike among them is kept from being offered.
 - **Silent payments.** Sending to `sp1…` addresses, computed locally, and receiving through a BlindBit-style tweak server, so the scan key stays on the client.
 - **Reminders outside the app.** A calendar file or a notification before a miniscript wallet's coins open.

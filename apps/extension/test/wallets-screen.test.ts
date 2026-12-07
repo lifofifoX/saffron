@@ -272,6 +272,8 @@ describe('Wallets screen', () => {
       'f5acc2fd',
     )
     expect(menuItem('Hot key', 'Show recovery phrase')).toBeUndefined()
+    expect(menuItem('Hot key', 'Scan more addresses')).toBeUndefined()
+    expect(menuItem('Nano', 'Scan more addresses')).toBeUndefined()
   })
 
   it("opens a seed's recovery phrase from its menu, and offers none for a miniscript wallet", async () => {
@@ -297,9 +299,19 @@ describe('Wallets screen', () => {
     await showWallets(() => ({ ok: true, result: walletState() }))
 
     expect(menuItem('vault', 'Show recovery phrase')).toBeUndefined()
+    expect(menuItem('vault', 'Scan more addresses')).toBeUndefined()
     expect(menuItem('first', 'Details')).toBeUndefined()
+    expect(menuItem('first', 'Scan more addresses')?.disabled).toBe(false)
+    expect(menuItem('second', 'Scan more addresses')?.disabled).toBe(true)
+    expect(menuItem('second', 'Scan more addresses')?.textContent).toContain(
+      'Switch to this wallet first',
+    )
     expect(screen().querySelector('[aria-label="Back up vault"]')).toBeNull()
 
+    await click(menuItem('first', 'Scan more addresses'))
+    expect(currentScreen.value).toEqual({ name: 'scan-addresses' })
+
+    resetTo({ name: 'wallets' })
     await click(menuItem('first', 'Show recovery phrase'))
 
     expect(currentScreen.value).toEqual({ name: 'recovery-phrase', walletId: 'first' })

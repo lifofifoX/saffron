@@ -103,6 +103,9 @@ const AddressBookScreen = lazyScreen(() =>
 const RecoveryPhraseScreen = lazyScreen(() =>
   import('./wallets/recovery-phrase-screen').then((module) => module.RecoveryPhraseScreen),
 )
+const ScanAddressesScreen = lazyScreen(() =>
+  import('./wallets/scan-addresses-screen').then((module) => module.ScanAddressesScreen),
+)
 const WalletDetailsScreen = lazyScreen(() =>
   import('./wallets/wallet-details-screen').then((module) => module.WalletDetailsScreen),
 )
@@ -124,6 +127,7 @@ const lazyScreensByName: Partial<Record<Screen['name'], { load: () => Promise<vo
   'recovery-phrase': RecoveryPhraseScreen,
   refresh: RefreshScreen,
   review: ReviewScreen,
+  'scan-addresses': ScanAddressesScreen,
   send: SendScreen,
   'send-inscription': SendInscriptionScreen,
   sent: SentScreen,
@@ -319,6 +323,8 @@ function ScreenView({ screen }: { screen: Screen }) {
       return <CollectionScreen slug={screen.slug} />
     case 'wallets':
       return <WalletsScreen />
+    case 'scan-addresses':
+      return <ScanAddressesScreen />
     case 'address-book':
       return <AddressBookScreen />
     case 'add-miniscript':

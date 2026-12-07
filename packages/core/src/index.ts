@@ -138,6 +138,7 @@ export { changeWindowFullMessage, freeChangeIndex } from './scan/change-index'
 export {
   type AddressChainScan,
   AddressScanLimitError,
+  type AddressScanRange,
   gapLimit,
   highestIndex,
   isScannedIndex,
@@ -145,6 +146,7 @@ export {
   lastRecoverableIndex,
   lastScannedIndex,
   maximumAddressIndex,
+  nextAddressScanRange,
   protectedWindowFullMessage,
   receiveWindowFullMessage,
   scanAddressChain,

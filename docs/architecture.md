@@ -495,8 +495,8 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     A marketplace package's payouts and change may be reserved past the window a seed restore scans (`marketReceiveWindow` in `background/provider/market-account.ts`), so a wallet lists more than 20 inscriptions at once.
     If payouts reserve addresses through **Address 35**, Receive opens on **Address 36** with its QR code and **Copy address**.
     The installed wallet tracks payments at those addresses.
-    A seed restore can miss them until confirmed payments extend its scan to them.
-    A restore that scans further is planned.
+    A seed restore can miss them until confirmed payments extend its scan to them, or the user scans further manually with **Scan more addresses** (**Scanning** below).
+    An automatic deeper restore is planned.
     It reads the used indexes earlier syncs found, kept in the encrypted wallet state, and asks the chain nothing, so the address shows at once.
     Only a wallet that has never finished a sync shows that it is syncing instead, since its first addresses may already be used.
     A payment since the last sync can leave the shown address used; the sync Receive starts when it opens finds that, and Receive moves on to the next address.
@@ -559,6 +559,12 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     Used indexes only ever grow.
   - Each chain is scanned up to index 20,000, which bounds a server that claims every address is used.
     A sync that would check an address past it fails and says the server reports more used addresses than Saffron can scan.
+  - **Scanning additional addresses.** For the active recovery-phrase (`mnemonic`) wallet, **Scan more addresses** in the header's ⋯ menu (hidden while already on that screen) and in **Wallets**' row ⋯ menu (unavailable on inactive rows with **Switch to this wallet first**) opens **Scan addresses** (`ScanAddressesScreen` in `ui/pages/popup/wallets/scan-addresses-screen.tsx`).
+    Regular syncs stay unchanged (`discoverUsedIndexes`).
+    Pressing **Scan next 20 addresses** (`wallet.scanMoreAddresses`, with `wallet.addressScanState` reading current ranges without contacting a server, both in `background/services/address-scan.ts`) asks Esplora about the next 20 indexes (`nextAddressScanRange` in `packages/core/src/scan/gap-limit.ts`) on payment receive, payment change and protected chains in one bulk request alongside `tip(network)` so a stale mainnet server never advances past recent transactions.
+    Manual scanning stops at `lastIssuableIndex` (19,980) so any newly discovered address still leaves a full 20-address gap within `maximumAddressIndex`.
+    Each session remembers how far manual scans reached per wallet, network and Esplora URL in `sessionKeys.addressScans` (cleared on lock, wallet removal and endpoint change), and concurrent calls share the in-flight scan.
+    When any newly used address is found, `syncActiveWalletWithUsed` runs a fresh sync seeded with those indexes and persists them into `AccountState` only once the full read succeeds; failed requests leave both the account state and the scan position untouched.
 - **Wrong-lane detection.**
   - An inscription arriving at a payment address is shown in the gallery, marked as on a payment address, and in the UTXO list.
     Where the gallery shows its collection as a row, the row carries the mark (section 7, **Collections and floor values**).

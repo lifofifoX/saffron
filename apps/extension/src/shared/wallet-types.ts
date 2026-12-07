@@ -1,6 +1,7 @@
 import type { ChainEndpoints, CollectionSummary } from '@saffron/chain'
 import type {
   AddressRole,
+  AddressScanRange,
   AssetRiskOutcome,
   NetworkName,
   PlannedOutput,
@@ -288,6 +289,34 @@ export type ReceiveAddresses = {
 
 // Null until the wallet's first sync.
 export type ReceiveAnswer = ReceiveAddresses | null
+
+export type SeedScanChain = 'receive' | 'change' | 'ordinals'
+
+export type ChainScanState = {
+  path: string // derivation path template, e.g. m/84'/0'/0'/0/*
+  scannedThrough: number // highest index checked so far, or -1 before the first sync
+  next: AddressScanRange | null // next manual batch to check, or null at the scan limit
+  usedCount: number
+}
+
+// Where explicit higher-index scanning stands for the active recovery-phrase wallet.
+export type AddressScanState = {
+  network: WalletNetwork
+  scanned: boolean // false until the wallet has finished its first sync
+  batchSize: number
+  maximumIndex: number
+  chains: Record<SeedScanChain, ChainScanState>
+}
+
+export type AddressScanResult = {
+  state: AddressScanState
+  checked: Record<SeedScanChain, AddressScanRange | null>
+  found: Record<SeedScanChain, number[]>
+  foundSats: string // unspent SATS currently held on newly discovered addresses
+  foundInscriptions: number // inscriptions currently held on newly discovered addresses
+  foundOrdinalsCoins: number // unspent coins currently held on newly discovered protected addresses
+  snapshot: WalletSnapshot | null // updated snapshot when newly used addresses triggered a sync
+}
 
 // What the service worker tells the pages when the payment address Receive shows moves: the
 // index of the one it shows now, null before the wallet's first sync.

@@ -1,3 +1,5 @@
+export type AddressScanRange = { start: number; end: number }
+
 export type AddressChainScan = {
   gapLimit: number
   maximumAddressIndex: number
@@ -85,6 +87,20 @@ export function lastScannedIndex(
 // where a restore would not find it.
 export function isScannedIndex(usedIndexes: readonly number[], index: number): boolean {
   return index <= lastScannedIndex(usedIndexes)
+}
+
+// The next inclusive batch past what discovery and earlier manual scans checked, capped at
+// `lastIssuableIndex` so any newly found address still leaves a full gap inside `maximumAddressIndex`.
+export function nextAddressScanRange(
+  scannedThrough: number,
+  count = gapLimit,
+  ceiling = lastIssuableIndex,
+): AddressScanRange | null {
+  const start = scannedThrough + 1
+
+  if (start > ceiling) return null
+
+  return { start, end: Math.min(start + count - 1, ceiling) }
 }
 
 export function highestIndex(indexes: readonly number[]): number {

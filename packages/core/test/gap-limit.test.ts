@@ -5,7 +5,9 @@ import {
   freeChangeIndex,
   gapLimit,
   isScannedIndex,
+  lastIssuableIndex,
   lastScannedIndex,
+  nextAddressScanRange,
   scanAddressChain,
 } from '../src'
 
@@ -140,5 +142,28 @@ describe('the next free change index', () => {
     expect(() => freeChangeIndex([], gapLimit - 1, [])).toThrow(changeWindowFullMessage)
     expect(freeChangeIndex([4], 4 + gapLimit - 1, [])).toBe(4 + gapLimit)
     expect(() => freeChangeIndex([4], 4 + gapLimit, [])).toThrow(changeWindowFullMessage)
+  })
+})
+
+describe('nextAddressScanRange', () => {
+  it('steps in gap-sized inclusive batches after the scanned index', () => {
+    expect(nextAddressScanRange(gapLimit - 1)).toEqual({ start: gapLimit, end: gapLimit * 2 - 1 })
+    expect(nextAddressScanRange(gapLimit * 2 - 1)).toEqual({
+      start: gapLimit * 2,
+      end: gapLimit * 3 - 1,
+    })
+  })
+
+  it('clamps the final batch at the issuable ceiling and stops past it', () => {
+    expect(nextAddressScanRange(lastIssuableIndex - 5)).toEqual({
+      start: lastIssuableIndex - 4,
+      end: lastIssuableIndex,
+    })
+    expect(nextAddressScanRange(lastIssuableIndex - 1)).toEqual({
+      start: lastIssuableIndex,
+      end: lastIssuableIndex,
+    })
+    expect(nextAddressScanRange(lastIssuableIndex)).toBeNull()
+    expect(nextAddressScanRange(lastIssuableIndex + 10)).toBeNull()
   })
 })

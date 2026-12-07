@@ -47,7 +47,7 @@ export async function discoverUsedIndexes(
       : null,
   }
   const scan = async ({ known, handedOut = -1, addressAt }: LaneScan, firstIndex = 0) =>
-    union(
+    unionIndexes(
       known,
       await scanAddressChain({
         gapLimit,
@@ -73,7 +73,7 @@ export async function discoverUsedIndexes(
       const found = entries.filter(({ address }) => used.has(address)).map(({ index }) => index)
 
       return scan(
-        { ...lane, known: union(lane.known, found) },
+        { ...lane, known: unionIndexes(lane.known, found) },
         lastScannedIndex(lane.known, gapLimit, lane.handedOut) + 1,
       )
     }
@@ -169,7 +169,7 @@ export function usedWalletAddresses(
   used: UsedIndexes,
 ): WalletAddress[] {
   return [
-    ...union([0], used.ordinals).map((index) => addresses.ordinals(index)),
+    ...unionIndexes([0], used.ordinals).map((index) => addresses.ordinals(index)),
     ...used.receive.map((index) => addresses.payment('receive', index)),
     ...used.change.map((index) => addresses.payment('change', index)),
   ]
@@ -212,9 +212,9 @@ export async function recordUsedIndexes(
       scanned: true,
       confirmedReceiveIndex,
       confirmedOrdinalsIndex,
-      usedReceiveIndexes: union(current.usedReceiveIndexes, used.receive),
-      usedChangeIndexes: union(current.usedChangeIndexes, used.change),
-      usedOrdinalsIndexes: union(current.usedOrdinalsIndexes, used.ordinals),
+      usedReceiveIndexes: unionIndexes(current.usedReceiveIndexes, used.receive),
+      usedChangeIndexes: unionIndexes(current.usedChangeIndexes, used.change),
+      usedOrdinalsIndexes: unionIndexes(current.usedOrdinalsIndexes, used.ordinals),
     }
   }
   await updateAddresses(walletId, network, record, confirmed?.ordinals)
@@ -230,10 +230,10 @@ export async function recordPaidReceiveIndexes(
 
   await updateAddresses(walletId, network, (current) => ({
     ...current,
-    usedReceiveIndexes: union(current.usedReceiveIndexes, indexes),
+    usedReceiveIndexes: unionIndexes(current.usedReceiveIndexes, indexes),
   }))
 }
 
-function union(first: readonly number[], second: readonly number[]): number[] {
+export function unionIndexes(first: readonly number[], second: readonly number[]): number[] {
   return [...new Set([...first, ...second])].sort((left, right) => left - right)
 }

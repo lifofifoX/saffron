@@ -16,6 +16,7 @@ import { SendScreen } from '../src/ui/pages/popup/send/send-screen'
 import { SentScreen } from '../src/ui/pages/popup/send/sent-screen'
 import { SettingsScreen } from '../src/ui/pages/popup/settings-screen'
 import { RecoveryPhraseScreen } from '../src/ui/pages/popup/wallets/recovery-phrase-screen'
+import { ScanAddressesScreen } from '../src/ui/pages/popup/wallets/scan-addresses-screen'
 import { WalletDetailsScreen } from '../src/ui/pages/popup/wallets/wallet-details-screen'
 import { WalletsScreen } from '../src/ui/pages/popup/wallets/wallets-screen'
 import { appState, resetSyncTracking } from '../src/ui/stores/app'
@@ -23,6 +24,7 @@ import { currentScreen, goBack, navigate, resetTo } from '../src/ui/stores/navig
 import {
   buttonLabelled,
   click,
+  menuItemNamed,
   regtestRecipient,
   screen,
   serve,
@@ -158,6 +160,7 @@ describe('the pinned wallet header across extension screens', () => {
       h(RefreshScreen, { pathIndex: 0 }),
       h(InscriptionScreen, { inscriptionId }),
       h(CollectionScreen, { slug: 'punks' }),
+      h(ScanAddressesScreen, {}),
     ]
 
     for (const view of screens) {
@@ -194,5 +197,24 @@ describe('the pinned wallet header across extension screens', () => {
       await show(view)
       expect(headerBar()).toBeNull()
     }
+  })
+
+  it('offers Scan more addresses in the More menu only for seed wallets outside that screen', async () => {
+    await show(h(SendScreen, {}))
+    expect(menuItemNamed('More', 'Scan more addresses')).toBeDefined()
+
+    navigate({ name: 'scan-addresses' })
+    await show(h(ScanAddressesScreen, {}))
+    expect(menuItemNamed('More', 'Scan more addresses')).toBeUndefined()
+
+    resetTo({ name: 'home' })
+    const state = appState.value
+    if (!state) throw new Error('No app state')
+    appState.value = {
+      ...state,
+      wallets: state.wallets.map((wallet) => ({ ...wallet, kind: 'ledger' })),
+    }
+    await show(h(SendScreen, {}))
+    expect(menuItemNamed('More', 'Scan more addresses')).toBeUndefined()
   })
 })

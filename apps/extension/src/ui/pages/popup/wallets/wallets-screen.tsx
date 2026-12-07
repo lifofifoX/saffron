@@ -7,6 +7,7 @@ import {
   PencilIcon,
   PlusIcon,
   RecoveryPhraseIcon,
+  SearchIcon,
   TrashIcon,
   WalletIcon,
 } from '@saffron/ui'
@@ -134,6 +135,14 @@ export function WalletsScreen() {
                   label: 'Show recovery phrase',
                   icon: <KeyIcon size={14} />,
                   onSelect: () => navigate({ name: 'recovery-phrase', walletId: wallet.id }),
+                },
+                {
+                  label: 'Scan more addresses',
+                  icon: <SearchIcon size={14} />,
+                  onSelect: () => navigate({ name: 'scan-addresses' }),
+                  ...(wallet.id !== state?.activeWalletId && {
+                    unavailable: 'Switch to this wallet first',
+                  }),
                 },
               ]
             : []),

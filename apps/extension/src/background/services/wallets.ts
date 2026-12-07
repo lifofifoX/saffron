@@ -19,6 +19,7 @@ import { maximumWalletNameLength, walletNameTooLongMessage } from '@saffron/mini
 import { hex } from '@scure/base'
 import { buildNetwork } from '../../config/network'
 import type { LedgerWalletKeys, WalletNetwork, WalletSummary } from '../../shared/wallet-types'
+import { forgetAddressScans } from '../state/address-scan-store'
 import { forgetSnapshots } from '../state/snapshot-store'
 import {
   loadWalletState,
@@ -310,6 +311,7 @@ export async function removeWallet(walletId: string): Promise<void> {
   await removeWalletSecret(walletId)
   await forgetSnapshots([walletId])
   await forgetLastReads()
+  await forgetAddressScans(walletId)
   await forgetWalletTotals(walletId)
 }
 
