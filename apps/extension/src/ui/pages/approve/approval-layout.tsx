@@ -3,10 +3,62 @@ import type { ComponentChildren } from 'preact'
 import { useState } from 'preact/hooks'
 import { footerClass } from '../../components/screen'
 import { scrollToEndMessage, useReviewEnd } from '../../hooks/review-end'
-import { useSettledWindow } from '../../hooks/settled-window'
 import { errorMessage } from '../../stores/app'
 import type { ApprovalActions } from './approval-app'
+import { useApprovalPress } from './approval-press'
 import { RejectButton } from './reject-button'
+
+// Shared header chrome for ApprovalLayout and LoadingApproval so the wallet bar, badge, title line
+// height and origin never shift when a request finishes loading.
+export function ApprovalHeader({
+  origin,
+  title,
+  walletName,
+  headerBadge,
+}: {
+  origin: string
+  title: string
+  walletName?: string
+  headerBadge?: string
+}) {
+  if (walletName) {
+    return (
+      <>
+        <div class="flex h-11.5 shrink-0 items-center justify-between gap-2.5 border-b border-line px-4">
+          <div class="flex min-w-0 items-center gap-2.5">
+            <SaffronMark size={22} />
+            <span
+              class="min-w-0 truncate text-[15px] font-semibold"
+              title={walletName}
+              data-testid="approval-wallet"
+            >
+              {walletName}
+            </span>
+          </div>
+          {headerBadge && <Badge>{headerBadge}</Badge>}
+        </div>
+        <header class="shrink-0 px-4 pt-3 pb-1.5">
+          <h1 class="text-[17px] leading-snug font-semibold tracking-tight">{title}</h1>
+          <p class="mt-0.5 break-all text-xs text-content-muted" data-testid="approval-origin">
+            {origin}
+          </p>
+        </header>
+      </>
+    )
+  }
+
+  return (
+    <header class="flex shrink-0 items-center gap-3 px-4 pt-4 pb-2">
+      <SaffronMark size={24} />
+      <div class="min-w-0">
+        <h1 class="text-base font-semibold">{title}</h1>
+        <p class="break-all text-xs text-content-muted" data-testid="approval-origin">
+          {origin}
+        </p>
+      </div>
+    </header>
+  )
+}
 
 type ApprovalLayoutProps = {
   origin: string
@@ -26,8 +78,8 @@ type ApprovalLayoutProps = {
 }
 
 // Every request names the site that sent it, from Chrome's own record of the page, in full: a
-// long name can hide the domain that owns it at its end. Approve acts once the window has settled
-// and while the end of the request is on screen; Reject always does.
+// long name can hide the domain that owns it at its end. Approve acts while the end of the
+// request is on screen.
 export function ApprovalLayout({
   origin,
   originLabel = 'Portal',
@@ -46,8 +98,11 @@ export function ApprovalLayout({
 }: ApprovalLayoutProps) {
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const settledWindow = useSettledWindow()
   const reviewEnd = useReviewEnd()
+  const canApprove = !working && ready && problem === null && walletId !== null
+  const { allowsClick, ...pressHandlers } = useApprovalPress(canApprove, () => {
+    setError(`The window moved or changed size. Click ${approveLabel} again to approve.`)
+  })
   const asksToScroll = approveLabel !== null && problem === null && !working && !reviewEnd.shown
 
   async function run(action: () => Promise<void>) {
@@ -82,38 +137,13 @@ export function ApprovalLayout({
             </dd>
           </dl>
         </header>
-      ) : walletName ? (
-        <>
-          <div class="flex h-11.5 shrink-0 items-center justify-between gap-2.5 border-b border-line px-4">
-            <div class="flex min-w-0 items-center gap-2.5">
-              <SaffronMark size={22} />
-              <span
-                class="min-w-0 truncate text-[15px] font-semibold"
-                title={walletName}
-                data-testid="approval-wallet"
-              >
-                {walletName}
-              </span>
-            </div>
-            {headerBadge && <Badge>{headerBadge}</Badge>}
-          </div>
-          <header class="shrink-0 px-4 pt-3 pb-1.5">
-            <h1 class="text-[17px] leading-snug font-semibold tracking-tight">{title}</h1>
-            <p class="mt-0.5 break-all text-xs text-content-muted" data-testid="approval-origin">
-              {origin}
-            </p>
-          </header>
-        </>
       ) : (
-        <header class="flex shrink-0 items-center gap-3 px-4 pt-4 pb-2">
-          <SaffronMark size={24} />
-          <div class="min-w-0">
-            <h1 class="text-base font-semibold">{title}</h1>
-            <p class="break-all text-xs text-content-muted" data-testid="approval-origin">
-              {origin}
-            </p>
-          </div>
-        </header>
+        <ApprovalHeader
+          origin={origin}
+          title={title}
+          {...(walletName ? { walletName } : {})}
+          {...(headerBadge ? { headerBadge } : {})}
+        />
       )}
       <main
         ref={reviewEnd.area}
@@ -151,14 +181,12 @@ export function ApprovalLayout({
           {approveLabel && (
             <Button
               loading={working}
-              disabled={working || !ready || problem !== null || walletId === null}
-              aria-disabled={!settledWindow.settled || !reviewEnd.shown}
+              disabled={!canApprove}
+              aria-disabled={!reviewEnd.shown}
               aria-describedby={asksToScroll ? 'approval-scroll' : undefined}
-              // A click never focuses it, so a refused one can't leave a key on it: only Tab can,
-              // which starts the wait again.
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
-                if (!walletId || !settledWindow.allowsPress() || !reviewEnd.allowsPress()) return
+              {...pressHandlers}
+              onClick={(event) => {
+                if (!walletId || !reviewEnd.allowsPress() || !allowsClick(event)) return
 
                 run(() => actions.approve(walletId))
               }}

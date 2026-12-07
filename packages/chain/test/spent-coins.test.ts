@@ -156,4 +156,47 @@ describe('unspent wallet coins', () => {
       { txid: coinbase, vout: 0, value: 20_000n, address: own, confirmations: 0 },
     ])
   })
+
+  it('starts ord output reads without waiting for tipHeight to resolve', async () => {
+    let resolveTip: (height: number) => void = () => undefined
+    const tipHeight = new Promise<number>((resolve) => {
+      resolveTip = resolve
+    })
+    let resolveOrd: (outpoints: string[]) => void = () => undefined
+    const ordStarted = new Promise<string[]>((resolve) => {
+      resolveOrd = resolve
+    })
+    const esplora = {
+      transaction: async () => ({
+        txid: funding,
+        isCoinbase: false,
+        blockHeight: 100,
+        blockHash: '11'.repeat(32),
+        blockTime: 1_700_000_000,
+        virtualSize: 150,
+        inputs: [],
+        outputs: [{ address: own, value: 50_000n }],
+      }),
+      outputSpenders: async (outpoints: string[]) =>
+        new Map(outpoints.map((outpoint) => [outpoint, null])),
+    } as unknown as EsploraClient
+    const ord = {
+      outputs: async (outpoints: string[]) => {
+        resolveOrd(outpoints)
+
+        return outpoints.map((outpoint) => ({ outpoint, indexed: true, inscriptions: [] }))
+      },
+    } as unknown as OrdClient
+
+    const reading = unspentWalletCoins({ esplora, ord }, [`${funding}:0`], {
+      coinAddress: (address) => (address === own ? ownAddress : null),
+      tipHeight,
+      readsLockStarts: false,
+      network: networks.regtest,
+    })
+
+    expect(await ordStarted).toEqual([`${funding}:0`])
+    resolveTip(104)
+    expect(await reading).toMatchObject([{ txid: funding, vout: 0, confirmations: 5 }])
+  })
 })

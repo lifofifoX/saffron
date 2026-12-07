@@ -19,7 +19,7 @@ import { ledgerListingNotice, ledgerPsbtPassMessage } from '../../format/ledger'
 import { firstOutputCount, useFirstRows } from '../../hooks/first-rows'
 import { signPsbtsOnLedger } from '../../ledger/ledger-device'
 import type { ApprovalActions } from './approval-app'
-import { ApprovalInscriptionList } from './approval-inscriptions'
+import { ApprovalInscriptionList, eagerApprovalThumbnails } from './approval-inscriptions'
 import { ApprovalLayout, Section } from './approval-layout'
 import { signOnLedgerLabel, useLedgerStep } from './ledger-step'
 import { OutputRow, ownLabelOf } from './output-address'
@@ -45,6 +45,10 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
     await actions.approve(walletId, { ledger: signatures })
   }
 
+  const allListings =
+    view.psbts.length > 0 && view.psbts.every((psbt) => psbt.commitment === 'listing')
+  let remainingEager = eagerApprovalThumbnails
+
   return (
     <ApprovalLayout
       origin={view.origin}
@@ -54,49 +58,59 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
       walletName={view.walletName}
       status={ledgerStep.step}
       actions={{ ...actions, approve }}
+      {...(allListings ? { headerBadge: 'Listing' } : {})}
     >
       {several && <Summary psbts={view.psbts} layout={view.layout} />}
       {specialSighashOnLedger && <Notice tone="warning">{ledgerListingNotice}</Notice>}
-      {view.psbts.map((psbt, position) => (
-        // Two PSBTs can share a txid, and a window's PSBTs never move.
-        <div key={position} class="flex flex-col gap-3" data-testid="approval-psbt">
-          {several && (
-            <div class="flex items-center justify-between gap-2">
-              <h2 class="text-sm font-semibold">PSBT {position + 1}</h2>
-              <Badge tone={psbt.commitment === 'partial' ? 'warning' : 'neutral'}>
-                {commitmentLabelOf(psbt.commitment)}
-              </Badge>
-            </div>
-          )}
-          {psbt.commitment === 'listing' ? (
-            <>
-              <Warnings warnings={psbt.ownNotices} />
-              <Warnings warnings={psbt.otherNotices} />
-              <OwnInscriptionLists psbts={[psbt]} />
-              <ListingDetails psbt={psbt} layout={view.layout} />
-            </>
-          ) : (
-            <TransactionDetails psbt={psbt} layout={view.layout} />
-          )}
-          {psbt.batchInputSources && (
-            <details>
-              <summary class="cursor-pointer text-sm font-medium">Transaction inputs</summary>
-              <p class="text-xs text-content-muted">
-                {psbt.batchInputSources
-                  .map(
-                    ({ psbt, outputs }) =>
-                      `${outputs} ${outputs === 1 ? 'output' : 'outputs'} from PSBT ${psbt}`,
-                  )
-                  .join(', ')}
-              </p>
-              <InputRows inputs={psbt.inputs} txid={psbt.txid} />
-              <p class="text-xs text-content-muted">
-                Unconfirmed outputs may contain unindexed inscriptions or runes.
-              </p>
-            </details>
-          )}
-        </div>
-      ))}
+      {view.psbts.map((psbt, position) => {
+        const listedThumbnails =
+          psbt.commitment === 'listing'
+            ? psbt.listings.reduce((sum, item) => sum + item.inscriptions.length, 0)
+            : 0
+        const eagerForPsbt = Math.min(remainingEager, listedThumbnails)
+        remainingEager -= eagerForPsbt
+
+        return (
+          // Two PSBTs can share a txid, and a window's PSBTs never move.
+          <div key={position} class="flex flex-col gap-3" data-testid="approval-psbt">
+            {several && (
+              <div class="flex items-center justify-between gap-2">
+                <h2 class="text-sm font-semibold">PSBT {position + 1}</h2>
+                <Badge tone={psbt.commitment === 'partial' ? 'warning' : 'neutral'}>
+                  {commitmentLabelOf(psbt.commitment)}
+                </Badge>
+              </div>
+            )}
+            {psbt.commitment === 'listing' ? (
+              <>
+                <Warnings warnings={psbt.ownNotices} />
+                <Warnings warnings={psbt.otherNotices} />
+                <OwnInscriptionLists psbts={[psbt]} />
+                <ListingDetails psbt={psbt} layout={view.layout} eagerCount={eagerForPsbt} />
+              </>
+            ) : (
+              <TransactionDetails psbt={psbt} layout={view.layout} />
+            )}
+            {psbt.batchInputSources && (
+              <details>
+                <summary class="cursor-pointer text-sm font-medium">Transaction inputs</summary>
+                <p class="text-xs text-content-muted">
+                  {psbt.batchInputSources
+                    .map(
+                      ({ psbt, outputs }) =>
+                        `${outputs} ${outputs === 1 ? 'output' : 'outputs'} from PSBT ${psbt}`,
+                    )
+                    .join(', ')}
+                </p>
+                <InputRows inputs={psbt.inputs} txid={psbt.txid} />
+                <p class="text-xs text-content-muted">
+                  Unconfirmed outputs may contain unindexed inscriptions or runes.
+                </p>
+              </details>
+            )}
+          </div>
+        )
+      })}
     </ApprovalLayout>
   )
 }
@@ -229,45 +243,53 @@ function listedTitle(inscriptionCount: number): string {
 
 // A site sizes what a PSBT lists and sends, so its warnings, and a whole transaction's cost, come
 // before those lists: first those about the wallet's own coins, then the few about others'.
-function ListingDetails({ psbt, layout }: DetailsProps) {
+function ListingDetails({ psbt, layout, eagerCount = 0 }: DetailsProps & { eagerCount?: number }) {
+  let remainingEager = eagerCount
+
   return (
     <>
-      {psbt.listings.map((listing) => (
-        <div key={listing.outpoint} class="flex flex-col gap-3">
-          <Section label="Lists">
-            <div
-              class={`flex flex-col gap-2.5 px-3.5 py-3 text-xs ${groupClass}`}
-              data-testid="approval-listing"
-            >
-              <p class="flex justify-between gap-3">
-                <span class="min-w-0 font-medium text-content-muted">
-                  {listedTitle(listing.inscriptionCount)}
-                </span>
-                <span class="shrink-0 font-medium tabular-nums">
-                  {formatBitcoin(BigInt(listing.value))} BTC
-                </span>
+      {psbt.listings.map((listing) => {
+        const eagerForCoin = Math.min(remainingEager, listing.inscriptions.length)
+        remainingEager -= eagerForCoin
+
+        return (
+          <div key={listing.outpoint} class="flex flex-col gap-3">
+            <Section label="Lists">
+              <div
+                class={`flex flex-col gap-2.5 px-3.5 py-3 text-xs ${groupClass}`}
+                data-testid="approval-listing"
+              >
+                <p class="flex justify-between gap-3">
+                  <span class="min-w-0 font-medium text-content-muted">
+                    {listedTitle(listing.inscriptionCount)}
+                  </span>
+                  <span class="shrink-0 font-medium tabular-nums">
+                    {formatBitcoin(BigInt(listing.value))} BTC
+                  </span>
+                </p>
+                {listing.inscriptionCount > 0 && (
+                  <ApprovalInscriptionList
+                    inscriptions={listing.inscriptions}
+                    count={listing.inscriptionCount}
+                    size="small"
+                    eagerCount={eagerForCoin}
+                  />
+                )}
+              </div>
+            </Section>
+            <Section label="For">
+              <ul class={groupClass} data-testid="approval-listing-payment">
+                <OutputRow output={listing.payment} layout={layout} />
+              </ul>
+              <p class="text-xs text-content-muted">
+                Anyone can take it by paying this, until it moves.
+                {psbt.commitment === 'partial' &&
+                  ' The sale can go through even if the other proposed payments never happen.'}
               </p>
-              {listing.inscriptionCount > 0 && (
-                <ApprovalInscriptionList
-                  inscriptions={listing.inscriptions}
-                  count={listing.inscriptionCount}
-                  size="small"
-                />
-              )}
-            </div>
-          </Section>
-          <Section label="For">
-            <ul class={groupClass} data-testid="approval-listing-payment">
-              <OutputRow output={listing.payment} layout={layout} />
-            </ul>
-            <p class="text-xs text-content-muted">
-              Anyone can take it by paying this, until it moves.
-              {psbt.commitment === 'partial' &&
-                ' The sale can go through even if the other proposed payments never happen.'}
-            </p>
-          </Section>
-        </div>
-      ))}
+            </Section>
+          </div>
+        )
+      })}
     </>
   )
 }

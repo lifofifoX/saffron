@@ -72,15 +72,16 @@ async function walletCoinsAt(
   { coinAddress, tipHeight, readsLockStarts, network }: UnspentCoinOptions,
 ): Promise<WalletUtxo[]> {
   const fundingTxids = [...new Set(outpoints.map((outpoint) => outpoint.split(':')[0] ?? ''))]
-  // The tip joins the first await, so a read of it that fails is never left unheard.
-  const [fundingAnswers, height] = await Promise.all([
-    mapWithConcurrency(
-      fundingTxids,
-      requestConcurrency,
-      async (txid) => [txid, await esplora.transaction(txid)] as const,
-    ),
-    tipHeight,
-  ])
+  const tip = Promise.resolve(tipHeight)
+
+  // Keep a tip read that rejects while funding transactions are still loading from going unheard.
+  tip.catch(() => undefined)
+
+  const fundingAnswers = await mapWithConcurrency(
+    fundingTxids,
+    requestConcurrency,
+    async (txid) => [txid, await esplora.transaction(txid)] as const,
+  )
   const fundings = new Map(fundingAnswers)
   const found = outpoints.flatMap((outpoint) => {
     const [txid = '', position = ''] = outpoint.split(':')
@@ -102,12 +103,13 @@ async function walletCoinsAt(
   const blockHashes = found.flatMap(({ funding }) =>
     funding.blockHash === null ? [] : [funding.blockHash],
   )
-  const [answers, lockStarts] = await Promise.all([
+  const [answers, lockStarts, height] = await Promise.all([
     readCoinAssets(
       ord,
       found.map(({ utxo }) => utxo),
     ),
     readsLockStarts ? lockStartTimes(esplora, blockHashes) : new Map<string, number>(),
+    tip,
   ])
 
   return found.map(({ funding, address, utxo }, position) =>

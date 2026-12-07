@@ -51,13 +51,18 @@ export function CopyableInscriptionId({ id, compact = false }: { id: string; com
   )
 }
 
+// Above-the-fold approval thumbnails skip IntersectionObserver so their content fetches right away.
+export const eagerApprovalThumbnails = 4
+
 // Sandboxed inscription preview when ord gave its content URL and type, else Saffron's number mark.
 export function ApprovalInscriptionThumb({
   inscription,
   size = 'medium',
+  eager = false,
 }: {
   inscription: InscriptionName
   size?: ThumbSize
+  eager?: boolean
 }) {
   const tileSize = thumbTileSize[size]
 
@@ -66,6 +71,7 @@ export function ApprovalInscriptionThumb({
       {inscription.contentUrl && inscription.contentType ? (
         <InscriptionIcon
           key={inscription.id}
+          eager={eager}
           inscription={{
             id: inscription.id,
             number: inscription.number,
@@ -85,6 +91,7 @@ type ApprovalInscriptionCardProps = {
   subtext?: ComponentChildren
   size?: ThumbSize
   idLabel?: string
+  eager?: boolean
 }
 
 export function ApprovalInscriptionCard({
@@ -92,11 +99,12 @@ export function ApprovalInscriptionCard({
   subtext,
   size = 'medium',
   idLabel,
+  eager = false,
 }: ApprovalInscriptionCardProps) {
   return (
     <div class="flex flex-col gap-2.5">
       <div class="flex items-center gap-3">
-        <ApprovalInscriptionThumb inscription={inscription} size={size} />
+        <ApprovalInscriptionThumb inscription={inscription} size={size} eager={eager} />
         <div class="flex min-w-0 flex-1 flex-col gap-0.5">
           <span
             class={
@@ -122,6 +130,7 @@ type ApprovalInscriptionListProps = {
   inscriptions: readonly InscriptionName[]
   count: number
   size?: ThumbSize
+  eagerCount?: number
   testId?: string
 }
 
@@ -129,14 +138,20 @@ export function ApprovalInscriptionList({
   inscriptions,
   count,
   size = 'small',
+  eagerCount = 0,
   testId,
 }: ApprovalInscriptionListProps) {
   const more = count - inscriptions.length
 
   return (
     <div class="flex flex-col gap-2.5" data-testid={testId}>
-      {inscriptions.map((inscription) => (
-        <ApprovalInscriptionCard key={inscription.id} inscription={inscription} size={size} />
+      {inscriptions.map((inscription, index) => (
+        <ApprovalInscriptionCard
+          key={inscription.id}
+          inscription={inscription}
+          size={size}
+          eager={index < eagerCount}
+        />
       ))}
       {more > 0 && <span class="text-xs text-content-muted">{moreInscriptionsMessage(more)}</span>}
     </div>

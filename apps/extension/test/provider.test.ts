@@ -312,8 +312,10 @@ describe('addMiniscriptWallet', () => {
   it('shows why a wallet cannot be added', async () => {
     const descriptor = await recoveryDescriptor()
     const added = call('addMiniscriptWallet', { network: 'regtest', wallet: descriptor })
+    const firstId = await waitingRequest()
 
-    await approve(await waitingRequest(), { walletId: parentWalletId })
+    await approvalView(firstId)
+    await approve(firstId, { walletId: parentWalletId })
     await added
 
     const again = call('addMiniscriptWallet', { network: 'regtest', wallet: descriptor })
@@ -406,8 +408,10 @@ describe('addMiniscriptWallet', () => {
       { network: 'regtest', wallet: descriptor, inviteLink },
       portalUrl,
     )
+    const inviteId = await waitingRequest()
 
-    await approve(await waitingRequest(), { walletId: parentWalletId })
+    await approvalView(inviteId)
+    await approve(inviteId, { walletId: parentWalletId })
     await answer
 
     expect(await requireActiveWallet()).toMatchObject({ kind: 'miniscript', inviteLink })

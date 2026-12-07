@@ -5,7 +5,12 @@ import { useLayoutEffect, useState } from 'preact/hooks'
 import { browser } from 'wxt/browser'
 import { OperationError } from '../../../messaging/client'
 import { approvalPortName } from '../../../provider/provider-messages'
-import type { ApprovalOptions, ApprovalView } from '../../../shared/approval-types'
+import {
+  type ApprovalOptions,
+  type ApprovalView,
+  type ApprovalViewHint,
+  approvalViewHints,
+} from '../../../shared/approval-types'
 import { watchLock } from '../../session/lock'
 import { watchUserActivity } from '../../session/user-activity'
 import {
@@ -85,10 +90,14 @@ function loadApprovalScreen(
 function LazyApprovalView({
   view,
   origin,
+  walletName,
+  hint,
   actions,
 }: {
   view: ApprovalView
   origin: string
+  walletName?: string
+  hint?: ApprovalViewHint | null
   actions: ApprovalActions
 }) {
   const [Component, setComponent] = useState<ComponentType<ApprovalScreenProps> | null>(
@@ -132,7 +141,17 @@ function LazyApprovalView({
     )
   }
 
-  if (!Component) return <LoadingApproval origin={origin} reject={actions.reject} />
+  if (!Component) {
+    return (
+      <LoadingApproval
+        origin={origin}
+        kind={view.kind}
+        hint={hint ?? null}
+        reject={actions.reject}
+        {...(walletName ? { walletName } : {})}
+      />
+    )
+  }
 
   return <Component view={view} actions={actions} />
 }
@@ -141,28 +160,34 @@ function isApprovalKind(value: string | null | undefined): value is ApprovalView
   return typeof value === 'string' && Object.hasOwn(approvalLoaders, value)
 }
 
+export function preloadApprovalScreen(kind: string | null | undefined): void {
+  if (isApprovalKind(kind)) loadApprovalScreen(kind).catch(() => undefined)
+}
+
 // origin: the site that asked, from the service worker, shown while the view loads.
 export function ApprovalApp({
   requestId,
   origin,
   initialKind,
+  initialHint,
 }: {
   requestId: string
   origin: string
   initialKind?: string | null
+  initialHint?: string | null
 }) {
   const view = useSignal<ApprovalView | null>(null)
   const failure = useSignal<string | null>(null)
   const state = appState.value
   const unlocked = Boolean(state?.vault.unlocked)
+  const loadingKind = isApprovalKind(initialKind) ? initialKind : null
+  const loadingHint = approvalViewHints.find((hint) => hint === initialHint) ?? null
 
   // Both loads start as the window mounts and as the state lands, not a paint later, which an
   // effect waits for: a view asked for as the window opened is drawn by the first paint it can be.
   useLayoutEffect(() => {
     setLoadsSnapshots(false)
-    if (isApprovalKind(initialKind)) {
-      loadApprovalScreen(initialKind).catch(() => undefined)
-    }
+    preloadApprovalScreen(initialKind)
     const stopLockWatch = watchLock()
     watchUserActivity()
     refreshAppState().catch((error) => {
@@ -266,11 +291,22 @@ export function ApprovalApp({
 
   if (!unlocked) return <UnlockScreen offersReset={false} />
 
+  const activeWalletName = state.wallets.find((wallet) => wallet.id === state.activeWalletId)?.name
   const reject = async (pauseSite = false) => {
     await perform('approval.reject', { requestId, pauseSite })
   }
-
-  if (!view.value) return <LoadingApproval origin={origin} reject={reject} />
+  const loadedView = view.value
+  if (!loadedView) {
+    return (
+      <LoadingApproval
+        origin={origin}
+        kind={loadingKind}
+        hint={loadingHint}
+        reject={reject}
+        {...(activeWalletName ? { walletName: activeWalletName } : {})}
+      />
+    )
+  }
 
   const actions: ApprovalActions = {
     approve: async (walletId, options = {}) => {
@@ -289,6 +325,13 @@ export function ApprovalApp({
   }
 
   return (
-    <LazyApprovalView key={view.value.kind} view={view.value} origin={origin} actions={actions} />
+    <LazyApprovalView
+      key={loadedView.kind}
+      view={loadedView}
+      origin={origin}
+      hint={loadingHint}
+      actions={actions}
+      {...(activeWalletName ? { walletName: activeWalletName } : {})}
+    />
   )
 }

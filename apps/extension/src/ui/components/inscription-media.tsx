@@ -34,6 +34,7 @@ type InscriptionFrameProps = {
   url: string
   rendering: SandboxContent['rendering']
   variant: InscriptionVariant
+  eager?: boolean
   onFailure: () => void
 }
 
@@ -140,7 +141,13 @@ export function InscriptionMedia({ inscription, variant }: InscriptionMediaProps
 }
 
 // A coin row's square: the image itself, else what kind of content it is.
-export function InscriptionIcon({ inscription }: { inscription: ThumbnailInscription }) {
+export function InscriptionIcon({
+  inscription,
+  eager = false,
+}: {
+  inscription: ThumbnailInscription
+  eager?: boolean
+}) {
   const [failed, setFailed] = useLoadFailure()
   const rendering = contentRendering(inscription.contentType)
   const mark = (
@@ -156,6 +163,7 @@ export function InscriptionIcon({ inscription }: { inscription: ThumbnailInscrip
       url={inscription.contentUrl}
       rendering={rendering}
       variant="icon"
+      eager={eager}
       onFailure={() => setFailed(true)}
     />
   )
@@ -191,7 +199,7 @@ function actioned(media: ComponentChild, label: string, onClick: () => void) {
 const noopLookAgain = () => undefined
 
 function InscriptionFrame(props: InscriptionFrameProps) {
-  if (props.variant === 'full') {
+  if (props.variant === 'full' || props.eager) {
     return (
       <span class="block size-full">
         <NearSandboxFrame {...props} lookAgain={noopLookAgain} />

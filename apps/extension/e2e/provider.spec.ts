@@ -160,15 +160,24 @@ test('a site finds Saffron, connects once approved, reads the wallet and hears c
 
   const ordinalsAddress = (await connect.getByTestId('approval-account').textContent()) ?? ''
 
-  // Another extension could move the window so Connect sits under a click meant for the page, so
-  // once it has moved a click that follows at once does nothing.
+  // After the ready window moves, a double-click leaves the site disconnected.
+  // A new click at the same spot connects.
   const connectButton = connect.getByRole('button', { name: 'Connect', exact: true })
+  const clickInPlace = async (clickCount: number) => {
+    await connect.mouse.down({ clickCount })
+    await connect.mouse.up({ clickCount })
+  }
 
   await expect(connectButton).toBeEnabled()
+  await connectButton.hover()
+  const originalX = await connect.evaluate(() => window.screenX)
   await moveWindow(connect)
-  await connectButton.click({ force: true })
-  await expect(connect.waitForEvent('close', { timeout: 2_000 })).rejects.toThrow()
-  await Promise.all([connect.waitForEvent('close'), approveIn(connect, 'Connect')])
+  await connect.waitForFunction((x) => window.screenX !== x, originalX)
+  await clickInPlace(1)
+  await clickInPlace(2)
+  await expect(dapp.getByTestId('result-requestAccounts')).toBeEmpty()
+  await expect(connectButton).toBeEnabled()
+  await Promise.all([connect.waitForEvent('close'), clickInPlace(1)])
   expect(await outcomeOf(dapp, 'requestAccounts')).toEqual({ result: [ordinalsAddress] })
   expect(await callDapp(dapp, 'getWalletInfo')).toEqual({
     result: { kind: 'recovery-phrase', policy: null },
@@ -552,7 +561,7 @@ test('a connected site sends, signs several PSBTs and broadcasts once approved',
 
   await expect(signing.getByRole('heading', { name: 'Sign 2 PSBTs' })).toBeVisible()
   // Two PSBTs and what they take in all are taller than the window, so Sign acts only while its
-  // end is on screen: once the window settled, back at its top, a click does nothing.
+  // end is on screen. Scrolling back to the top disables it again.
   const sign = signing.getByRole('button', { name: 'Sign', exact: true })
 
   await expect(signing.getByText(scrollToEndMessage('approve'))).toBeVisible()

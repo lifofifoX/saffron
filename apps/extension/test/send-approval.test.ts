@@ -3,9 +3,8 @@ import { act } from 'preact/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import type { SendPreview } from '../src/shared/wallet-types'
-import { settleMilliseconds } from '../src/ui/hooks/settled-window'
 import { SendApproval } from '../src/ui/pages/approve/send-approval'
-import { buttonNamed, inputEvent, screen, serve, show } from './popup-render'
+import { buttonNamed, click, inputEvent, screen, serve, show } from './popup-render'
 
 const noAction = async () => undefined
 const secret = '07'.repeat(32)
@@ -39,12 +38,10 @@ function sendButton(): Element | undefined {
 beforeEach(() => {
   fakeBrowser.reset()
   serve(() => 'hold')
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 })
 
 afterEach(async () => {
   await show(null)
-  vi.useRealTimers()
 })
 
 describe("a miniscript wallet's send window", () => {
@@ -94,11 +91,7 @@ describe("a miniscript wallet's send window", () => {
 
     expect(sendButton()?.hasAttribute('disabled')).toBe(false)
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(settleMilliseconds)
-      window.dispatchEvent(new window.Event('pointerdown'))
-      sendButton()?.dispatchEvent(new window.Event('click'))
-    })
+    await click(sendButton())
 
     expect(approve).toHaveBeenCalledWith('vault', {
       recipientChecked: false,

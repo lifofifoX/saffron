@@ -142,6 +142,11 @@ export type ApprovalPsbt = {
   otherNotices: string[] // about the coins of the other inputs
 }
 
+// Non-authoritative loading hint so the approval window mirrors the incoming layout before its
+// chain read returns.
+export const approvalViewHints = ['listing', 'listing-batch', 'purchase'] as const
+export type ApprovalViewHint = (typeof approvalViewHints)[number]
+
 export type ApprovalView =
   | {
       kind: 'portal-sign-in'

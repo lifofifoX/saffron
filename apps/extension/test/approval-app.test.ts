@@ -10,6 +10,7 @@ import { askForApprovalView, cancelAskedApprovalView } from '../src/ui/pages/app
 import { appState } from '../src/ui/stores/app'
 import { cancelAskedAppState } from '../src/ui/stores/early-state'
 import {
+  buttonNamed,
   menuItemNamed,
   remoteWalletState,
   screen,
@@ -107,6 +108,154 @@ describe('an approval window loading its view', () => {
       }),
     )
   })
+
+  it('pins the active wallet bar, Listing badge and skeleton cards for a listing hint', async () => {
+    const state = remoteWalletState()
+    serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+
+      return 'hold'
+    })
+
+    appState.value = { ...state, snapshot: null }
+    await show(
+      h(ApprovalApp, {
+        requestId: 'request',
+        origin: 'https://ord.net',
+        initialKind: 'market-package',
+        initialHint: 'listing',
+      }),
+    )
+    await settle()
+
+    expect(screen().querySelector('[data-testid="approval-wallet"]')?.textContent).toBe('first')
+    expect(screen().querySelector('h1')?.textContent).toBe('Reviewing listing')
+    expect(screen().textContent).toContain('Listing')
+    expect(screen().querySelector('[data-testid="approval-origin"]')?.textContent).toBe(
+      'https://ord.net',
+    )
+    const loading = screen().querySelector('[data-testid="approval-loading"]')
+    expect(loading).not.toBeNull()
+    expect(loading?.getAttribute('role')).toBe('status')
+    expect(loading?.hasAttribute('aria-busy')).toBe(false)
+    expect(
+      [...(loading?.querySelectorAll('[data-loading-section]') ?? [])].map((node) =>
+        node.getAttribute('data-loading-section'),
+      ),
+    ).toEqual(['payout', 'asset'])
+    expect(buttonNamed('Sign listing')).toBeUndefined()
+  })
+
+  it.each([
+    ['listing', ['asset', 'payout']],
+    ['listing-batch', ['summary', 'asset', 'payout']],
+  ] as const)('matches the direct PSBT review section order for %s', async (hint, sections) => {
+    const state = remoteWalletState()
+    serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+      return 'hold'
+    })
+
+    appState.value = { ...state, snapshot: null }
+    await show(
+      h(ApprovalApp, {
+        requestId: 'request-psbt',
+        origin: 'https://ord.net',
+        initialKind: 'sign-psbt',
+        initialHint: hint,
+      }),
+    )
+    await settle()
+    expect(
+      [...screen().querySelectorAll('[data-testid="approval-loading"] [data-loading-section]')].map(
+        (node) => node.getAttribute('data-loading-section'),
+      ),
+    ).toEqual(sections)
+  })
+
+  it('ignores a press held from loading and accepts the next stationary click on Sign listing', async () => {
+    const listingView = {
+      kind: 'market-package' as const,
+      operation: 'listing' as const,
+      warnings: [],
+      origin: 'https://ord.net',
+      network: 'regtest' as const,
+      walletId: 'first',
+      walletName: 'Main',
+      assets: [
+        {
+          sellingWallet: null,
+          outpoint: `${'ab'.repeat(32)}:0`,
+          address: 'bcrt1pordinals',
+          value: '546',
+          inscriptions: [{ id: `${'ab'.repeat(32)}i0`, number: 42 }],
+        },
+      ],
+      payouts: [{ address: 'bcrt1qpayout', value: '50000' }],
+      outputs: [],
+      walletsPastRestoreWindow: [],
+      fee: '0',
+      feeRate: 0,
+      leaving: '0',
+      problem: null,
+    }
+
+    const state = remoteWalletState()
+    const { held, requests } = serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+      if (request.operation === 'approval.approve') return { ok: true, result: null }
+      return 'hold'
+    })
+
+    appState.value = { ...state, snapshot: null }
+    await show(
+      h(ApprovalApp, {
+        requestId: 'request',
+        origin: 'https://ord.net',
+        initialKind: 'market-package',
+        initialHint: 'listing',
+      }),
+    )
+    await vi.dynamicImportSettled()
+    await settle()
+
+    // Press while the review is still loading. Freeze the clock for the entire transition.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    expect(buttonNamed('Sign listing')).toBeUndefined()
+    const pointer = { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0 }
+    await act(async () => {
+      const shell = screen().querySelector('[data-testid="approval-loading"]')
+      if (!shell) throw new Error('Missing listing placeholder')
+      shell.dispatchEvent(
+        Object.assign(new window.Event('pointerdown', { bubbles: true }), pointer),
+      )
+      held
+        .find(({ request }) => request.operation === 'approval.view')
+        ?.respond({
+          ok: true,
+          result: listingView,
+        })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    const sign = buttonNamed('Sign listing')
+    if (!sign) throw new Error('Missing Sign listing button')
+    expect(sign.hasAttribute('disabled')).toBe(false)
+    expect(sign.getAttribute('aria-disabled')).not.toBe('true')
+    await act(() => {
+      sign.dispatchEvent(Object.assign(new window.Event('pointerup'), pointer))
+      sign.dispatchEvent(Object.assign(new window.Event('click'), pointer, { detail: 1 }))
+    })
+    expect(requests.filter(({ operation }) => operation === 'approval.approve')).toHaveLength(0)
+
+    await act(async () => {
+      sign.dispatchEvent(Object.assign(new window.Event('pointerdown'), pointer))
+      sign.dispatchEvent(Object.assign(new window.Event('pointerup'), pointer))
+      sign.dispatchEvent(Object.assign(new window.Event('click'), pointer, { detail: 1 }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(requests.filter(({ operation }) => operation === 'approval.approve')).toHaveLength(1)
+  })
 })
 
 describe('a locked approval window', () => {
@@ -187,6 +336,37 @@ describe('prefetched approval views', () => {
     account: 'bcrt1qaccount',
     problem: null,
   }
+
+  it('replaces an already shown view after a lock and unlock', async () => {
+    let state = remoteWalletState()
+    let view = connectView
+    const { requests } = serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+      if (request.operation === 'approval.view') return { ok: true, result: view }
+      return 'hold'
+    })
+    await fakeBrowser.storage.session.set({ [sessionKeys.dataKey]: 'key' })
+    appState.value = { ...state, snapshot: null }
+    await show(h(ApprovalApp, { requestId: 'request', origin: connectView.origin }))
+    await vi.dynamicImportSettled()
+    await settle()
+    expect(buttonNamed('Connect')).toBeDefined()
+
+    state = lockedState()
+    await fakeBrowser.storage.session.remove(sessionKeys.dataKey)
+    await settle()
+    expect(buttonNamed('Connect')).toBeUndefined()
+    expect(screen().textContent).toContain('Welcome back')
+
+    view = { ...connectView, account: 'bcrt1qnextaccount' }
+    state = remoteWalletState()
+    await fakeBrowser.storage.session.set({ [sessionKeys.dataKey]: 'next-key' })
+    await settle()
+    expect(screen().querySelector('[data-testid="approval-account"]')?.textContent).toBe(
+      view.account,
+    )
+    expect(requests.filter(({ operation }) => operation === 'approval.view')).toHaveLength(2)
+  })
 
   it('reuses a view asked for before mount without calling approval.view twice', async () => {
     const state = remoteWalletState()

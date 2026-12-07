@@ -10,12 +10,21 @@ import type {
   LedgerSignatures,
 } from '../src/shared/approval-types'
 import { firstOutputCount } from '../src/ui/hooks/first-rows'
-import { settleMilliseconds } from '../src/ui/hooks/settled-window'
 import { signPsbtsOnLedger } from '../src/ui/ledger/ledger-device'
 import type { ApprovalActions } from '../src/ui/pages/approve/approval-app'
+import { eagerApprovalThumbnails } from '../src/ui/pages/approve/approval-inscriptions'
 import { MarketApproval } from '../src/ui/pages/approve/market-approval'
 import { PsbtApproval } from '../src/ui/pages/approve/psbt-approval'
-import { buttonNamed, click, noticesIn, positionOf, screen, serve, show } from './popup-render'
+import {
+  buttonNamed,
+  click,
+  mountBelowTheFold,
+  noticesIn,
+  positionOf,
+  screen,
+  serve,
+  show,
+} from './popup-render'
 
 vi.mock('../src/ui/ledger/ledger-device', () => ({ signPsbtsOnLedger: vi.fn() }))
 
@@ -170,7 +179,6 @@ beforeEach(() => {
 
 afterEach(async () => {
   await show(null)
-  vi.useRealTimers()
 })
 
 describe('a listing’s window', () => {
@@ -671,11 +679,10 @@ describe('a window of several PSBTs', () => {
 
 describe('a Ledger wallet’s window', () => {
   it('signs on the Ledger, saying which pass it is on, then approves with the signatures', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-
     const passDone = Promise.withResolvers<void>()
+    const approved = Promise.withResolvers<void>()
     const signatures: LedgerSignatures = { kind: 'psbts', psbts: [[]] }
-    const approve = vi.fn(noAction)
+    const approve = vi.fn(async () => approved.resolve())
 
     vi.mocked(signPsbtsOnLedger).mockImplementation(async (_approval, passStarted) => {
       passStarted(0, 'ordinals', 0, 1)
@@ -690,18 +697,14 @@ describe('a Ledger wallet’s window', () => {
       { network: 'regtest', keys: ledgerKeys, psbts: [{ psbtBase64: '', lanes: ['ordinals'] }] },
       approve,
     )
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(settleMilliseconds)
-      window.dispatchEvent(new window.Event('pointerdown'))
-      buttonNamed('Sign on Ledger')?.dispatchEvent(new window.Event('click'))
-    })
+    await click(buttonNamed('Sign on Ledger'))
 
     expect(screen().textContent).toContain('Check the PSBT on your Ledger and approve it')
     expect(approve).not.toHaveBeenCalled()
 
     await act(async () => {
       passDone.resolve()
-      await vi.advanceTimersByTimeAsync(0)
+      await approved.promise
     })
 
     expect(approve).toHaveBeenCalledWith('first', { ledger: signatures })
@@ -709,15 +712,8 @@ describe('a Ledger wallet’s window', () => {
   })
 
   it('starts the device only while the end of the request is on screen', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     vi.mocked(signPsbtsOnLedger).mockReset()
     vi.mocked(signPsbtsOnLedger).mockResolvedValue({ kind: 'psbts', psbts: [[]] })
-
-    const clickSign = () =>
-      act(async () => {
-        window.dispatchEvent(new window.Event('pointerdown'))
-        buttonNamed('Sign on Ledger')?.dispatchEvent(new window.Event('click'))
-      })
 
     await showListings([listing()], [], {
       network: 'regtest',
@@ -731,17 +727,14 @@ describe('a Ledger wallet’s window', () => {
 
     // linkedom lays nothing out, so the request is given a height past its window's.
     Object.assign(area, { scrollHeight: 2_000, clientHeight: 500, scrollTop: 0 })
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(settleMilliseconds)
-    })
-    await clickSign()
+    await click(buttonNamed('Sign on Ledger'))
     expect(signPsbtsOnLedger).not.toHaveBeenCalled()
 
     Object.assign(area, { scrollTop: 1_500 })
     await act(() => {
       area.dispatchEvent(new window.Event('scroll'))
     })
-    await clickSign()
+    await click(buttonNamed('Sign on Ledger'))
     expect(signPsbtsOnLedger).toHaveBeenCalledTimes(1)
   })
 })
@@ -938,5 +931,53 @@ describe('market package reviews', () => {
     expect(section('Inscription')?.textContent).toContain('HTML')
     expect(section('Inscription')?.textContent).not.toContain(single.outpoint)
     expect(noticesIn(screen())).toHaveLength(0)
+  })
+
+  it('eagerly frames only the first four listing thumbnails and leaves the rest lazy', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() => new Promise<Response>(() => undefined))
+
+    mountBelowTheFold(true)
+
+    try {
+      const assets = Array.from({ length: eagerApprovalThumbnails + 2 }, (_, index) => {
+        const id = `${index.toString(16).padStart(64, '0')}i0`
+
+        return {
+          ...asset,
+          outpoint: `${index.toString(16).padStart(64, '0')}:0`,
+          sellingWallet: null,
+          value: '546',
+          inscriptions: [
+            {
+              id,
+              number: index + 1,
+              contentType: 'image/png',
+              contentUrl: `http://ord/content/${id}`,
+            },
+          ],
+        }
+      })
+
+      await showMarket({
+        operation: 'listing',
+        warnings: [],
+        assets,
+        payouts: assets.map(() => ({ address: buyer, value: '10000' })),
+      })
+
+      expect(screen().querySelectorAll('iframe')).toHaveLength(eagerApprovalThumbnails)
+    } finally {
+      mountBelowTheFold(false)
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('shows the Listing header badge when every PSBT in a direct request is a listing', async () => {
+    await showListings([listing()])
+
+    expect(textOf('approval-wallet')).toBe('first')
+    expect(screen().textContent).toContain('Listing')
   })
 })

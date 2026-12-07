@@ -36,22 +36,21 @@ type ListingAccount = {
   addresses: WalletAddresses
   ownAddress: (address: string) => OwnAddress | null
   coinAddress: (address: string) => CoinAddress | null
-  snapshot: WalletSnapshot | null
   clients: ChainClients
 }
 
 // A listing commits only to its own coin and the payment at its index, so its review reads the
 // coins its inputs spend, not the wallet. A coin is the wallet's when nothing spends it and its
-// address is one the account knows.
+// address is one the account knows. The session snapshot is read beside the chain calls so a
+// large snapshot never delays starting Esplora requests.
 async function listingAccount(
   record: WalletRecord,
   network: WalletNetwork,
   trackRead?: TrackChainRead,
 ): Promise<ListingAccount> {
-  const [state, addresses, snapshot, clients] = await Promise.all([
+  const [state, addresses, clients] = await Promise.all([
     loadWalletState(),
     walletAddresses(record, networks[network]),
-    readStorage<WalletSnapshot>('session', sessionKeys.snapshot(record.id, network)),
     chainClients(network, trackRead),
   ])
   const ownAddress = ownAddressesForAccount(addresses, accountStateFor(state, record.id, network))
@@ -59,7 +58,6 @@ async function listingAccount(
   return {
     addresses,
     ownAddress,
-    snapshot,
     clients,
     coinAddress(address) {
       const own = ownAddress(address)
@@ -71,6 +69,13 @@ async function listingAccount(
         : addresses.payment(own.role, own.index)
     },
   }
+}
+
+function readListingSnapshot(
+  record: WalletRecord,
+  network: WalletNetwork,
+): Promise<WalletSnapshot | null> {
+  return readStorage<WalletSnapshot>('session', sessionKeys.snapshot(record.id, network))
 }
 
 // A read that fails failed on the chain, unless Saffron locked meanwhile.
@@ -96,22 +101,28 @@ export async function readListingCoins(
   outpoints: readonly string[],
 ): Promise<CoinsRead> {
   const lockedSince = watchForLock()
-  const { addresses, ownAddress, snapshot, block, utxos } = await withFundingReads(
+  const { addresses, ownAddress, block, utxos, snapshot } = await withFundingReads(
     async (trackRead) => {
-      const account = await listingAccount(record, network, trackRead)
-      const { clients, coinAddress } = account
-      const tip = clients.esplora.tip(network)
-      const [block, utxos] = await Promise.all([
-        tip,
-        unspentWalletCoins(clients, outpoints, {
-          coinAddress,
-          tipHeight: tip.then(({ height }) => height),
-          readsLockStarts: false, // only a miniscript coin's timelocks need them, and it lists nothing
-          network: clients.network,
-        }),
-      ]).catch(chainReadFailure(lockedSince))
+      const snapshotPromise = readListingSnapshot(record, network)
+      const chainWork = (async () => {
+        const account = await listingAccount(record, network, trackRead)
+        const { clients, coinAddress } = account
+        const tip = clients.esplora.tip(network)
+        const [block, utxos] = await Promise.all([
+          tip,
+          unspentWalletCoins(clients, outpoints, {
+            coinAddress,
+            tipHeight: tip.then(({ height }) => height),
+            readsLockStarts: false, // only a miniscript coin's timelocks need them, and it lists nothing
+            network: clients.network,
+          }),
+        ]).catch(chainReadFailure(lockedSince))
 
-      return { ...account, block, utxos }
+        return { ...account, block, utxos }
+      })()
+
+      const [snapshot, read] = await Promise.all([snapshotPromise, chainWork])
+      return { ...read, snapshot }
     },
   )
 
@@ -135,12 +146,17 @@ export async function readMarketListingCoins(
   record: WalletRecord,
   network: WalletNetwork,
   roots: Promise<ReadonlyMap<string, ReadOutput>>,
+  trackRead: TrackChainRead,
 ): Promise<CoinsRead> {
   const lockedSince = watchForLock()
-  const { addresses, coinAddress, snapshot, clients } = await listingAccount(record, network)
-  const [block, read] = await Promise.all([
-    clients.esplora.tip(network).catch(chainReadFailure(lockedSince)),
+  const account = listingAccount(record, network, trackRead)
+  const [{ addresses, coinAddress, clients }, block, read, snapshot] = await Promise.all([
+    account,
+    account.then(({ clients }) =>
+      clients.esplora.tip(network).catch(chainReadFailure(lockedSince)),
+    ),
     roots,
+    readListingSnapshot(record, network),
   ])
 
   await requireListingWallet(record, lockedSince)

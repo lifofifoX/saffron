@@ -1,15 +1,10 @@
 import { createHash, generateKeyPairSync } from 'node:crypto'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const keysDirectory = resolve(import.meta.dirname, '../.keys')
 const privateKeyFile = resolve(keysDirectory, 'manifest-key.pem')
 const publicKeyFile = resolve(keysDirectory, 'manifest-public-key.txt')
-
-if (existsSync(privateKeyFile)) {
-  console.error(`${privateKeyFile} already exists. Delete it only if you want a new extension ID.`)
-  process.exit(1)
-}
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -18,7 +13,17 @@ const { privateKey, publicKey } = generateKeyPairSync('rsa', {
 })
 
 mkdirSync(keysDirectory, { recursive: true, mode: 0o700 })
-writeFileSync(privateKeyFile, privateKey, { mode: 0o600 })
+
+// 'wx' refuses a key that is already there, even one another run wrote while this one made its own.
+try {
+  writeFileSync(privateKeyFile, privateKey, { mode: 0o600, flag: 'wx' })
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+
+  console.error(`${privateKeyFile} already exists. Delete it only if you want a new extension ID.`)
+  process.exit(1)
+}
+
 writeFileSync(publicKeyFile, publicKey.toString('base64'))
 
 console.log(`Extension ID: ${extensionId(publicKey)}`)

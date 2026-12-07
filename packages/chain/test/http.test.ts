@@ -7,6 +7,7 @@ import {
   historyPageSize,
 } from '../src'
 import {
+  joinUrl,
   maximumAnswerBytes,
   readAnswer,
   redirectMessage,
@@ -350,5 +351,22 @@ describe('chain request retries', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     expect(await hex).toBe(transactionHex)
     expect(fetcher.calls).toHaveLength(3)
+  })
+})
+
+describe('joining a URL', () => {
+  it("drops the base's trailing slashes and the path's leading ones", () => {
+    expect(joinUrl('https://ord.example.com//', '//content/abc')).toBe(
+      'https://ord.example.com/content/abc',
+    )
+  })
+
+  // /\/+$/ took about 4 seconds over this run of slashes.
+  it('joins a base holding a long run of slashes without stalling', () => {
+    const baseUrl = `https://ord.example.com${'/'.repeat(100_000)}api`
+    const started = performance.now()
+
+    expect(joinUrl(baseUrl, 'content')).toBe(`${baseUrl}/content`)
+    expect(performance.now() - started).toBeLessThan(500)
   })
 })
