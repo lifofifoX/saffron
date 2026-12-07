@@ -165,7 +165,8 @@ service worker ──tabs.sendMessage (tab, document)──▶ bridge.content �
   **Open in side panel**, in the ⋯ menu of Home's header, opens it for the current window and closes the popup.
   If Chrome can't open it, Home says why.
   Settings' **Toolbar opens** picks what the toolbar icon opens.
-  The service worker applies that choice with `action.setPopup` and `sidePanel.setPanelBehavior` on install, on browser startup and whenever the setting changes.
+  The service worker applies that choice with `action.setPopup` and `sidePanel.setPanelBehavior` on install, on browser startup and whenever the setting changes (`applyToolbarSurface` in `background/services/surface.ts`).
+  Chrome keeps it apart from the settings, so a reset, which leaves the settings saying the popup, applies it again (`resetVault`).
 - **Home's tabs.** Activity, Coins, and Inscriptions only while the wallet holds an inscription (`offeredHomeTabs`), so a wallet without any shows no inscription UI and no empty tab, before its first sync too.
   **Activity** has an amber dot after its name while a transaction of the wallet's is pending (`homeTabWaits`), so that shows from the other tabs too; a screen reader hears "Activity has a pending transaction".
   Home opens on Activity the first time, then on the tab it showed last, kept in the extension pages' `localStorage` like the appearance; when the wallet's snapshot doesn't offer that tab, say Inscriptions after the last inscription left or while a move of the only one waits to confirm, Home shows Activity (`shownHomeTab`) and keeps it as the tab it showed, so an inscription arriving later doesn't pull Home back; a wallet with no snapshot yet changes nothing.
