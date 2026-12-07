@@ -728,8 +728,12 @@ async function loadPreviousOutputs(
   const statusCoins: { txid: string; vout: number; blockHeight: number | null }[] = new Array(
     outpoints.length,
   )
+  type AssetList = Awaited<ReturnType<typeof readCoinAssets>>
   let remainingStatuses = byTransaction.size
-  let ordAssets: Promise<Awaited<ReturnType<typeof readCoinAssets>>> | null = null
+  let startOrdAssets: (promise: Promise<AssetList>) => void = () => {}
+  const ordAssets = new Promise<AssetList>((resolve) => {
+    startOrdAssets = resolve
+  })
 
   const recordStatus = (
     txid: string,
@@ -743,11 +747,12 @@ async function loadPreviousOutputs(
     remainingStatuses -= 1
     if (remainingStatuses === 0) {
       // Start ord's status + output reads as soon as the small status calls finish, overlapping
-      // with full funding-transaction downloads and spender checks while keeping error order below.
-      ordAssets = readCoinAssets(ord, statusCoins, marketRoots ? network : undefined).catch(
-        rethrowAsChainRead,
+      // with full funding-transaction downloads and failing the batch at once if ord refuses.
+      startOrdAssets(
+        readCoinAssets(ord, statusCoins, marketRoots ? network : undefined).catch(
+          rethrowAsChainRead,
+        ),
       )
-      ordAssets.catch(() => undefined)
     }
   }
 
@@ -867,15 +872,13 @@ async function loadPreviousOutputs(
   }
 
   // Run tiny status checks at statsConcurrency independently of full hex downloads so ord reads
-  // start as soon as statuses finish, even on multi-item uncached listings.
-  await Promise.all([
+  // start as soon as statuses finish, and reject immediately into withFundingReads if ord refuses.
+  const [, , assets] = await Promise.all([
     mapWithConcurrency(allEntries, statsConcurrency, readStatus),
     mapWithConcurrency(uncachedEntries, requestConcurrency, readHex),
+    ordAssets,
     marketRoots ? requireUnspentRoots() : null,
   ])
-
-  const assets = await (ordAssets ??
-    readCoinAssets(ord, coins, marketRoots ? network : undefined).catch(rethrowAsChainRead))
 
   return new Map(
     coins.map((coin, position) => [

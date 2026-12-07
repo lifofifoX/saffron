@@ -106,12 +106,7 @@ export function LoadingApproval({
         {...(shownWallet && shell.badge ? { headerBadge: shell.badge } : {})}
       />
       <main class="flex-1 overflow-y-auto px-4 pt-2 pb-4">
-        <div
-          class="flex flex-col gap-3"
-          role="status"
-          aria-busy="true"
-          data-testid="approval-loading"
-        >
+        <div class="flex flex-col gap-3" role="status" data-testid="approval-loading">
           <span class="sr-only">Saffron is reading the wallet for this request.</span>
           <LoadingBody body={shell.body} />
         </div>

@@ -12,6 +12,7 @@ import { appState } from '../src/ui/stores/app'
 import { cancelAskedAppState } from '../src/ui/stores/early-state'
 import {
   buttonNamed,
+  frameMilliseconds,
   menuItemNamed,
   remoteWalletState,
   screen,
@@ -135,11 +136,14 @@ describe('an approval window loading its view', () => {
     expect(screen().querySelector('[data-testid="approval-origin"]')?.textContent).toBe(
       'https://ord.net',
     )
-    expect(screen().querySelector('[data-testid="approval-loading"]')).not.toBeNull()
+    const loading = screen().querySelector('[data-testid="approval-loading"]')
+    expect(loading).not.toBeNull()
+    expect(loading?.getAttribute('role')).toBe('status')
+    expect(loading?.hasAttribute('aria-busy')).toBe(false)
     expect(buttonNamed('Sign listing')).toBeUndefined()
   })
 
-  it('counts time settled while loading, resets on clicks during loading, and resets after locking', async () => {
+  it('starts the settle wait when the review appears, tracks presses and blur during loading, and resets after locking', async () => {
     const listingView = {
       kind: 'market-package' as const,
       operation: 'listing' as const,
@@ -168,8 +172,9 @@ describe('an approval window loading its view', () => {
 
     // Preload MarketApproval before faking timers so dynamic import resolves cleanly.
     let state = remoteWalletState()
-    const { held } = serve((request) => {
+    const { held, requests } = serve((request) => {
       if (request.operation === 'app.state') return { ok: true, result: state }
+      if (request.operation === 'approval.approve') return { ok: true, result: null }
 
       return 'hold'
     })
@@ -186,13 +191,13 @@ describe('an approval window loading its view', () => {
     )
     await vi.dynamicImportSettled()
 
-    // Window stays motionless and untouched for the full settle duration while reading the chain.
     const flushMicrotasks = async () => {
       for (let step = 0; step < 6; step += 1) await Promise.resolve()
     }
 
+    // A stationary loading shell must not consume the 500 ms review delay.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(settleMilliseconds)
+      await vi.advanceTimersByTimeAsync(settleMilliseconds * 2)
     })
     await act(async () => {
       held
@@ -204,6 +209,14 @@ describe('an approval window loading its view', () => {
       await flushMicrotasks()
     })
 
+    expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('true')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(settleMilliseconds - 1)
+    })
+    expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('true')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
     expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('false')
 
     // Locking and unlocking resets the settle wait even when the reloaded view lands at once.
@@ -219,10 +232,12 @@ describe('an approval window loading its view', () => {
     })
     expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('true')
 
-    // A click while loading (even after settleMilliseconds) restarts the full wait.
+    // A pointer press begun during loading and held past the wait still cannot approve, and a
+    // window blurred while loading waits for focus once the review appears.
     await show(null)
     const second = serve((request) => {
       if (request.operation === 'app.state') return { ok: true, result: state }
+      if (request.operation === 'approval.approve') return { ok: true, result: null }
 
       return 'hold'
     })
@@ -235,8 +250,8 @@ describe('an approval window loading its view', () => {
       }),
     )
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(settleMilliseconds)
       window.dispatchEvent(new window.Event('pointerdown'))
+      window.dispatchEvent(new window.Event('blur'))
       second.held
         .find(({ request }) => request.operation === 'approval.view')
         ?.respond({
@@ -245,9 +260,13 @@ describe('an approval window loading its view', () => {
         })
       await flushMicrotasks()
     })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(settleMilliseconds * 2)
+    })
     expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('true')
 
     await act(async () => {
+      window.dispatchEvent(new window.Event('focus'))
       await vi.advanceTimersByTimeAsync(settleMilliseconds - 1)
     })
     expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('true')
@@ -256,6 +275,57 @@ describe('an approval window loading its view', () => {
       await vi.advanceTimersByTimeAsync(1)
     })
     expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('false')
+
+    await act(async () => {
+      buttonNamed('Sign listing')?.dispatchEvent(new window.Event('click'))
+      await flushMicrotasks()
+    })
+    expect(
+      [...requests, ...second.requests].filter(
+        (request) => request.operation === 'approval.approve',
+      ),
+    ).toHaveLength(0)
+
+    // Window movement right before the review appears is caught on the next frame and restarts the wait.
+    await show(null)
+    const originalScreenX = window.screenX
+    Object.defineProperty(window, 'screenX', { value: 100, configurable: true })
+    try {
+      const third = serve((request) => {
+        if (request.operation === 'app.state') return { ok: true, result: state }
+
+        return 'hold'
+      })
+      await show(
+        h(ApprovalApp, {
+          requestId: 'request-3',
+          origin: 'https://ord.net',
+          initialKind: 'market-package',
+          initialHint: 'listing',
+        }),
+      )
+      await act(async () => {
+        Object.defineProperty(window, 'screenX', { value: 300, configurable: true })
+        third.held
+          .find(({ request }) => request.operation === 'approval.view')
+          ?.respond({
+            ok: true,
+            result: listingView,
+          })
+        await flushMicrotasks()
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(settleMilliseconds)
+      })
+      expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('true')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(frameMilliseconds)
+      })
+      expect(buttonNamed('Sign listing')?.getAttribute('aria-disabled')).toBe('false')
+    } finally {
+      Object.defineProperty(window, 'screenX', { value: originalScreenX, configurable: true })
+    }
   })
 })
 

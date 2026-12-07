@@ -23,18 +23,22 @@ function windowPlacement(): string {
 // whenever it comes, and so does a move or resize. A click approves only if its press began once
 // the window had settled, still where it settled, and no press still under way began before. It
 // doesn't wait for focus to start, since Chrome may open it without. The listeners attach as the
-// window renders, before any input can reach Approve.
-export function useSettledWindow(acceptingPresses = true): SettledWindow {
+// The listeners attach as the window renders, before any input can reach Approve. When `ready` is
+// false (while a loading shell is shown), movement, focus loss, and held presses are still tracked,
+// and the 500 ms wait starts once `ready` becomes true so a review is visible for the full delay.
+export function useSettledWindow(ready = true): SettledWindow {
   const [settled, setSettled] = useState(false)
   const settledNow = useRef(false)
   const pressBeganUnsettled = useRef(false)
-  const accepting = useRef(acceptingPresses)
+  const isReady = useRef(ready)
+  const syncReady = useRef<() => void>(() => {})
 
-  accepting.current = acceptingPresses
+  isReady.current = ready
 
   useLayoutEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined // set from a wait's start until it unsettles
     let frame = 0
+    let blurred = false
     let placement = windowPlacement()
     const held = new Set<string>() // presses under way: pointers by id, Enter and Space by key
 
@@ -48,7 +52,7 @@ export function useSettledWindow(acceptingPresses = true): SettledWindow {
     const settleAgain = () => {
       unsettle()
 
-      if (document.hidden) return
+      if (document.hidden || blurred || !isReady.current) return
 
       timer = setTimeout(() => {
         settledNow.current = true
@@ -80,7 +84,7 @@ export function useSettledWindow(acceptingPresses = true): SettledWindow {
       const othersHeld = [...held].some((other) => other !== press)
 
       pressBeganUnsettled.current =
-        !settledNow.current || !accepting.current || (othersHeld && pressBeganUnsettled.current)
+        !settledNow.current || !isReady.current || (othersHeld && pressBeganUnsettled.current)
       held.add(press)
 
       if (pressBeganUnsettled.current) settleAgain()
@@ -120,17 +124,27 @@ export function useSettledWindow(acceptingPresses = true): SettledWindow {
       if (pressKeys.has(event.key)) held.delete(`key ${event.key}`)
     }
 
+    const focus = () => {
+      blurred = false
+      settleAgain()
+    }
+
     // A key's release goes to whichever window has focus, and a key held across a blur presses
     // nothing here; a pointer's release still comes here.
     const blur = () => {
+      blurred = true
       unsettle()
       forgetHeldKeys()
     }
 
-    settleAgain()
+    syncReady.current = () => {
+      if (isReady.current) settleAgain()
+      else unsettle()
+    }
+
     frame = requestAnimationFrame(watchPlacement)
     window.addEventListener('blur', blur)
-    window.addEventListener('focus', settleAgain)
+    window.addEventListener('focus', focus)
     window.addEventListener('pointerdown', pointerDown, true)
     window.addEventListener('pointerup', pointerUp, true)
     window.addEventListener('pointercancel', pointerUp, true)
@@ -139,10 +153,11 @@ export function useSettledWindow(acceptingPresses = true): SettledWindow {
     document.addEventListener('visibilitychange', settleAgain)
 
     return () => {
+      syncReady.current = () => {}
       clearTimeout(timer)
       cancelAnimationFrame(frame)
       window.removeEventListener('blur', blur)
-      window.removeEventListener('focus', settleAgain)
+      window.removeEventListener('focus', focus)
       window.removeEventListener('pointerdown', pointerDown, true)
       window.removeEventListener('pointerup', pointerUp, true)
       window.removeEventListener('pointercancel', pointerUp, true)
@@ -152,8 +167,12 @@ export function useSettledWindow(acceptingPresses = true): SettledWindow {
     }
   }, [])
 
+  useLayoutEffect(() => {
+    syncReady.current()
+  }, [ready])
+
   return {
-    settled,
-    allowsPress: () => settledNow.current && !pressBeganUnsettled.current,
+    settled: ready && settled,
+    allowsPress: () => isReady.current && settledNow.current && !pressBeganUnsettled.current,
   }
 }

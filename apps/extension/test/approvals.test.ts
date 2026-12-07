@@ -754,4 +754,58 @@ describe('preloading the first view beside openWindow', () => {
     await rejectApproval(requestId)
     await answer.catch(() => undefined)
   })
+
+  it('keeps an older locked-prefetch view check ahead of a newer view so approve signs the displayed plan', async () => {
+    await createVault(password)
+
+    let viewCalls = 0
+    let activePlan = ''
+    const firstDone = Promise.withResolvers<void>()
+    const answer = requestApproval(
+      {
+        origin: 'https://market.example',
+        reasonsFor: 'any site',
+        view: async () => {
+          viewCalls += 1
+          activePlan = `plan-${viewCalls}`
+          firstDone.resolve()
+          return { ...keyView(), origin: `https://plan-${viewCalls}.example` }
+        },
+        perform: async () => activePlan,
+      },
+      site.signal,
+    )
+    const requestId = await waitingRequest()
+
+    await firstDone.promise
+    await lock()
+    await unlock(password)
+
+    const sessionGate = Promise.withResolvers<void>()
+    const sessionReadStarted = Promise.withResolvers<void>()
+    const originalGet = fakeBrowser.storage.session.get.bind(fakeBrowser.storage.session)
+    const getSpy = vi
+      .spyOn(fakeBrowser.storage.session, 'get')
+      .mockImplementationOnce(async (keys) => {
+        sessionReadStarted.resolve()
+        await sessionGate.promise
+        return originalGet(keys as never)
+      })
+
+    try {
+      const older = approvalView(requestId)
+      await sessionReadStarted.promise
+      const newer = approvalView(requestId)
+
+      sessionGate.resolve()
+      const [olderView, newerView] = await Promise.all([older, newer])
+
+      expect(olderView.origin).toBe('https://plan-2.example')
+      expect(newerView.origin).toBe('https://plan-3.example')
+      await approve(requestId, { walletId: 'seed' })
+      expect(await answer).toBe('plan-3')
+    } finally {
+      getSpy.mockRestore()
+    }
+  })
 })

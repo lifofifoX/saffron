@@ -10,9 +10,9 @@ import { RejectButton } from './reject-button'
 
 const SettledWindowContext = createContext<SettledWindow | null>(null)
 
-// Tracks settling across the whole unlocked approval window so time spent motionless in view while
-// loading counts toward the 500 ms wait. Any click or key before the request is ready still resets
-// the wait, and unmounting on lock forces a fresh wait after unlock.
+// Watches window movement, focus loss and held presses across the whole unlocked approval window,
+// starting the 500 ms wait once `ready` is true (when the review renders) so a stationary loading
+// screen cannot consume the delay. Unmounting on lock forces a fresh wait after unlock.
 export function ApprovalSettleScope({
   ready,
   children,

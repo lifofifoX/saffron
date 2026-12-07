@@ -2282,6 +2282,33 @@ describe('previous transaction and batch signing fast paths', () => {
     expect((await reading).size).toBe(roots.length)
   })
 
+  it('stops queued funding downloads immediately when ord refuses the review', async () => {
+    const roots = Array.from({ length: 2 * requestConcurrency }, () =>
+      chain.fund(externalAddress, 10_000n),
+    )
+    const heldHexes = Array.from({ length: requestConcurrency }, () => chain.hold('/hex'))
+    const answerRequest = chain.fetch.getMockImplementation()
+    const ordRefused = Promise.withResolvers<void>()
+    chain.fetch.mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/outputs')) {
+        ordRefused.resolve()
+        return new Response('Bad Gateway', { status: 502 })
+      }
+      return answerRequest?.(url, init) ?? Response.error()
+    })
+    const before = chain.requests.length
+    const result = expect(readPreviousOutputs(roots, 'regtest')).rejects.toThrow()
+
+    await Promise.all([ordRefused.promise, ...heldHexes.map((read) => read.held)])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    for (const read of heldHexes) read.release()
+    await result
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    const downloads = chain.requests.slice(before).filter((url) => url.endsWith('/hex'))
+    expect(downloads).toHaveLength(requestConcurrency)
+  })
+
   it('stops queued funding downloads when the outspend check finds a spent market root', async () => {
     const spent = chain.fund(externalAddress, 12_000n)
     chain.spend(spent)

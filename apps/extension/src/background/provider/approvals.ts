@@ -183,13 +183,27 @@ export class RequestProblem extends ProviderError {
 // Until the latest loads, the window shows no problem, so a reject meanwhile is the user's. Once an
 // approval's broadcast may have gone out, a view loaded again, as after a lock, shows only that: a
 // send's would build another transaction, and approving it would pay twice.
-function beginViewLoad(requestId: string, entry: Pending): Promise<LoadedView> {
+function beginViewLoad(
+  requestId: string,
+  entry: Pending,
+  lockedPrefetch?: Promise<LoadedView>,
+): Promise<LoadedView> {
   const load = entry.loads.then(async (): Promise<LoadedView> => {
     if (pending.get(requestId) !== entry) throw new Error(endedMessage)
 
     const { mayHaveGoneOut } = entry
 
     if (mayHaveGoneOut) throw new RequestProblem(mayHaveGoneOut.message, mayHaveGoneOut.code)
+
+    // A lock during or after prefetch ends that session; once unlocked again, reload fresh.
+    // While still locked, preserve only a mid-read lock refusal (-1004) and never a shown view.
+    if (lockedPrefetch) {
+      const unlocked = await isUnlocked()
+      const settled = unlocked ? null : await lockedPrefetch.catch(() => null)
+
+      if (pending.get(requestId) !== entry) throw new Error(endedMessage)
+      if (settled?.problemCode === providerErrorCodes.locked) return settled
+    }
 
     const view = !entry.hidesReads
       ? await holdingSlot(entry.approval.origin, entry.approval.view)
@@ -219,18 +233,6 @@ function beginViewLoad(requestId: string, entry: Pending): Promise<LoadedView> {
     })
 }
 
-async function reusablePrefetch(prefetched: PrefetchedView | null): Promise<LoadedView | null> {
-  if (!prefetched) return null
-  if (!prefetched.lockedSince()) return prefetched.load
-
-  // A lock during or after prefetch ends that session; once unlocked again, reload fresh.
-  // While still locked, preserve only a mid-read lock refusal (-1004) and never a shown view.
-  if (await isUnlocked()) return null
-
-  const settled = await prefetched.load.catch(() => null)
-  return settled?.problemCode === providerErrorCodes.locked ? settled : null
-}
-
 export async function approvalView(requestId: string): Promise<ApprovalView> {
   const entry = requirePending(requestId)
   const sequence = entry.viewSequence + 1
@@ -248,10 +250,17 @@ export async function approvalView(requestId: string): Promise<ApprovalView> {
   try {
     // Reuse the view started beside openWindow only within the same unlocked session; its problem
     // commits here once the window asks for it, so closing before that stays a user rejection.
-    // When there is no prefetch, chain beginViewLoad synchronously before yielding a microtask.
-    const reused =
-      !entry.mayHaveGoneOut && prefetched !== null ? await reusablePrefetch(prefetched) : null
-    loaded = reused ?? (await beginViewLoad(requestId, entry))
+    // Otherwise reserve this request's slot in entry.loads synchronously before any await so an
+    // older locked-prefetch check can never queue behind and overwrite a newer review's plan.
+    const load =
+      !entry.mayHaveGoneOut && prefetched !== null && !prefetched.lockedSince()
+        ? prefetched.load
+        : beginViewLoad(
+            requestId,
+            entry,
+            !entry.mayHaveGoneOut && prefetched !== null ? prefetched.load : undefined,
+          )
+    loaded = await load
   } finally {
     entry.loading -= 1
   }
