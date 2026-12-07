@@ -426,38 +426,37 @@ async function loadHistory(
   return history
 }
 
-// A last read is reused while the address's stats are the ones it was read under, count no mempool
-// transaction, since an RBF replacement can leave them as they were, and agree with it: it holds
-// nothing unconfirmed, the coins they count, and as many transactions as they count, up to a
-// read's length. One that doesn't agree ended early, lists what arrived after its stats were
-// read, or holds an answer from a server that was behind.
-function isCurrent(cached: CachedHistory, stats: EsploraAddressStats): boolean {
+// The UTXO list includes mempool payments and excludes coins already spent in the mempool.
+export function historyMatchesStats({ stats, utxos, transactions }: CachedHistory): boolean {
   const { confirmed, mempool } = stats
+  const confirmedCount = confirmed.fundedOutputCount - confirmed.spentOutputCount
+  const mempoolCount = mempool.fundedOutputCount - mempool.spentOutputCount
+  if (utxos.length !== confirmedCount + mempoolCount) return false
+  if (transactions.length !== Math.min(historyLength, transactionCountOf(stats))) return false
 
-  if (
-    mempool.transactionCount !== 0 ||
-    !sameStats(cached.stats.confirmed, confirmed) ||
-    !sameStats(cached.stats.mempool, mempool) ||
-    cached.utxos.length !== confirmed.fundedOutputCount - confirmed.spentOutputCount ||
-    cached.transactions.length < Math.min(historyLength, confirmed.transactionCount)
-  ) {
-    return false
-  }
+  // Esplora lists mempool transactions first, then confirmed transactions up to the same bound.
+  const unconfirmed = transactions.filter(({ blockHash }) => blockHash === null).length
+  if (unconfirmed !== Math.min(historyLength, mempool.transactionCount)) return false
 
   let coinsValue = 0n
-
-  for (const { blockHash, value } of cached.utxos) {
-    if (blockHash === null) return false
+  for (const { blockHash, value } of utxos) {
+    if ((blockHash === null ? mempool : confirmed).transactionCount === 0) return false
     coinsValue += value
   }
+  const confirmedValue = BigInt(confirmed.fundedSum) - BigInt(confirmed.spentSum)
+  const mempoolValue = BigInt(mempool.fundedSum) - BigInt(mempool.spentSum)
+  return coinsValue === confirmedValue + mempoolValue
+}
 
-  if (coinsValue !== BigInt(confirmed.fundedSum - confirmed.spentSum)) return false
-
-  for (const { blockHash } of cached.transactions) {
-    if (blockHash === null) return false
-  }
-
-  return true
+// A last read can be reused only when confirmed throughout. A replacement in the mempool can
+// leave the address's stats unchanged.
+function isCurrent(cached: CachedHistory, stats: EsploraAddressStats): boolean {
+  return (
+    stats.mempool.transactionCount === 0 &&
+    sameStats(cached.stats.confirmed, stats.confirmed) &&
+    sameStats(cached.stats.mempool, stats.mempool) &&
+    historyMatchesStats(cached)
+  )
 }
 
 function sameStats(left: EsploraStats, right: EsploraStats): boolean {

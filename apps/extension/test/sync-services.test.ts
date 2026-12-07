@@ -363,6 +363,53 @@ describe('sync', () => {
     expect(statsReads()).toBe(1)
   })
 
+  it.each(['utxo', `txs?max_txs=${historyPageSize}`])(
+    'rereads an empty %s response for a manually discovered address with mempool activity',
+    async (route) => {
+      vi.useFakeTimers({ toFake: ['performance'] })
+      await syncActiveWallet()
+      const address = await paymentAddress('receive', gapLimit + 5)
+      const confirmedOutpoint = chain.fund(address, 50_000n)
+      const mempoolTxid = chain.payInMempool(confirmedOutpoint, address)
+      const delayed = `${esploraUrl}address/${address}/${route}`
+      let reads = 0
+      vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+        if (url === delayed && ++reads === 1) return Promise.resolve(Response.json([]))
+        return chain.fetch(url, init)
+      })
+
+      const result = await scanMoreActiveAddresses()
+      expect(result.foundSats).toBe('49000')
+      expect(result.snapshot?.balances).toMatchObject({ total: '49000', pending: '49000' })
+      expect(result.snapshot?.activity.map(({ txid }) => txid)).toContain(mempoolTxid)
+      expect(reads).toBe(2)
+    },
+  )
+
+  it('keeps the snapshot and scan position when the right coin count has the wrong value', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    await syncActiveWallet()
+    const before = await activeAddressScanState()
+    const previousSnapshot = await storedSnapshot()
+    const address = await paymentAddress('receive', gapLimit + 5)
+    chain.fund(address, 50_000n)
+    const coinList = `${esploraUrl}address/${address}/utxo`
+    let reads = 0
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const response = await chain.fetch(url, init)
+      if (url !== coinList) return response
+      reads += 1
+      const coins = (await response.json()) as RawOutput[]
+      return Response.json(coins.map((coin) => ({ ...coin, value: 40_000 })))
+    })
+
+    await expect(scanMoreActiveAddresses()).rejects.toThrow(movedCoinsMessage)
+    expect(reads).toBe(2)
+    expect(await storedSnapshot()).toEqual(previousSnapshot)
+    expect((await activeAccountState()).usedReceiveIndexes).toEqual([])
+    expect(await activeAddressScanState()).toEqual(before)
+  })
+
   it('keeps the scan position when two stats reads miss a manually discovered payment', async () => {
     const { scan, statsReads } = await manualScanWithLateStats('receive', 2)
 
