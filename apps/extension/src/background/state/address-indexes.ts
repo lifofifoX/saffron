@@ -10,8 +10,8 @@ export function lastReservedReceiveIndex(account: AccountState): number {
   return Math.max(account.reservedReceiveIndex, account.reservedReceiveIndexes.at(-1) ?? -1)
 }
 
-// Older wallets kept only the last issued index. Issuance advanced past every known reservation
-// and payment, so only indexes below that issuance could have made it jump.
+// Older wallets kept only the last issued index. A lower payment or reservation could have
+// made issuance jump, or arrived after the intervening addresses were given out.
 export function previouslySkippedReceiveIndexes(account: AccountState): number[] {
   const issued = account.issuedReceiveIndex
   const beforeIssuance = highestIndex(

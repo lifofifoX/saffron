@@ -163,7 +163,7 @@ describe('receive addresses', () => {
     expect(afterPayout.paymentIndex).toBe(31)
     const copyable = (addresses: typeof afterPayout) =>
       addresses.paymentAddresses.filter((row) => !row.unavailable).map((row) => row.index)
-    expect(copyable(afterPayout)).not.toContain(24)
+    expect(afterPayout.paymentAddresses.some(({ index }) => index === 24)).toBe(false)
     expect(copyable(afterPayout)).toEqual([0, 31])
     expect(afterPayout.paymentAddresses.find(({ index }) => index === 28)?.unavailable).toBe(true)
     await newReceiveAddress()

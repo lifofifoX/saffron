@@ -248,6 +248,40 @@ describe('stored wallet state', () => {
     },
   )
 
+  it('keeps possibly issued receive addresses visible after upgrading and unlocking again', async () => {
+    await storeSealed(localKeys.walletState, 'wallet-state', {
+      ...state,
+      accountStates: {
+        [`${state.activeWalletId}:regtest`]: {
+          scanned: true,
+          issuedReceiveIndex: 29,
+          reservedReceiveIndexes: [
+            ...Array.from({ length: gapLimit }, (_, index) => index + 6),
+            30,
+          ],
+          usedReceiveIndexes: [28],
+        },
+      },
+    })
+
+    const rows = async () =>
+      (await currentReceiveAddresses())?.paymentAddresses
+        .filter(({ index }) => index >= 26)
+        .map(({ index, unavailable }) => [index, unavailable])
+    const expected = [
+      [26, true],
+      [27, true],
+      [28, true],
+      [29, undefined],
+      [30, 'payout'],
+      [31, undefined],
+    ]
+    expect(await rows()).toEqual(expected)
+    await lock()
+    await unlock(vaultPassword)
+    expect(await rows()).toEqual(expected)
+  })
+
   it('drops signing records and preserves receive indexes previously reserved through a listing', async () => {
     const [seed] = state.wallets
     if (seed?.kind !== 'mnemonic') throw new Error('No seed wallet')

@@ -215,7 +215,11 @@ export function listedPaymentAddresses(
     if (bridge !== undefined) skipped.delete(bridge)
   }
   const indexes = Array.from({ length: last + 1 }, (_, index) => index).filter(
-    (index) => !skipped.has(index) || used.has(index) || reserved.has(index),
+    (index) =>
+      !skipped.has(index) ||
+      index <= accountState.legacyIssuedReceiveIndex ||
+      used.has(index) ||
+      reserved.has(index),
   )
   return [...indexes, ...[...used].filter((index) => index > last).sort((a, b) => a - b)].map(
     (index) => {
@@ -223,7 +227,11 @@ export function listedPaymentAddresses(
       const entry: ListedPaymentAddress = { index, address, used: used.has(index) }
       if (reserved.has(index)) entry.unavailable = 'payout'
       else if (index <= accountState.reservedReceiveIndex) entry.unavailable = 'legacy-reservation'
-      else if (index > lastIssuableIndex || (entry.used && index > reachable))
+      else if (
+        index > lastIssuableIndex ||
+        (entry.used && index > reachable) ||
+        (!entry.used && skipped.has(index) && index > limit)
+      )
         entry.unavailable = true
       return entry
     },

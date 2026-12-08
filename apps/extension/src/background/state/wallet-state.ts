@@ -83,7 +83,8 @@ export type AccountState = {
   scanned: boolean
   scannedReceiveThrough: number // The last receive index a completed discovery checked.
   issuedReceiveIndex: number
-  skippedReceiveIndexes: number[] // Unissued addresses a payout reservation jumped over.
+  legacyIssuedReceiveIndex: number // Last issued index saved before the wallet tracked skips.
+  skippedReceiveIndexes: number[] // Skipped indexes, including uncertain issuances in older wallets.
   reservedReceiveIndex: number // Older wallets recorded only the highest payout index.
   reservedReceiveIndexes: number[] // Exact receive indexes committed to payouts, in order.
   confirmedReceiveIndex: number // Last confirmed receive address a seed restore can reach.
@@ -129,6 +130,7 @@ export function emptyAccountState(): AccountState {
     scanned: false,
     scannedReceiveThrough: -1,
     issuedReceiveIndex: -1,
+    legacyIssuedReceiveIndex: -1,
     skippedReceiveIndexes: [],
     reservedReceiveIndex: -1,
     reservedReceiveIndexes: [],
@@ -169,6 +171,7 @@ export function accountStateFor(
   const stored = state.accountStates[accountStateKey(walletId, network)]
   const account = { ...emptyAccountState(), ...stored }
   if (stored && stored.skippedReceiveIndexes === undefined) {
+    account.legacyIssuedReceiveIndex = account.issuedReceiveIndex
     account.skippedReceiveIndexes = previouslySkippedReceiveIndexes(account)
   }
   return account
