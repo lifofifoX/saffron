@@ -496,6 +496,7 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     Before broadcasting a transaction or returning signatures, Saffron reserves any local Bitcoin receive addresses the transaction or signatures pay. A marketplace listing reserves its payout even if the buyer broadcasts later. An unanswered broadcast leaves its reservations in place.
     Send, Broadcast and site signing reviews recognize wallet addresses from the current account reservations, including addresses added since the last chain sync.
     A marketplace package's payouts and change may be reserved past the window a seed restore scans (`marketReceiveWindow` in `background/provider/market-account.ts`), so a wallet lists more than 20 inscriptions at once.
+    An isolated payment found in recovery leaves lower unused addresses available for a marketplace quote.
     If payouts reserve addresses through **Address 35**, Receive opens on **Address 36** with its QR code and **Copy address**.
     The installed wallet tracks payments at those addresses.
     A seed restore can miss them until confirmed payments extend its scan to them, or the user scans further manually with **Scan more addresses** (**Scanning** below).
@@ -516,7 +517,9 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
   - Its place among them, under the address on the **Bitcoin** tab, says which one shows (**Address 5 of 5**), with the mark **Used** on one a sync has found paid, and opens **Bitcoin addresses** (`PaymentAddressesScreen` in `ui/pages/popup/payment-addresses-screen.tsx`).
     Like **Protected addresses** it is Receive's own page, so its Back returns to Receive, and a failed sync closes it.
     It lists issued, reserved and paid addresses in index order.
-    Receive omits the unused addresses a payout reservation skipped unless a payment or reservation later uses them.
+    Receive normally omits unused addresses skipped by a payout reservation and shows them if they later receive a payment or are reserved themselves.
+    If a prior reservation puts ordinary site payments beyond the confirmed recovery window and no unused address in the list can extend it, the list offers a skipped address within that window.
+    A confirmed payment there extends the window for site requests.
     For older wallets, Receive omits unused addresses beyond the seed recovery window when the saved indexes cannot establish that the wallet issued them.
     A row marked **Reserved for payout** can be inspected and has no copy button or QR code.
     Older accounts recorded only the highest reserved index, so Receive marks the other rows through that index **Previously reserved range** and also withholds copy and QR.

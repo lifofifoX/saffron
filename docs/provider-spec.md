@@ -181,7 +181,8 @@ Without a rune index, balances can be unknown.
 Receive and change coins each carry their own compressed public key.
 Package signing checks independently again.
 
-`getMarketDestinations` previews consecutive Bitcoin receive indexes after every issued, paid, or reserved index, at most 20 at a time.
+`getMarketDestinations` previews a run of up to 20 consecutive unused Bitcoin receive indexes after the issued and reserved addresses and payments within the ordinary recovery window.
+An isolated paid index beyond that window moves the run only if it would fall among the requested destinations.
 An unused index zero can be a payment destination once; proving the stable identity does not use it for a payment.
 Repeated reads can return the same addresses.
 A preview answers from the account as the wallet's last sync saved it, so a site never waits on the chain for a quote.

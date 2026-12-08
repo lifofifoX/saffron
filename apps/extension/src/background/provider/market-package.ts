@@ -41,7 +41,7 @@ type MarketView = Extract<ApprovalView, { kind: 'market-package' }>
 export async function reviewForMarket(
   wallet: ConnectedWallet,
   origin: string,
-  { request, rootOutpoints, buyerFunding }: PreparedMarketPackage,
+  { request, rootOutpoints, buyerFunding, destinationCount }: PreparedMarketPackage,
   knownNamer?: InscriptionNamer,
 ) {
   const { record, network } = wallet
@@ -66,7 +66,9 @@ export async function reviewForMarket(
           : siteSync(record, network, maximumSyncAgeMilliseconds),
       ),
       roots,
-      listing ? trackRead(() => recordPaidQuotes(wallet, quoted, trackRead)) : null,
+      listing
+        ? trackRead(() => recordPaidQuotes(wallet, quoted, destinationCount, trackRead))
+        : null,
     ])
   })
   const [state, pending] = await Promise.all([
@@ -81,7 +83,7 @@ export async function reviewForMarket(
   const previousOutputs =
     listingPreviousOutputs ??
     (await readPreviousOutputs(rootOutpoints, network, { marketRoots: true }))
-  const fresh = marketReceiveWindow(state, account.addresses)
+  const { addresses: fresh } = marketReceiveWindow(state, account.addresses, destinationCount)
   const ownAddress = ownAddressesForAccount(account.addresses, state)
   const review = reviewMarketPackage(request, {
     network: networks[network],

@@ -196,10 +196,24 @@ export function listedPaymentAddresses(
   const reserved = new Set(accountState.reservedReceiveIndexes)
   const reachable = lastReachableUsedIndex(accountState.usedReceiveIndexes)
   const skipped = new Set(accountState.skippedReceiveIndexes)
-  const last = Math.max(
-    accountState.issuedReceiveIndex,
-    Math.min(shownPaymentIndex(accountState), lastIssuableIndex),
-  )
+  const shown = shownPaymentIndex(accountState)
+  const last = Math.max(accountState.issuedReceiveIndex, Math.min(shown, lastIssuableIndex))
+  const limit = lastRecoverableIndex(accountState.confirmedReceiveIndex)
+  if (shown > limit && skipped.size > 0) {
+    // If payouts left no fresh row that could extend the confirmed recovery window, offer the
+    // furthest skipped address the seed can still recover. A payment there opens the next window.
+    let bridge: number | undefined
+    const anchor = Math.max(accountState.confirmedReceiveIndex, accountState.reservedReceiveIndex)
+    for (let index = limit; index > anchor; index--) {
+      if (used.has(index) || reserved.has(index)) continue
+      if (!skipped.has(index)) {
+        bridge = undefined
+        break
+      }
+      bridge ??= index
+    }
+    if (bridge !== undefined) skipped.delete(bridge)
+  }
   const indexes = Array.from({ length: last + 1 }, (_, index) => index).filter(
     (index) => !skipped.has(index) || used.has(index) || reserved.has(index),
   )

@@ -12,9 +12,10 @@ import { p2tr, p2tr_ms, p2wpkh, SigHash, Transaction } from '@scure/btc-signer'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { approvalView, approve, rejectApproval } from '../src/background/provider/approvals'
 import { connectedRecord } from '../src/background/provider/connections'
-import { commitDestinations } from '../src/background/provider/market-account'
+import { commitDestinations, recordPaidQuotes } from '../src/background/provider/market-account'
 import { scanMoreActiveAddresses } from '../src/background/services/address-scan'
 import { setOutpointLocked } from '../src/background/services/coin-control'
+import { reserveLocalPayouts } from '../src/background/services/local-payouts'
 import {
   rememberTransactionOutput,
   verifiedOutputsGeneration,
@@ -211,38 +212,93 @@ describe('market account', () => {
     // The change quote started a sync, which ends before the next test empties storage.
     await syncActiveWallet()
   })
-  it('gives a site a recoverable address and quotes consecutive payouts past all recovered history', async () => {
+  it('keeps site payments recoverable after signing a listing with isolated receive history', async () => {
     await connect()
-    const highIndex = gapLimit + 8
-    chain.spend(chain.fund(await paymentAddress('receive', highIndex), 1_000n))
+    const seller = await read()
+    const carrier = chain.fund(seller.ordinals.address, 777n)
+    chain.inscribe(carrier, fakeInscriptionId('listed after recovery'))
+    const anchor = chain.fund(externalAddress, 500n)
+    chain.fund(await paymentAddress('receive', 28), 1_000n)
     await syncActiveWallet()
     await scanMoreActiveAddresses()
 
-    expect(await call('getAddresses', {})).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          purpose: 'payment',
-          address: await paymentAddress('receive', 0),
-        }),
-      ]),
+    const payment = await paymentAddress('receive', 0)
+    expect(await call('getAddresses', {})).toContainEqual(
+      expect.objectContaining({ address: payment }),
     )
-    const quoted = await payouts(2)
-    expect(quoted).toEqual([
-      await paymentAddress('receive', highIndex + 1),
-      await paymentAddress('receive', highIndex + 2),
-    ])
-    await commitDestinations(
-      await connectedRecord(origin),
-      origin,
-      await ordinalsAddress(),
-      quoted,
-      [],
+    const [payout] = await payouts(1)
+    await signPackage(listingPackage(seller, carrier, anchor, payout ?? '').request)
+    chain.fund(payment, 5_000n)
+    chain.fund(payout ?? '', 3_000n)
+    await syncActiveWallet()
+
+    expect(await call('getAddresses', {})).toContainEqual(
+      expect.objectContaining({ address: await paymentAddress('receive', 2) }),
     )
-    expect((await activeAccountState()).reservedReceiveIndexes).toEqual([
-      highIndex + 1,
-      highIndex + 2,
-    ])
-    expect((await currentReceiveAddresses())?.paymentIndex).toBe(highIndex + 3)
+    expect(payout).toBe(await paymentAddress('receive', 1))
+    expect((await activeAccountState()).reservedReceiveIndexes).toEqual([1])
+  })
+
+  it('keeps a payout batch contiguous when it would cross an isolated paid index', async () => {
+    await connect()
+    chain.fund(await paymentAddress('receive', 28), 1_000n)
+    await syncActiveWallet()
+    await scanMoreActiveAddresses()
+    await currentReceiveAddresses()
+    for (let index = 1; index <= 8; index++) await newReceiveAddress()
+    const wallet = await connectedRecord(origin)
+    const ordinals = await ordinalsAddress()
+    expect(await payouts(1)).toEqual([await paymentAddress('receive', 9)])
+
+    const batch = await payouts(gapLimit)
+    expect(batch).toEqual(
+      await Promise.all(
+        Array.from({ length: gapLimit }, (_, i) => paymentAddress('receive', 29 + i)),
+      ),
+    )
+    chain.fund(batch[0] ?? '', 5_000n)
+    await recordPaidQuotes(wallet, await activeAccountState(), gapLimit)
+    expect((await activeAccountState()).usedReceiveIndexes).toEqual([28, 29])
+    await expect(commitDestinations(wallet, origin, ordinals, batch, [])).rejects.toThrow(
+      'no longer fresh',
+    )
+
+    const fresh = await payouts(gapLimit)
+    await commitDestinations(wallet, origin, ordinals, fresh, [])
+    expect((await activeAccountState()).reservedReceiveIndexes).toEqual(
+      Array.from({ length: gapLimit }, (_, i) => 30 + i),
+    )
+  })
+
+  it('offers a recoverable payment in Receive when an older listing skipped the site window', async () => {
+    await connect()
+    chain.fund(await paymentAddress('receive', 28), 1_000n)
+    await syncActiveWallet()
+    await scanMoreActiveAddresses()
+    const first = await paymentAddress('receive', 0)
+    const payout = await paymentAddress('receive', 29)
+    await call('getAddresses', {})
+    await reserveLocalPayouts('regtest', [{ address: payout }], () => false, 'market-payout')
+    chain.fund(first, 5_000n)
+    chain.fund(payout, 3_000n)
+    await syncActiveWallet()
+    await expect(call('getAddresses', {})).rejects.toThrow(receiveWindowFullMessage)
+
+    const receive = await currentReceiveAddresses()
+    const bridge = receive?.paymentAddresses.find(({ index }) => index === gapLimit)
+    expect(bridge).toEqual({
+      index: gapLimit,
+      address: await paymentAddress('receive', gapLimit),
+      used: false,
+    })
+    expect(receive?.paymentAddresses.some(({ index }) => index === 24)).toBe(false)
+    expect(receive?.paymentAddresses.find(({ index }) => index === 29)?.unavailable).toBe('payout')
+    expect(receive?.paymentAddresses.find(({ index }) => index === 28)?.unavailable).toBe(true)
+    chain.fund(bridge?.address ?? '', 1_000n)
+    await syncActiveWallet()
+    expect(await call('getAddresses', {})).toContainEqual(
+      expect.objectContaining({ address: await paymentAddress('receive', 30) }),
+    )
   })
 
   it('issues fresh local addresses after payments beyond unpaid market reservations', async () => {
