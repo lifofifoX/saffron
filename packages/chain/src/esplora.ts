@@ -62,6 +62,8 @@ export type EsploraTransactionStatus = {
   blockHash: string | null
 }
 
+type ObserveTransaction = (transaction: EsploraTransaction) => void
+
 export type VerifiedTransaction = {
   raw: string
   transaction: ReturnType<typeof readRawTransaction>
@@ -85,8 +87,8 @@ export type EsploraClient = {
   addressChainPage(address: string, after: string | null): Promise<EsploraTransaction[]>
   // one page of historyPageSize of the addresses' merged history, mempool before blocks
   addressesTransactions(addresses: readonly string[]): Promise<EsploraTransaction[]>
-  // The addresses a transaction pays or spends, optionally keeping the outpoints its inputs spend.
-  usedAddresses(addresses: readonly string[], spentOutpoints?: Set<string>): Promise<Set<string>>
+  // The addresses a transaction pays or spends, optionally observing the transactions on each page.
+  usedAddresses(addresses: readonly string[], observe?: ObserveTransaction): Promise<Set<string>>
   // the raw transaction, refused unless it hashes to the txid, so no reader takes the server's word
   transactionHex(txid: string): Promise<string>
   decodedTransaction(txid: string): Promise<ReturnType<typeof readRawTransaction>>
@@ -379,7 +381,7 @@ export function createEsploraClient(
   async function usedInBatch(
     batch: readonly string[],
     signal: AbortSignal,
-    spentOutpoints?: Set<string>,
+    observe?: ObserveTransaction,
   ): Promise<string[]> {
     const used: string[] = []
     let unresolved = batch
@@ -391,10 +393,7 @@ export function createEsploraClient(
 
       const touched = new Set<string | null>()
       for (const { inputs, outputs } of transactions) {
-        for (const { address, outpoint } of inputs) {
-          touched.add(address)
-          if (outpoint !== null) spentOutpoints?.add(outpoint)
-        }
+        for (const { address } of inputs) touched.add(address)
         for (const { address } of outputs) touched.add(address)
       }
       const found = unresolved.filter((address) => touched.has(address))
@@ -403,6 +402,7 @@ export function createEsploraClient(
         throw new ChainError(`Esplora returned transactions of other addresses from ${baseUrl}`)
       }
 
+      if (observe) transactions.forEach(observe)
       used.push(...found)
       unresolved = unresolved.filter((address) => !touched.has(address))
     }
@@ -455,11 +455,11 @@ export function createEsploraClient(
 
     addressesTransactions,
 
-    async usedAddresses(addresses, spentOutpoints) {
+    async usedAddresses(addresses, observe) {
       const batches = await mapWithConcurrency(
         chunksOf([...new Set(addresses)], addressBatchSize),
         requestConcurrency,
-        (batch, signal) => usedInBatch(batch, signal, spentOutpoints),
+        (batch, signal) => usedInBatch(batch, signal, observe),
       )
 
       return new Set(batches.flat())

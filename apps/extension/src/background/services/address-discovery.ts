@@ -10,6 +10,7 @@ import {
 import type { WalletNetwork } from '../../shared/wallet-types'
 import { storedUsedIndexes } from '../state/address-indexes'
 import type { AccountState } from '../state/wallet-state'
+import type { AddressScanObservations } from './address-scan-observations'
 import { type ProtectedWindowProof, updateAddresses } from './shown-address'
 import { ownAddressesAtIndexes, type WalletAddress, type WalletAddresses } from './wallet-addresses'
 
@@ -18,8 +19,6 @@ type LaneScan = {
   handedOut?: number // the highest index handed out, even if a scan has yet to find it used
   addressAt: (index: number) => WalletAddress
 }
-
-export type AddressScanObservations = { usedAddresses: Set<string>; spentOutpoints: Set<string> }
 
 // Each chain is scanned for addresses not yet known to be used, up to a full gap
 // of unused addresses past the last used one, and on the receive chain past the last one handed
@@ -34,10 +33,8 @@ export async function discoverUsedIndexes(
   if (addresses.layout === 'single-address') return { receive: [], change: [], ordinals: [] }
 
   async function usedAmong(batch: string[]): Promise<Set<string>> {
-    const used = await esplora.usedAddresses(batch, observed?.spentOutpoints)
-    if (observed) {
-      for (const address of used) observed.usedAddresses.add(address)
-    }
+    const used = await esplora.usedAddresses(batch, observed?.observe)
+    observed?.includeUsedAddresses(batch, used)
     return used
   }
 

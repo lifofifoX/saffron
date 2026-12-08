@@ -599,7 +599,7 @@ interface EsploraClient {  // mempool's electrs (Esplora's API plus its bulk rou
   addressTransactions(address: string, lastRead?: readonly EsploraTransaction[]): Promise<EsploraTransaction[]>  // 50 of them, the mempool's and then the newest confirmed, read 5 at a time, taking from the last read what a block's hash fixes
   addressChainPage(address: string, after: string | null): Promise<EsploraTransaction[]>  // GET address/:address/txs/chain[/:txid]?max_txs=5: one page of 5 of its transactions in blocks, after the one named or from the newest
   addressesTransactions(addresses: readonly string[]): Promise<EsploraTransaction[]>  // POST addresses/txs?max_txs=5: one page of 5 of their merged history
-  usedAddresses(addresses: readonly string[], spentOutpoints?: Set<string>): Promise<Set<string>>  // from those pages, up to 100 addresses per request
+  usedAddresses(addresses: readonly string[], observe?: (transaction: EsploraTransaction) => void): Promise<Set<string>>  // from those pages, up to 100 addresses per request
   transactionHex(txid: string): Promise<string>
   decodedTransaction(txid: string): Promise<ReturnType<typeof readRawTransaction>>  // same verified raw transaction, decoded once
   transactionStatus(txid: string): Promise<EsploraTransactionStatus>   // GET tx/:txid/status; answers {"confirmed":false} even for unknown txids
@@ -807,7 +807,9 @@ interface OrdClient {      // ord server, Accept: application/json
     This includes an expected change address or a newly used address found by a manual scan when the first stats come from an Esplora server that has yet to see the payment.
     Before saving the balance, a manual scan checks each address Esplora just reported as used, including those found during the follow-up scan.
     Its address stats must show a payment, account for the number and value of the unspent coins, and agree with the transaction history up to the 50 transactions Saffron reads.
-    These checks include mempool payments and spends.
+    A transaction seen by the bulk scan must appear in the history of each wallet address it touched when it falls within that address's 50 transactions.
+    Follow-up batches keep those addresses as used even if a later bulk response omits them.
+    If the bulk scan saw a transaction in a block, neither its history entry nor its unspent coins may still be listed as pending.
     A coin listed as unspent must also agree with the bulk scan, which may already have seen a transaction spend it.
     If the final read still disagrees, the scan reports an error and keeps its previous position.
     Known low: where the read showed the change paid, an address the account already knew used may still have answered before its server heard of the send, so a coin the send paid to one of the wallet's own used addresses, such as an inscription moved to the ordinals address, is missing until the next sync, which **Done** starts.

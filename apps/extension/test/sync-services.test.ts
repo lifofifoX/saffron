@@ -410,33 +410,131 @@ describe('sync', () => {
     expect(await activeAddressScanState()).toEqual(before)
   })
 
-  it.each([25, 44])('rejects a coin the bulk scan saw spent at receive index %i', async (index) => {
-    await syncActiveWallet()
-    const before = await activeAddressScanState()
-    const previousSnapshot = await storedSnapshot()
-    if (index === 44) chain.fund(await paymentAddress('receive', 25), 1_000n)
-    const address = await paymentAddress('receive', index)
-    const coin = chain.fund(address, 50_000n)
+  async function previousAddressReads(address: string) {
     const stale = new Map<string, Response>()
     for (const path of ['', '/utxo', `/txs?max_txs=${historyPageSize}`]) {
       const url = `${esploraUrl}address/${address}${path}`
       stale.set(url, await chain.fetch(url))
     }
-    chain.spend(coin)
-    vi.stubGlobal(
-      'fetch',
-      (url: string, init?: RequestInit) => stale.get(url)?.clone() ?? chain.fetch(url, init),
+    return (url: string, init?: RequestInit) => stale.get(url)?.clone() ?? chain.fetch(url, init)
+  }
+
+  it.each([
+    { index: 25, change: 'spend', expected: '0' },
+    { index: 44, change: 'spend', expected: '1000' },
+    { index: 25, change: 'second deposit', expected: '80000' },
+  ])(
+    'rejects reads that missed a $change at receive index $index',
+    async ({ index, change, expected }) => {
+      await syncActiveWallet()
+      const before = await activeAddressScanState()
+      const previousSnapshot = await storedSnapshot()
+      if (index === 44) chain.fund(await paymentAddress('receive', 25), 1_000n)
+      const address = await paymentAddress('receive', index)
+      const coin = chain.fund(address, 50_000n)
+      const stale = await previousAddressReads(address)
+      if (change === 'spend') chain.spend(coin)
+      else chain.fund(address, 30_000n)
+      vi.stubGlobal('fetch', stale)
+
+      await expect(scanMoreActiveAddresses()).rejects.toThrow(movedCoinsMessage)
+      expect(await storedSnapshot()).toEqual(previousSnapshot)
+      expect((await activeAccountState()).usedReceiveIndexes).toEqual([])
+      expect(await activeAddressScanState()).toEqual(before)
+
+      vi.stubGlobal('fetch', chain.fetch)
+      const result = await scanMoreActiveAddresses()
+      expect(result.found.receive).toEqual(index === 44 ? [25, 44] : [25])
+      expect(result.foundSats).toBe(expected)
+    },
+  )
+
+  it.each(['all reads', 'coin list'])(
+    'rejects a pending inscription payment already seen confirmed (stale data: %s)',
+    async (staleData) => {
+      await syncActiveWallet()
+      const address = await paymentAddress('receive', 25)
+      const coin = chain.fund(address, 50_000n, { confirmed: false })
+      chain.inscribe(coin, fakeInscriptionId('deposit'))
+      const stale = await previousAddressReads(address)
+      chain.mine()
+      if (staleData === 'all reads') {
+        vi.stubGlobal('fetch', stale)
+      } else {
+        chain.fund(address, 1_000n, { confirmed: false })
+        const url = `${esploraUrl}address/${address}/utxo`
+        const coins = (await (await chain.fetch(url)).json()) as RawOutput[]
+        const pending = coins.map((output) => ({ ...output, status: { confirmed: false } }))
+        vi.stubGlobal('fetch', (input: string, init?: RequestInit) =>
+          input === url ? Response.json(pending) : chain.fetch(input, init),
+        )
+      }
+
+      await expect(scanMoreActiveAddresses()).rejects.toThrow(movedCoinsMessage)
+      vi.stubGlobal('fetch', chain.fetch)
+      expect((await scanMoreActiveAddresses()).foundInscriptions).toBe(1)
+    },
+  )
+
+  it('checks both wallet addresses when a discovered deposit pays an already tracked address too', async () => {
+    const known = await paymentAddress('receive', 0)
+    const discovered = await paymentAddress('receive', 25)
+    chain.fund(known, 50_000n)
+    await syncActiveWallet()
+    const statsUrl = `${esploraUrl}address/${known}`
+    const staleStats = await chain.fetch(statsUrl)
+    chain.payIn(
+      [
+        { address: known, value: 30_000n },
+        { address: discovered, value: 5_000n },
+      ],
+      true,
+    )
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) =>
+      url === statsUrl ? staleStats.clone() : chain.fetch(url, init),
     )
 
     await expect(scanMoreActiveAddresses()).rejects.toThrow(movedCoinsMessage)
-    expect(await storedSnapshot()).toEqual(previousSnapshot)
-    expect((await activeAccountState()).usedReceiveIndexes).toEqual([])
-    expect(await activeAddressScanState()).toEqual(before)
-
     vi.stubGlobal('fetch', chain.fetch)
+    expect((await scanMoreActiveAddresses()).snapshot?.balances.total).toBe('85000')
+  })
+
+  it('includes both outputs when a later bulk query misses one of the wallet addresses', async () => {
+    await syncActiveWallet()
+    const earlier = await paymentAddress('receive', 3)
+    const farther = await paymentAddress('receive', 25)
+    chain.payIn(
+      [
+        { address: earlier, value: 30_000n },
+        { address: farther, value: 5_000n },
+      ],
+      true,
+    )
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.startsWith(`${esploraUrl}addresses/txs?`) && String(init?.body).includes(earlier)) {
+        return Response.json([])
+      }
+      return chain.fetch(url, init)
+    })
+
     const result = await scanMoreActiveAddresses()
-    expect(result.found.receive).toEqual(index === 44 ? [25, 44] : [25])
-    expect(result.foundSats).toBe(index === 44 ? '1000' : '0')
+    expect(result.found.receive).toEqual([3, 25])
+    expect(result.snapshot?.balances.total).toBe('35000')
+  })
+
+  it('counts a discovered payment that newer deposits pushed beyond the history limit', async () => {
+    await syncActiveWallet()
+    const address = await paymentAddress('receive', 25)
+    chain.fund(address, 50_000n)
+    const stats = chain.hold(`address/${address}`)
+    const scan = scanMoreActiveAddresses()
+    await stats.held
+
+    chain.mine()
+    for (let index = 0; index < historyLength; index++) chain.fund(address, 1_000n)
+    stats.release()
+
+    expect((await scan).foundSats).toBe((50_000n + BigInt(historyLength) * 1_000n).toString())
   })
 
   it('keeps the scan position when two stats reads miss a manually discovered payment', async () => {

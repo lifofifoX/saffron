@@ -51,7 +51,6 @@ import {
 } from '../state/wallet-state'
 import { readStorage } from '../storage/extension-storage'
 import {
-  type AddressScanObservations,
   discoverUsedIndexes,
   foundNewlyUsed,
   lastConfirmedIndex,
@@ -65,12 +64,12 @@ import {
   countedSpentCoins,
   forgetReads,
   historyCache,
-  historyMatchesStats,
   listedTransactionMap,
   loadHistories,
   rivalTransactions,
   saveReads,
 } from './address-history'
+import { AddressScanObservations } from './address-scan-observations'
 import { type ChainClients, chainClients } from './chain-clients'
 import { onEndpointsChanged } from './endpoints'
 import { loadInscriptionDetails } from './inscription-details'
@@ -742,10 +741,7 @@ async function readCoins(
     ...awaitedChange.map(({ walletAddress }) => walletAddress),
   ]
   // A manual scan verifies every positive bulk result, including those from the gap it opens.
-  const observed = discovered && {
-    usedAddresses: new Set(discovered.observed.usedAddresses),
-    spentOutpoints: new Set(discovered.observed.spentOutpoints),
-  }
+  const observed = discovered && new AddressScanObservations(discovered.observed)
   const readStartedAt = performance.now()
   const [scan, earlyRead] = await Promise.all([
     discoverUsedIndexes(addresses, accountState, esplora, observed).then((found) => ({
@@ -756,13 +752,8 @@ async function readCoins(
   ])
   const { used } = scan
   const walletAddressList = usedWalletAddresses(addresses, used)
-  const incompleteObservedHistory = (histories: AddressHistory[]) =>
-    observed !== undefined &&
-    histories.some(
-      (history) =>
-        observed.usedAddresses.has(history.walletAddress.address) &&
-        (transactionCountOf(history.stats) === 0 || !historyMatchesStats(history)),
-    )
+  const disputed = observed ? earlyRead.filter((history) => !observed.agreesWith(history)) : []
+  for (const history of disputed) cache.histories.delete(history.walletAddress.address)
   const paidEarly = new Set(
     earlyRead
       .filter(({ stats }) => transactionCountOf(stats) > 0)
@@ -785,7 +776,7 @@ async function readCoins(
   // takes to. Every address is read after the scan then.
   const readBesideScan =
     foundNewlyUsed(readUsed, used) ||
-    incompleteObservedHistory(earlyRead) ||
+    disputed.length > 0 ||
     scan.endedAt - readStartedAt > scanLagMilliseconds
       ? await loadHistories(cache, walletAddressList, esplora)
       : earlyRead
@@ -851,7 +842,8 @@ async function readCoins(
   const settled =
     counted.spent.size === 0 && [...counted.rivals].every((txid) => besideScan.rivals.has(txid))
 
-  if (!settled || incompleteObservedHistory(counted.histories)) throw new Error(movedCoinsMessage)
+  if (!settled || (observed && counted.histories.some((history) => !observed.agreesWith(history))))
+    throw new Error(movedCoinsMessage)
 
   const { histories, listed, unspent } = counted
 
