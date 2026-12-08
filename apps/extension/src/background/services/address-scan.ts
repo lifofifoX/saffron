@@ -38,6 +38,7 @@ import {
 } from '../state/wallet-state'
 import { AddressScanObservations } from './address-scan-observations'
 import { chainClients } from './chain-clients'
+import { derivationPause } from './derivation-slice'
 import { onEndpointsChanged } from './endpoints'
 import { onLock, watchForLock } from './session'
 import { loadSettings } from './settings'
@@ -214,6 +215,7 @@ async function runScan(
     const beforeUsed = storedUsedIndexes(accountStateFor(stateAfterRead, record.id, network))
     // A transaction on any page can also touch an address from an earlier manual batch.
     // The seeded sync already derives the whole normal gap. Fill in only the older indexes past it.
+    const pauseIfNeeded = derivationPause()
     for (const chain of scanChains) {
       const through = Math.min(cursor[chain] ?? -1, lastIssuableIndex)
       const normalThrough = lastScannedIndex(
@@ -223,6 +225,11 @@ async function runScan(
       )
       for (let index = normalThrough + 1; index <= through; index++) {
         observed.recordChecked(chain, index, addressAt(chain, index))
+        const pause = pauseIfNeeded()
+        if (pause) {
+          await pause
+          requireCurrent()
+        }
       }
     }
     const syncResult = await syncActiveWalletWithUsed(

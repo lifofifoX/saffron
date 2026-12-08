@@ -11,6 +11,7 @@ import {
 } from '@saffron/core'
 import type { SeedScanChain } from '../../shared/wallet-types'
 import { type AddressHistory, historyMatchesStats } from './address-history'
+import { derivationPause } from './derivation-slice'
 import { completeFrom, listsWhole } from './snapshot'
 import type { WalletAddresses } from './wallet-addresses'
 
@@ -29,9 +30,6 @@ let cachedGaps:
       byAddress: Map<string, LaneIndex>
     }
   | undefined
-
-// Leave the service worker available for other wallet requests during lengthy key derivations.
-const derivationSliceMilliseconds = 16
 
 function skippedGaps(
   scope: string,
@@ -107,7 +105,7 @@ export function routineObservations(
         targets.add(address)
         pending.set(parsed.outputType, targets)
       }
-      let sliceStarted = performance.now()
+      const pauseIfNeeded = derivationPause()
       for (const range of cache.ranges) {
         const targets = pending.get(range.outputType)
         while (targets?.size && range.next <= range.end) {
@@ -116,10 +114,8 @@ export function routineObservations(
           cache.byAddress.set(address, { chain: range.chain, index })
           range.next++
           targets.delete(address)
-          if (performance.now() - sliceStarted >= derivationSliceMilliseconds) {
-            await new Promise<void>((resolve) => setTimeout(resolve, 0))
-            sliceStarted = performance.now()
-          }
+          const pause = pauseIfNeeded()
+          if (pause) await pause
         }
       }
       for (const address of unchecked) {

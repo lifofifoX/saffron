@@ -195,6 +195,50 @@ describe('additional address scanning for seed wallets', () => {
     }
   })
 
+  it('yields while rechecking an earlier batch after deep protected scans', async () => {
+    const chain = await startWallet()
+    const recovered = 200
+    chain.fund(await ordinalsAddress(recovered), 5_000n)
+    chain.fund(await paymentAddress('receive', 0), 1_000n)
+    await updateAccountState((await requireActiveWallet()).id, 'regtest', (account) => ({
+      ...account,
+      scanned: true,
+      usedOrdinalsIndexes: [recovered],
+    }))
+    await syncActiveWallet()
+    // Remember several empty batches beyond the recovered address, then lose the derived keys.
+    let through = recovered + gapLimit
+    for (let batch = 0; batch < 5; batch++) {
+      through = (await scanMoreActiveAddresses()).state.chains.ordinals.scannedThrough
+    }
+    const worker = await restartServiceWorker()
+    await worker.syncActiveWallet()
+
+    const core = await import('@saffron/core')
+    const derive = core.ordinalsAddress
+    let timerRan = false
+    const responsiveThrough: number[] = []
+    const observer = vi.spyOn(core, 'ordinalsAddress').mockImplementation((account, index) => {
+      if (index === recovered + gapLimit + 1 || index === gapLimit) {
+        timerRan = false
+        setTimeout(() => {
+          timerRan = true
+        }, 0)
+      }
+      if ((index === through || index === recovered - 1) && timerRan) responsiveThrough.push(index)
+      return derive(account, index)
+    })
+    try {
+      const scan = await import('../src/background/services/address-scan')
+      const recheck = await scan.scanMoreActiveAddresses({ recheckFrom: 0 })
+      expect(recheck.snapshot?.balances.total).toBe('6000')
+      expect(recheck.state.chains.ordinals.scannedThrough).toBe(through)
+      expect(responsiveThrough).toEqual([through, recovered - 1])
+    } finally {
+      observer.mockRestore()
+    }
+  })
+
   it('yields while checking an unfamiliar protected output and reuses the check on the next wake', async () => {
     const chain = await startWallet()
     const recovered = 500

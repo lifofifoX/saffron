@@ -11,6 +11,7 @@ import type { SeedScanChain, WalletNetwork } from '../../shared/wallet-types'
 import { storedUsedIndexes } from '../state/address-indexes'
 import type { AccountState } from '../state/wallet-state'
 import type { AddressScanObservations } from './address-scan-observations'
+import { derivationPause } from './derivation-slice'
 import { type ProtectedWindowProof, updateAddresses } from './shown-address'
 import { ownAddressesAtIndexes, type WalletAddress, type WalletAddresses } from './wallet-addresses'
 
@@ -54,13 +55,17 @@ export async function discoverUsedIndexes(
   const lanes = ordinals ? [receive, change, ordinals] : [receive, change]
   const nextBatches = () => lanes.map((lane) => ({ lane, indexes: lane.window.nextIndexes() }))
   async function query(batches: ReturnType<typeof nextBatches>) {
-    const entries = batches.flatMap(({ lane, indexes }) =>
-      indexes.map((index) => {
+    const entries: { lane: LaneScan; index: number; address: string }[] = []
+    const pauseIfNeeded = derivationPause()
+    for (const { lane, indexes } of batches) {
+      for (const index of indexes) {
         const address = lane.addressAt(index).address
         observed?.recordChecked(lane.chain, index, address)
-        return { lane, index, address }
-      }),
-    )
+        entries.push({ lane, index, address })
+        const pause = pauseIfNeeded()
+        if (pause) await pause
+      }
+    }
     const used = await esplora.usedAddresses(
       entries.map(({ address }) => address),
       observed?.observe,
