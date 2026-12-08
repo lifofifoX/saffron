@@ -168,6 +168,9 @@ async function runScan(
     ({ address }) => address,
   )
   const observed = new AddressScanObservations()
+  for (const chain of scanChains) {
+    for (const { index, address } of batches[chain]) observed.recordChecked(chain, index, address)
+  }
   // Check the tip alongside the bulk history query so a stale mainnet Esplora never advances the
   // manual scan cursor past recent transactions.
   const [usedAddresses] = await Promise.all([

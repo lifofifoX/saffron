@@ -522,6 +522,47 @@ describe('sync', () => {
     expect(result.snapshot?.balances.total).toBe('35000')
   })
 
+  it.each([
+    { lane: 'receive', index: 3 },
+    { lane: 'change', index: 19 },
+    { lane: 'change', index: 38 },
+  ] as const)(
+    'includes a later payment to already checked $lane index $index',
+    async ({ lane, index }) => {
+      await syncActiveWallet()
+      chain.fund(await paymentAddress('receive', 25), 1_000n)
+      chain.fund(await paymentAddress('receive', 44), 2_000n)
+      const earlier = await paymentAddress(lane, index)
+      const farther = await paymentAddress('receive', 55)
+      const beyond = await paymentAddress(lane, index + gapLimit)
+      let paid = false
+      vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+        if (
+          !paid &&
+          url.startsWith(`${esploraUrl}addresses/txs?`) &&
+          String(init?.body).includes(farther)
+        ) {
+          paid = true
+          chain.payIn(
+            [
+              { address: earlier, value: 30_000n },
+              { address: farther, value: 5_000n },
+            ],
+            true,
+          )
+          if (lane === 'change') chain.fund(beyond, 9_000n)
+        }
+        return chain.fetch(url, init)
+      })
+
+      const result = await scanMoreActiveAddresses()
+      expect(paid).toBe(true)
+      expect(result.found.receive).toEqual(lane === 'receive' ? [3, 25, 44, 55] : [25, 44, 55])
+      expect(result.found.change).toEqual(lane === 'change' ? [index, index + gapLimit] : [])
+      expect(result.snapshot?.balances.total).toBe(lane === 'receive' ? '38000' : '47000')
+    },
+  )
+
   it('counts a discovered payment that newer deposits pushed beyond the history limit', async () => {
     await syncActiveWallet()
     const address = await paymentAddress('receive', 25)

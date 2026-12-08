@@ -808,9 +808,10 @@ interface OrdClient {      // ord server, Accept: application/json
     Before saving the balance, a manual scan checks each address Esplora just reported as used, including those found during the follow-up scan.
     Its address stats must show a payment, account for the number and value of the unspent coins, and agree with the transaction history up to the 50 transactions Saffron reads.
     A transaction seen by the bulk scan must appear in the history of each wallet address it touched when it falls within that address's 50 transactions.
-    Follow-up batches keep those addresses as used even if a later bulk response omits them.
+    A payment seen on any bulk page counts even if an earlier or later query for its address missed it, and the scan checks any additional indexes that payment brings within the gap.
     If the bulk scan saw a transaction in a block, neither its history entry nor its unspent coins may still be listed as pending.
     A coin listed as unspent must also agree with the bulk scan, which may already have seen a transaction spend it.
+    Each recovered coin must agree with its funding transaction about confirmation, and that transaction must appear whenever the address history covers it.
     If the final read still disagrees, the scan reports an error and keeps its previous position.
     Known low: where the read showed the change paid, an address the account already knew used may still have answered before its server heard of the send, so a coin the send paid to one of the wallet's own used addresses, such as an inscription moved to the ordinals address, is missing until the next sync, which **Done** starts.
     Known low: that read starts once the one made beside the scan has ended, so an address whose unconfirmed transactions fill several pages is paged twice by such a sync.

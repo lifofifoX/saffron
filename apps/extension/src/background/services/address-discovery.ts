@@ -7,7 +7,7 @@ import {
   scanAddressChain,
   type UsedIndexes,
 } from '@saffron/core'
-import type { WalletNetwork } from '../../shared/wallet-types'
+import type { SeedScanChain, WalletNetwork } from '../../shared/wallet-types'
 import { storedUsedIndexes } from '../state/address-indexes'
 import type { AccountState } from '../state/wallet-state'
 import type { AddressScanObservations } from './address-scan-observations'
@@ -32,26 +32,28 @@ export async function discoverUsedIndexes(
 ): Promise<UsedIndexes> {
   if (addresses.layout === 'single-address') return { receive: [], change: [], ordinals: [] }
 
-  async function usedAmong(batch: string[]): Promise<Set<string>> {
-    const used = await esplora.usedAddresses(batch, observed?.observe)
-    observed?.includeUsedAddresses(batch, used)
-    return used
-  }
+  const usedAmong = (batch: string[]) => esplora.usedAddresses(batch, observed?.observe)
 
   const stored = storedUsedIndexes(accountState)
   const { handedOutReceive } = stored
+  const addressAt = (chain: SeedScanChain) => (index: number) => {
+    const address =
+      chain === 'ordinals' ? addresses.ordinals(index) : addresses.payment(chain, index)
+    observed?.recordChecked(chain, index, address.address)
+    return address
+  }
   const lanes: { receive: LaneScan; change: LaneScan; ordinals: LaneScan | null } = {
     receive: {
       known: stored.receive,
       handedOut: handedOutReceive,
-      addressAt: (index) => addresses.payment('receive', index),
+      addressAt: addressAt('receive'),
     },
     change: {
       known: stored.change,
-      addressAt: (index) => addresses.payment('change', index),
+      addressAt: addressAt('change'),
     },
     ordinals: addresses.ordinalsChain
-      ? { known: stored.ordinals, addressAt: addresses.ordinals }
+      ? { known: stored.ordinals, addressAt: addressAt('ordinals') }
       : null,
   }
   const scan = async ({ known, handedOut = -1, addressAt }: LaneScan, firstIndex = 0) =>
@@ -75,31 +77,36 @@ export async function discoverUsedIndexes(
   // of what it found, so each lane pages through its own, all of them at once.
   const initialWindows = accountState.scanned ? initialLaneWindows(lanes) : null
 
-  if (initialWindows) {
-    const used = await usedAmong(initialWindows.allAddresses)
-    const finish = (lane: LaneScan, entries: { index: number; address: string }[]) => {
-      const found = entries.filter(({ address }) => used.has(address)).map(({ index }) => index)
-
-      return scan(
-        { ...lane, known: unionIndexes(lane.known, found) },
-        lastScannedIndex(lane.known, gapLimit, lane.handedOut) + 1,
-      )
-    }
-    const [receive, change, ordinals] = await Promise.all([
-      finish(lanes.receive, initialWindows.receive),
-      finish(lanes.change, initialWindows.change),
-      lanes.ordinals ? finish(lanes.ordinals, initialWindows.ordinals) : [],
-    ])
-
-    return { receive, change, ordinals, handedOutReceive }
+  const initialUsed = initialWindows && (await usedAmong(initialWindows.allAddresses))
+  const extend = (lane: LaneScan, known: readonly number[], found: readonly number[]) =>
+    scan(
+      { ...lane, known: unionIndexes(known, found) },
+      lastScannedIndex(known, gapLimit, lane.handedOut) + 1,
+    )
+  const firstScan = (lane: LaneScan, entries?: { index: number; address: string }[]) => {
+    if (!entries || !initialUsed) return scan(lane)
+    const found = entries
+      .filter(({ address }) => initialUsed.has(address))
+      .map(({ index }) => index)
+    return extend(lane, lane.known, found)
   }
-
-  const [receive, change, ordinals] = await Promise.all([
-    scan(lanes.receive),
-    scan(lanes.change),
-    lanes.ordinals ? scan(lanes.ordinals) : [],
+  let [receive, change, ordinals] = await Promise.all([
+    firstScan(lanes.receive, initialWindows?.receive),
+    firstScan(lanes.change, initialWindows?.change),
+    lanes.ordinals ? firstScan(lanes.ordinals, initialWindows?.ordinals) : [],
   ])
 
+  // A later page can also pay an address checked by an earlier batch, even on another lane.
+  // Include those hits and check only the gaps they opened before accepting the balance.
+  while (observed) {
+    const found = observed.usedIndexes()
+    if (!foundNewlyUsed({ receive, change, ordinals }, found)) break
+    ;[receive, change, ordinals] = await Promise.all([
+      extend(lanes.receive, receive, found.receive),
+      extend(lanes.change, change, found.change),
+      lanes.ordinals ? extend(lanes.ordinals, ordinals, found.ordinals) : [],
+    ])
+  }
   return { receive, change, ordinals, handedOutReceive }
 }
 

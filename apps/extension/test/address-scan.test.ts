@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { defaultEndpoints } from '@saffron/chain'
-import { gapLimit, lastIssuableIndex, maximumInscriptionsPerCoin } from '@saffron/core'
+import { gapLimit, lastIssuableIndex, maximumInscriptionsPerCoin, networks } from '@saffron/core'
 import { loadMiniscript } from '@saffron/miniscript'
+import { hex } from '@scure/base'
+import { Transaction } from '@scure/btc-signer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import {
@@ -17,6 +19,7 @@ import { currentReceiveAddresses, newReceiveAddress } from '../src/background/se
 import { lock, unlock } from '../src/background/services/session'
 import {
   esploraUnreachableMessage,
+  movedCoinsMessage,
   ordUnreachableMessage,
   syncActiveWallet,
 } from '../src/background/services/sync'
@@ -31,7 +34,7 @@ import {
 } from '../src/background/services/wallets'
 import { updateAccountState } from '../src/background/state/state-store'
 import { sessionKeys } from '../src/shared/storage-keys'
-import { esploraUrl, fakeInscriptionId, medianTimeAt, ordUrl } from './fake-chain'
+import { esploraUrl, externalAddress, fakeInscriptionId, medianTimeAt, ordUrl } from './fake-chain'
 import {
   activeAccountState,
   asMainnetBuild,
@@ -440,6 +443,64 @@ describe('additional address scanning for seed wallets', () => {
 
     expect(saved.problems).toEqual([])
     expect((await activeAddressScanState()).chains.receive.scannedThrough).toBe(19)
+  })
+
+  it('rejects a pending coin whose history confirmed its inscription during recovery', async () => {
+    const chain = await startWallet()
+    await syncActiveWallet()
+    const address = await paymentAddress('receive', 25)
+    const first = chain.fund(address, 50_000n, { confirmed: false })
+    chain.inscribe(first, fakeInscriptionId('confirmed-during-scan'))
+    const stats = chain.hold(`/address/${address}`)
+    const coinsUrl = `${esploraUrl}address/${address}/utxo`
+    const scan = scanMoreActiveAddresses()
+    await stats.held
+
+    chain.mine()
+    chain.fund(address, 10_000n, { confirmed: false })
+    const coins = (await (await chain.fetch(coinsUrl)).json()) as { txid: string }[]
+    const pending = coins.map((coin) => ({ ...coin, status: { confirmed: false } }))
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) =>
+      url === coinsUrl ? Response.json(pending) : chain.fetch(url, init),
+    )
+    stats.release()
+
+    await expect(scan).rejects.toThrow(movedCoinsMessage)
+    vi.stubGlobal('fetch', chain.fetch)
+    expect((await scanMoreActiveAddresses()).foundInscriptions).toBe(1)
+  })
+
+  it('rejects a dropped outpoint when the complete address history lists its replacement', async () => {
+    const chain = await startWallet()
+    await syncActiveWallet()
+    const address = await paymentAddress('receive', 25)
+    const payerCoin = chain.fund(externalAddress, 50_000n)
+    const feeCoin = chain.fund(externalAddress, 2_000n)
+    const original = chain.payInMempool(payerCoin, address)
+    const coinsUrl = `${esploraUrl}address/${address}/utxo`
+    const originalCoins = await chain.fetch(coinsUrl)
+
+    const replacement = new Transaction()
+    for (const coin of [payerCoin, feeCoin]) {
+      const [txid = '', vout = '0'] = coin.split(':')
+      replacement.addInput({ txid, index: Number(vout) })
+    }
+    replacement.addOutputAddress(address, 49_000n, networks.regtest.addressFormat)
+    const broadcast = await chain.fetch(`${esploraUrl}tx`, {
+      method: 'POST',
+      body: hex.encode(replacement.unsignedTx),
+    })
+    const replacementId = await broadcast.text()
+    chain.drop(original)
+    chain.applyBroadcast(replacementId)
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) =>
+      url === coinsUrl ? originalCoins.clone() : chain.fetch(url, init),
+    )
+
+    await expect(scanMoreActiveAddresses()).rejects.toThrow(movedCoinsMessage)
+    vi.stubGlobal('fetch', chain.fetch)
+    const result = await scanMoreActiveAddresses()
+    expect(result.snapshot?.utxos.map(({ outpoint }) => outpoint)).toEqual([`${replacementId}:0`])
   })
 
   it('shares an in-flight manual scan so double triggers do not skip a batch', async () => {

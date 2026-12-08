@@ -1,4 +1,6 @@
 import { type EsploraTransaction, historyLength } from '@saffron/chain'
+import type { UsedIndexes } from '@saffron/core'
+import type { SeedScanChain } from '../../shared/wallet-types'
 import { type AddressHistory, historyMatchesStats } from './address-history'
 import { completeFrom, listsWhole } from './snapshot'
 
@@ -6,9 +8,11 @@ import { completeFrom, listsWhole } from './snapshot'
 export class AddressScanObservations {
   readonly spentOutpoints: Set<string>
   private readonly byAddress = new Map<string, Map<string, number | null>>()
+  private readonly checked: Map<string, { chain: SeedScanChain; index: number }>
 
   constructor(previous?: AddressScanObservations) {
     this.spentOutpoints = new Set(previous?.spentOutpoints)
+    this.checked = new Map(previous?.checked)
     for (const [address, transactions] of previous?.byAddress ?? []) {
       this.byAddress.set(address, new Map(transactions))
     }
@@ -29,34 +33,50 @@ export class AddressScanObservations {
     }
   }
 
-  includeUsedAddresses(batch: readonly string[], used: Set<string>): void {
-    for (const address of batch) {
-      if (this.byAddress.has(address)) used.add(address)
+  recordChecked(chain: SeedScanChain, index: number, address: string): void {
+    this.checked.set(address, { chain, index })
+  }
+
+  usedIndexes(): UsedIndexes {
+    const used: Record<SeedScanChain, number[]> = { receive: [], change: [], ordinals: [] }
+    for (const address of this.byAddress.keys()) {
+      const checked = this.checked.get(address)
+      if (checked) used[checked.chain].push(checked.index)
     }
+    return used
   }
 
   agreesWith(history: AddressHistory): boolean {
     const observed = this.byAddress.get(history.walletAddress.address)
-    if (!observed) return true
-    if (history.transactions.length === 0 || !historyMatchesStats(history)) return false
-
-    for (const coin of history.utxos) {
-      if (coin.blockHeight === null && typeof observed.get(coin.txid) === 'number') return false
+    if (observed && (history.transactions.length === 0 || !historyMatchesStats(history))) {
+      return false
     }
 
-    const listed = new Map(history.transactions.map(({ txid, blockHeight }) => [txid, blockHeight]))
+    const listed = new Map(
+      history.transactions.map((transaction) => [transaction.txid, transaction]),
+    )
     const wholeMempool = history.stats.mempool.transactionCount <= historyLength
     const wholeChain = listsWhole(history)
     const floor = completeFrom(history)
-    for (const [txid, height] of observed) {
-      const listedHeight = listed.get(txid)
-      if (listedHeight !== undefined) {
-        if (height !== null && listedHeight === null) return false
-        continue
+    // A bounded read can cut a block in two, or fill with mempool transactions alone.
+    const inRange = (height: number | null) =>
+      height === null ? wholeMempool : wholeChain || (floor > 0 && height >= floor)
+
+    for (const coin of history.utxos) {
+      const funding = listed.get(coin.txid)
+      if (funding) {
+        if (funding.blockHeight !== coin.blockHeight || funding.blockHash !== coin.blockHash) {
+          return false
+        }
+      } else if (inRange(coin.blockHeight)) {
+        return false
       }
-      // A bounded read can cut a block in two, or fill with mempool transactions alone.
-      const inRange = height === null ? wholeMempool : wholeChain || (floor > 0 && height >= floor)
-      if (inRange) return false
+      if (coin.blockHeight === null && typeof observed?.get(coin.txid) === 'number') return false
+    }
+    for (const [txid, height] of observed ?? []) {
+      const funding = listed.get(txid)
+      if (!funding && inRange(height)) return false
+      if (height !== null && funding?.blockHeight === null) return false
     }
     return true
   }
