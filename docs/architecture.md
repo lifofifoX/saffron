@@ -568,16 +568,20 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     A sync that would check an address past it fails and says the server reports more used addresses than Saffron can scan.
   - **Scanning additional addresses.** For the active recovery-phrase (`mnemonic`) wallet, **Scan more addresses** in the header's ⋯ menu (hidden while already on that screen) and in **Wallets**' row ⋯ menu (unavailable on inactive rows with **Switch to this wallet first**) opens **Scan addresses** (`ScanAddressesScreen` in `ui/pages/popup/wallets/scan-addresses-screen.tsx`).
     Regular syncs stay unchanged (`discoverUsedIndexes`).
+    The scan screen hides the header's address copy button because an empty manual scan does not refresh the wallet's receive address.
     Pressing **Scan next 20 addresses** (`wallet.scanMoreAddresses`, with `wallet.addressScanState` reading current ranges without contacting a server, both in `background/services/address-scan.ts`) asks Esplora about the next 20 indexes (`nextAddressScanRange` in `packages/core/src/scan/gap-limit.ts`) on payment receive, payment change and protected chains in one bulk request alongside `tip(network)` so a stale mainnet server never advances past recent transactions.
     Manual scanning stops at `lastIssuableIndex` (19,980) so any newly discovered address still leaves a full 20-address gap within `maximumAddressIndex`.
     Issuing or reserving a Bitcoin receive address between syncs leaves the next manual batch at the first index that a completed scan has yet to check.
     For an older wallet without a saved receive scan position, manual scanning starts after the gap that its last confirmed receive index proves was checked, or at index 20 if none was confirmed.
     Each session remembers how far manual scans reached per wallet, network and Esplora URL in `sessionKeys.addressScans` (cleared on lock, wallet removal and endpoint change), and concurrent calls share the in-flight scan.
     When the batch contains used addresses, `syncActiveWalletWithUsed` runs a fresh sync seeded with those indexes and persists them into `AccountState` once the full read succeeds.
+    Transactions seen during that scan are also checked against addresses in earlier manual batches for the same wallet, network and Esplora URL.
     A failed chain read leaves both the recorded indexes and the scan position untouched.
-    The result shows the BTC held on the newly found addresses and counts every inscription on their coins, including those beyond the first 20 IDs kept per coin.
+    The result shows the BTC held on the newly found addresses and counts every inscription on their indexed coins, including those beyond the first 20 IDs kept per coin.
+    If any coins are still awaiting indexing, the result labels the inscription count as provisional and shows how many coins remain to be indexed.
     When the batch finds activity only on addresses the wallet already tracks, the screen says so and shows the refreshed balance in the wallet.
     Reopening the screen during a scan shows the next ranges once the running batch finishes.
+    Returning to the scan screen after removing the active recovery-phrase wallet opens Home if the remaining active wallet cannot scan.
 - **Wrong-lane detection.**
   - An inscription arriving at a payment address is shown in the gallery, marked as on a payment address, and in the UTXO list.
     Where the gallery shows its collection as a row, the row carries the mark (section 7, **Collections and floor values**).

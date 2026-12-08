@@ -313,7 +313,8 @@ export type AddressScanResult = {
   checked: Record<SeedScanChain, AddressScanRange | null>
   found: Record<SeedScanChain, number[]>
   foundSats: string // unspent SATS currently held on newly discovered addresses
-  foundInscriptions: number // inscriptions currently held on newly discovered addresses
+  foundInscriptions: number // known inscriptions on newly discovered addresses
+  foundUnindexedCoins: number // coins on those addresses whose inscription count is still unknown
   foundOrdinalsCoins: number // unspent coins currently held on newly discovered protected addresses
   snapshot: WalletSnapshot | null // updated snapshot when the batch contained used addresses
 }

@@ -268,6 +268,27 @@ describe('additional address scanning for seed wallets', () => {
     expect(account.confirmedOrdinalsIndex).toBe(-1)
   })
 
+  it('reports the known inscriptions and coins awaiting indexing on discovered addresses', async () => {
+    const chain = await startWallet()
+    const knownAddress = await paymentAddress('receive', 0)
+    chain.fund(knownAddress, 1_000n, { confirmed: false })
+    await syncActiveWallet()
+
+    const recovered = await paymentAddress('receive', 25)
+    const confirmed = chain.fund(recovered, 10_000n)
+    const pending = chain.fund(recovered, 5_000n, { confirmed: false })
+    chain.inscribe(confirmed, fakeInscriptionId('confirmed'))
+    chain.inscribe(pending, fakeInscriptionId('pending'))
+
+    const result = await scanMoreActiveAddresses()
+    expect(result.foundSats).toBe('15000')
+    expect(result.foundInscriptions).toBe(1)
+    expect(result.foundUnindexedCoins).toBe(1)
+
+    chain.mine()
+    expect((await syncActiveWallet()).snapshot.inscriptions).toHaveLength(2)
+  })
+
   it('reports zero unspent SATS when a discovered address was already spent', async () => {
     const chain = await startWallet()
     const spentReceive = await paymentAddress('receive', 25)

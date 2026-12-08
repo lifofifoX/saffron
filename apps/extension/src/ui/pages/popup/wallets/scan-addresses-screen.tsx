@@ -32,6 +32,7 @@ import {
   syncing,
   syncWallet,
 } from '../../../stores/app'
+import { resetTo } from '../../../stores/navigation'
 import { SettingsSection } from '../settings-section'
 
 const chainRows: readonly { key: SeedScanChain; label: string; dot: string }[] = [
@@ -78,7 +79,10 @@ export function ScanAddressesScreen() {
   }, [walletId, network])
 
   useLayoutEffect(() => {
-    if (wallet?.kind !== 'mnemonic') return
+    if (wallet?.kind !== 'mnemonic') {
+      resetTo({ name: 'home' })
+      return
+    }
 
     let current = true
     function load() {
@@ -195,6 +199,7 @@ export function ScanAddressesScreen() {
     <Screen
       title="Scan addresses"
       walletHeader="full"
+      showCopyAddress={false}
       error={error}
       footer={
         scanState &&
@@ -373,9 +378,6 @@ function ScanOutcome({
     )
   }
 
-  const foundSats = BigInt(result.foundSats)
-  const detail = foundDetail(totalFound, foundSats, result.foundInscriptions)
-
   return (
     <div
       role="status"
@@ -388,7 +390,7 @@ function ScanOutcome({
         </span>
         Found {totalFound.toLocaleString('en-US')} used {addressNoun(totalFound)}
       </p>
-      <p class="text-content-muted tabular-nums">{detail}</p>
+      <p class="text-content-muted tabular-nums">{foundDetail(totalFound, result)}</p>
       {result.foundOrdinalsCoins > 0 && showsPrimaryOnly && (
         <p class="text-content-muted">Settings can list coins on other protected addresses too.</p>
       )}
@@ -396,19 +398,25 @@ function ScanOutcome({
   )
 }
 
-function foundDetail(totalFound: number, sats: bigint, inscriptions: number): string {
+function foundDetail(totalFound: number, result: AddressScanResult): string {
+  const sats = BigInt(result.foundSats)
+  const inscriptions = result.foundInscriptions
+  const unindexed = result.foundUnindexedCoins
   const parts: string[] = []
 
   if (sats > 0n) parts.push(`${formatBitcoin(sats)} BTC`)
-  if (inscriptions > 0) {
-    parts.push(`${inscriptions.toLocaleString('en-US')} ${inscriptionNoun(inscriptions)}`)
+  if (inscriptions > 0 || unindexed > 0) {
+    const noun = inscriptionNoun(inscriptions)
+    parts.push(`${inscriptions.toLocaleString('en-US')} ${unindexed > 0 ? 'known ' : ''}${noun}`)
   }
 
   if (parts.length === 0) {
     return `No unspent balance on ${totalFound === 1 ? 'this address' : 'these addresses'}.`
   }
 
-  return `${totalFound === 1 ? 'This address holds' : 'These addresses hold'} ${parts.join(' and ')}.`
+  const holdings = `${totalFound === 1 ? 'This address holds' : 'These addresses hold'} ${parts.join(' and ')}.`
+  if (unindexed === 0) return holdings
+  return `${holdings} ${unindexed.toLocaleString('en-US')} ${unindexed === 1 ? 'coin is' : 'coins are'} awaiting indexing.`
 }
 
 function emptyScanMessage(checked: Record<SeedScanChain, AddressScanRange | null>): string {

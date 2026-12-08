@@ -6,8 +6,15 @@ import { sessionKeys } from '../src/shared/storage-keys'
 import type { AddressScanResult, AddressScanState } from '../src/shared/wallet-types'
 import { ScanAddressesScreen } from '../src/ui/pages/popup/wallets/scan-addresses-screen'
 import { appState, resetSyncTracking } from '../src/ui/stores/app'
-import { resetTo } from '../src/ui/stores/navigation'
 import {
+  currentScreen,
+  goBack,
+  resetTo,
+  restoreStack,
+  screenStack,
+} from '../src/ui/stores/navigation'
+import {
+  buttonLabelled,
   buttonNamed,
   click,
   screen,
@@ -65,6 +72,7 @@ function scannedFirstBatch(): AddressScanResult {
     found: { receive: [], change: [], ordinals: [] },
     foundSats: '0',
     foundInscriptions: 0,
+    foundUnindexedCoins: 0,
     foundOrdinalsCoins: 0,
     snapshot: null,
   }
@@ -96,6 +104,29 @@ afterEach(async () => {
 })
 
 describe('ScanAddressesScreen', () => {
+  it('returns Home when Back from Wallets restores the scan after removing the active seed', async () => {
+    restoreStack([{ name: 'home' }, { name: 'scan-addresses' }, { name: 'wallets' }])
+    appState.value = {
+      ...walletState({ walletId: 'remaining' }),
+      activeWalletId: 'remaining',
+      wallets: [
+        {
+          id: 'remaining',
+          name: 'Remaining wallet',
+          kind: 'private-key',
+          layout: 'single-address',
+          parentWalletId: null,
+          backupStep: null,
+        },
+      ],
+    }
+    goBack()
+    expect(currentScreen.value.name).toBe('scan-addresses')
+
+    await show(h(ScanAddressesScreen, {}))
+    expect(screenStack.value).toEqual([{ name: 'home' }])
+  })
+
   it('shows derivation paths, a busy scanning state, and quiet empty feedback', async () => {
     const { held } = serve((request) => {
       if (request.operation === 'wallet.addressScanState') return { ok: true, result: scanState() }
@@ -147,6 +178,7 @@ describe('ScanAddressesScreen', () => {
       '0–39',
     )
     expect(screen().querySelector('[data-testid="scan-progress"] .scan-sweep')).toBeNull()
+    expect(buttonLabelled('Copy address')).toBeUndefined()
     expect(buttonNamed('Scan next 20 addresses')?.hasAttribute('disabled')).toBe(false)
   })
 
@@ -219,6 +251,7 @@ describe('ScanAddressesScreen', () => {
       found: { receive: [25], change: [], ordinals: [32] },
       foundSats: '60000',
       foundInscriptions: 1,
+      foundUnindexedCoins: 0,
       foundOrdinalsCoins: 1,
       snapshot: nextSnapshot,
     }
@@ -244,6 +277,40 @@ describe('ScanAddressesScreen', () => {
     expect(screen().querySelector('[data-testid="scan-row-ordinals"]')?.textContent).toContain('+1')
     expect(appState.value?.snapshot?.balances.total).toBe('60000')
   })
+
+  it.each([
+    { inscriptions: 1, unindexed: 1, detail: '1 known inscription. 1 coin is awaiting indexing.' },
+    {
+      inscriptions: 0,
+      unindexed: 2,
+      detail: '0 known inscriptions. 2 coins are awaiting indexing.',
+    },
+  ])(
+    'qualifies the inscription count when $unindexed recovered coins await indexing',
+    async ({ inscriptions, unindexed, detail }) => {
+      const result = {
+        ...scannedFirstBatch(),
+        found: { receive: [25], change: [], ordinals: [] },
+        foundSats: '15000',
+        foundInscriptions: inscriptions,
+        foundUnindexedCoins: unindexed,
+      }
+      serve((request) => {
+        if (request.operation === 'wallet.addressScanState')
+          return { ok: true, result: scanState() }
+        if (request.operation === 'wallet.scanMoreAddresses') return { ok: true, result }
+        return 'hold'
+      })
+
+      await show(h(ScanAddressesScreen, {}))
+      await settle()
+      await click(buttonNamed('Scan next 20 addresses'))
+      await settle()
+
+      const outcome = screen().querySelector('[data-testid="scan-result"]')?.textContent
+      expect(outcome).toContain(`This address holds 0.00015 BTC and ${detail}`)
+    },
+  )
 
   it('reports activity on an already known address when a scan refreshes its balance', async () => {
     const state = scanState()
@@ -286,6 +353,7 @@ describe('ScanAddressesScreen', () => {
       found: { receive: [22], change: [], ordinals: [] },
       foundSats: '0',
       foundInscriptions: 0,
+      foundUnindexedCoins: 0,
       foundOrdinalsCoins: 0,
       snapshot: null,
     }
@@ -447,6 +515,7 @@ describe('ScanAddressesScreen', () => {
               found: { receive: [25], change: [], ordinals: [] },
               foundSats: '50000',
               foundInscriptions: 0,
+              foundUnindexedCoins: 0,
               foundOrdinalsCoins: 0,
               snapshot: null,
             },
@@ -511,6 +580,7 @@ describe('ScanAddressesScreen', () => {
             found: { receive: [], change: [], ordinals: [] },
             foundSats: '0',
             foundInscriptions: 0,
+            foundUnindexedCoins: 0,
             foundOrdinalsCoins: 0,
             snapshot: null,
           },

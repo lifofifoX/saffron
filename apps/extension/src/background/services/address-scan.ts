@@ -156,13 +156,16 @@ async function runScan(
   }
 
   const addresses = await walletAddresses(record, clients.network)
+  const addressAt = (chain: SeedScanChain, index: number) =>
+    chain === 'ordinals'
+      ? addresses.ordinals(index).address
+      : addresses.payment(chain, index).address
+  const batch = (chain: SeedScanChain) =>
+    entriesForRange(checked[chain], (index) => addressAt(chain, index))
   const batches = {
-    receive: entriesForRange(
-      checked.receive,
-      (index) => addresses.payment('receive', index).address,
-    ),
-    change: entriesForRange(checked.change, (index) => addresses.payment('change', index).address),
-    ordinals: entriesForRange(checked.ordinals, (index) => addresses.ordinals(index).address),
+    receive: batch('receive'),
+    change: batch('change'),
+    ordinals: batch('ordinals'),
   }
   const allAddresses = [...batches.receive, ...batches.change, ...batches.ordinals].map(
     ({ address }) => address,
@@ -194,13 +197,24 @@ async function runScan(
   const foundAny = scanChains.some((chain) => batchFound[chain].length > 0)
 
   let found: Record<SeedScanChain, number[]> = { receive: [], change: [], ordinals: [] }
-  let foundSats = '0'
-  let foundInscriptions = 0
-  let foundOrdinalsCoins = 0
+  let holdings = { sats: 0n, inscriptions: 0, unindexedCoins: 0, ordinalsCoins: 0 }
   let snapshot: WalletSnapshot | null = null
 
   if (foundAny) {
     const beforeUsed = storedUsedIndexes(accountStateFor(stateAfterRead, record.id, network))
+    // A transaction on any page can also touch an address from an earlier manual batch.
+    // The seeded sync already derives the whole normal gap. Fill in only the older indexes past it.
+    for (const chain of scanChains) {
+      const through = Math.min(cursor[chain] ?? -1, lastIssuableIndex)
+      const normalThrough = lastScannedIndex(
+        [...beforeUsed[chain], ...batchFound[chain]],
+        gapLimit,
+        chain === 'receive' ? beforeUsed.handedOutReceive : -1,
+      )
+      for (let index = normalThrough + 1; index <= through; index++) {
+        observed.recordChecked(chain, index, addressAt(chain, index))
+      }
+    }
     const syncResult = await syncActiveWalletWithUsed(
       record.id,
       network,
@@ -216,11 +230,7 @@ async function runScan(
       ordinals: newlyFound(beforeUsed.ordinals, syncResult.used.ordinals),
     }
 
-    const summary = summarizeFoundCoins(syncResult.addresses, found, syncResult.utxos)
-
-    foundSats = summary.sats.toString()
-    foundInscriptions = summary.inscriptions
-    foundOrdinalsCoins = summary.ordinalsCoins
+    holdings = summarizeFoundCoins(syncResult.addresses, found, syncResult.utxos)
     snapshot = syncResult.snapshot
   }
 
@@ -240,9 +250,10 @@ async function runScan(
     state: buildScanState(network, accountStateFor(latestState, record.id, network), latestCursor),
     checked,
     found,
-    foundSats,
-    foundInscriptions,
-    foundOrdinalsCoins,
+    foundSats: holdings.sats.toString(),
+    foundInscriptions: holdings.inscriptions,
+    foundUnindexedCoins: holdings.unindexedCoins,
+    foundOrdinalsCoins: holdings.ordinalsCoins,
     snapshot,
   }
 }
@@ -370,7 +381,7 @@ function summarizeFoundCoins(
   addresses: WalletAddresses,
   found: Record<SeedScanChain, readonly number[]>,
   utxos: readonly WalletUtxo[],
-): { sats: bigint; inscriptions: number; ordinalsCoins: number } {
+): { sats: bigint; inscriptions: number; unindexedCoins: number; ordinalsCoins: number } {
   const ordinalsAddresses = new Set(
     found.ordinals.map((index) => addresses.ordinals(index).address),
   )
@@ -381,6 +392,7 @@ function summarizeFoundCoins(
   ])
   let sats = 0n
   let inscriptions = 0
+  let unindexedCoins = 0
   let ordinalsCoins = 0
 
   for (const utxo of utxos) {
@@ -388,8 +400,9 @@ function summarizeFoundCoins(
 
     sats += utxo.value
     inscriptions += utxo.inscriptionCount
+    if (!utxo.indexed) unindexedCoins += 1
     if (ordinalsAddresses.has(utxo.address)) ordinalsCoins += 1
   }
 
-  return { sats, inscriptions, ordinalsCoins }
+  return { sats, inscriptions, unindexedCoins, ordinalsCoins }
 }

@@ -59,6 +59,7 @@ import {
   mnemonic,
   ordinalsAddress,
   paymentAddress,
+  restartServiceWorker,
   send,
   startWallet,
 } from './service-setup'
@@ -498,6 +499,37 @@ describe('sync', () => {
     vi.stubGlobal('fetch', chain.fetch)
     expect((await scanMoreActiveAddresses()).snapshot?.balances.total).toBe('85000')
   })
+
+  it.each([45, 65])(
+    'recognizes a payment to receive %i and change in an earlier manual batch',
+    async (index) => {
+      await syncActiveWallet()
+      const first = await scanMoreActiveAddresses()
+      expect(first.checked.change).toEqual({ start: 20, end: 39 })
+      expect(first.found.change).toEqual([])
+
+      if (index === 65) chain.fund(await paymentAddress('receive', 45), 1_000n)
+      const txid = chain.payIn(
+        [
+          { address: await paymentAddress('receive', index), value: 10_000n },
+          { address: await paymentAddress('change', 25), value: 90_000n },
+        ],
+        true,
+      )
+      await restartServiceWorker()
+      const scans = await import('../src/background/services/address-scan')
+      const scan = await scans.scanMoreActiveAddresses()
+
+      const total = index === 65 ? '101000' : '100000'
+      expect(scan.snapshot?.balances.total).toBe(total)
+      expect(scan.snapshot?.activity.find((entry) => entry.txid === txid)?.netValue).toBe('100000')
+      expect(scan.found.receive).toEqual(index === 65 ? [45, 65] : [45])
+      expect(scan.found.change).toEqual([25])
+      expect(scan.foundSats).toBe(total)
+      const restarted = await restartServiceWorker()
+      expect((await restarted.syncActiveWallet()).snapshot.balances.total).toBe(total)
+    },
+  )
 
   it('includes both outputs when a later bulk query misses one of the wallet addresses', async () => {
     await syncActiveWallet()

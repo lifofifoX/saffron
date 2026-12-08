@@ -160,7 +160,6 @@ describe('the pinned wallet header across extension screens', () => {
       h(RefreshScreen, { pathIndex: 0 }),
       h(InscriptionScreen, { inscriptionId }),
       h(CollectionScreen, { slug: 'punks' }),
-      h(ScanAddressesScreen, {}),
     ]
 
     for (const view of screens) {
@@ -205,6 +204,7 @@ describe('the pinned wallet header across extension screens', () => {
 
     navigate({ name: 'scan-addresses' })
     await show(h(ScanAddressesScreen, {}))
+    expect(headerButtonLabels()).toEqual(['Lock', 'More'])
     expect(menuItemNamed('More', 'Scan more addresses')).toBeUndefined()
 
     resetTo({ name: 'home' })
