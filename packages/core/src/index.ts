@@ -139,6 +139,7 @@ export {
   type AddressChainScan,
   AddressScanLimitError,
   type AddressScanRange,
+  AddressScanWindow,
   gapLimit,
   highestIndex,
   isScannedIndex,

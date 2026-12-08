@@ -564,6 +564,26 @@ describe('sync', () => {
     },
   )
 
+  it('keeps a recovered protected coin and discovers nearby payments with a bounded regular scan', async () => {
+    await syncActiveWallet()
+    await scanMoreActiveAddresses()
+    chain.fund(await ordinalsAddress(45), 5_000n)
+    const recovered = await scanMoreActiveAddresses()
+    expect(recovered.found.ordinals).toEqual([45])
+
+    const regularBatches: string[][] = []
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.startsWith(`${esploraUrl}addresses/txs?`)) {
+        regularBatches.push(JSON.parse(String(init?.body)) as string[])
+      }
+      return chain.fetch(url, init)
+    })
+    expect((await syncActiveWallet()).snapshot.balances.total).toBe('5000')
+    expect(regularBatches.map((batch) => batch.length)).toEqual([4 * gapLimit])
+    chain.fund(await ordinalsAddress(63), 7_000n)
+    expect((await syncActiveWallet()).snapshot.balances.total).toBe('12000')
+  })
+
   it('includes both outputs when a later bulk query misses one of the wallet addresses', async () => {
     await syncActiveWallet()
     const earlier = await paymentAddress('receive', 3)

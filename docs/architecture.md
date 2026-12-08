@@ -561,7 +561,8 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
   If a sync or another send takes the change index shown in the review, the user must review the send again.
   A child of a coin on a receive address takes two, the coin's then the next free one for its change, confirming checks both, and the last it pays is reserved (CPFP, section 8).
 - **Scanning.**
-  - Each sync checks every address of each chain not yet known to be used, from the first one until 20 addresses in a row past the last used one have no transactions, mempool included.
+  - Each sync checks the first 20 addresses on each chain and the next 20 after each used address for transactions, mempool included.
+    A deeply recovered address stays in the wallet's coin and history reads, and its next 20 addresses are checked without probing the entire unused gap that precedes it.
     The chains are the payment lane's receive and change chains and, for a seed or a Ledger, the ordinals lane's (`discoverUsedIndexes`).
     The receive chain is also checked 20 addresses past the last one the wallet issued or reserved (`handedOutReceive`, kept in its state), where a marketplace payout may wait past the gap, and the wallet knows those addresses as its own (`ownAddressLookup`).
     The first ordinals address is read whether or not it is used.

@@ -9,6 +9,8 @@ export type UsedIndexes = {
   // The highest receive index the wallet issued or reserved for a payout, used or not. A payout
   // may be reserved past the gap, so the receive lane's window is a full gap past this one too.
   handedOutReceive?: number
+  // The contiguous receive prefix checked by this discovery, when it ran one.
+  scannedReceiveThrough?: number
 }
 
 export type LaneAddresses = {
