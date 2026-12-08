@@ -1,15 +1,18 @@
 import {
+  addressOrNull,
   gapLimit,
   lastIssuableIndex,
   lastRecoverableIndex,
   lastScannedIndex,
   networks,
+  outputTypeOf,
   parseAddress,
 } from '@saffron/core'
 import type { WalletNetwork } from '../../shared/wallet-types'
 import { storedUsedIndexes, withReservedReceiveIndexes } from '../state/address-indexes'
 import { loadWalletState, stateUpdatesSettled } from '../state/state-store'
 import { accountStateFor, type WalletState } from '../state/wallet-state'
+import { derivationPause } from './derivation-slice'
 import { requireSameSession } from './session'
 import { shownPaymentIndex, updateAddresses } from './shown-address'
 import { walletAddresses } from './wallet-addresses'
@@ -66,11 +69,23 @@ export async function localPayouts(
     // (avoiding loading the miniscript WASM engine unnecessarily).
     if (wallet.kind === 'miniscript' && !hasMiniscriptOutput()) continue
     const addresses = await walletAddresses(wallet, bitcoinNetwork)
+    const candidates = new Set(paid)
+    if (last - first >= gapLimit) {
+      const type = outputTypeOf(addresses.payment('receive', 0).spend)
+      for (const address of candidates) {
+        if (addressOrNull(address, bitcoinNetwork)?.outputType !== type) candidates.delete(address)
+      }
+      if (!candidates.size) continue
+    }
     const indexes: number[] = []
+    const pauseIfNeeded = derivationPause()
     for (let index = last; index >= first; index -= 1) {
-      if (!paid.has(addresses.payment('receive', index).address)) continue
-      indexes.push(index)
-      if (!reserving) break
+      if (candidates.delete(addresses.payment('receive', index).address)) {
+        indexes.push(index)
+        if (!reserving || !candidates.size) break
+      }
+      const pause = pauseIfNeeded()
+      if (pause) await pause
     }
     if (indexes.length) payouts.push({ id: wallet.id, name: wallet.name, indexes })
   }

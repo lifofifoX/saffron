@@ -10,6 +10,7 @@ import {
   newReceiveAddress,
   paidAddressMessage,
 } from '../src/background/services/receive'
+import { prepareBitcoinSend } from '../src/background/services/send'
 import { lock, unlock } from '../src/background/services/session'
 import { syncActiveWallet } from '../src/background/services/sync'
 import {
@@ -18,11 +19,13 @@ import {
   requireActiveWallet,
 } from '../src/background/services/wallets'
 import { updateAccountState } from '../src/background/state/state-store'
-import type { FakeChain } from './fake-chain'
+import { externalAddress, type FakeChain } from './fake-chain'
 import {
   activeAccountState,
   mnemonic,
+  ordinalsAddress,
   paymentAddress,
+  restartServiceWorker,
   startWallet,
   syncedAddresses,
   vaultPassword,
@@ -132,6 +135,55 @@ describe('receive addresses', () => {
       address: high,
     })
   })
+
+  it.each(['Bitcoin', 'Protected'])(
+    'keeps confirmation responsive while checking a %s payout after a deep receive recovery',
+    async (lane) => {
+      const recovered = 300
+      chain.fund(await paymentAddress('receive', recovered), 100_000n)
+      await updateAccountState((await requireActiveWallet()).id, 'regtest', (account) => ({
+        ...account,
+        scanned: true,
+        usedReceiveIndexes: [recovered],
+      }))
+      const protectedOnly = lane === 'Protected'
+      const preview = await prepareBitcoinSend({
+        recipient: protectedOnly ? await ordinalsAddress(0) : externalAddress,
+        amount: protectedOnly ? 'max' : '10000',
+        feeRate: 1,
+        pathIndex: null,
+        preimages: [],
+        coins: null,
+      })
+      await restartServiceWorker()
+      const { confirmSend } = await import('../src/background/services/send')
+      const core = await import('@saffron/core')
+      const derive = core.paymentAddress
+      let checked = 0
+      let timerRan = false
+      let yieldedBeforeEnd = false
+      const observer = vi
+        .spyOn(core, 'paymentAddress')
+        .mockImplementation((account, path, index) => {
+          if (path === 'receive' && index >= gapLimit && index < recovered) {
+            checked++
+            if (index === recovered - 1)
+              setTimeout(() => {
+                timerRan = true
+              }, 0)
+            if (index === gapLimit) yieldedBeforeEnd = timerRan
+          }
+          return derive(account, path, index)
+        })
+      try {
+        await expect(confirmSend(preview.planId, true)).resolves.toHaveProperty('txid')
+        if (protectedOnly) expect(checked).toBe(0)
+        else expect(yieldedBeforeEnd).toBe(true)
+      } finally {
+        observer.mockRestore()
+      }
+    },
+  )
 
   it('keeps showing an issued address above the last used one', async () => {
     await syncActiveWallet()

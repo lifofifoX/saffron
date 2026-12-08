@@ -2546,7 +2546,9 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
     `unspentWalletCoins` (`packages/chain/src/spent-coins.ts`) starts `ord` asset reads as soon as funding transactions resolve without waiting for the tip height read first, and `readListingCoins` reads the session snapshot alongside the chain calls.
     The view and the approval each run that read, `marketAccount` and `readPreviousOutputs` at once.
     Approval reuses verified inscription names from the shown view, and `signReviewedMarket` passes the reviewed `addresses` into `commitDestinations` so a protected primary address at index 20 or above isn't rechecked twice.
-    When `localPayouts` scans wallets for matching receive addresses, standard wallets check the paid address set directly without parsing outputs, and output types are parsed lazily (stopping at the first `p2wsh` or `p2tr` output) only when a miniscript wallet has indexes to scan, so standard `p2wpkh` payouts never load the miniscript WASM engine.
+    For a payout search within one recovery gap, `localPayouts` compares standard receive addresses directly and checks output types only when a miniscript wallet has indexes to scan.
+    For a longer search it checks only outputs the wallet’s receive script can match and yields while deriving addresses.
+    Standard `p2wpkh` payouts skip the miniscript WASM engine.
     It gets those coins’ inscriptions from ord. For an unpublished parent supplied as `nonWitnessUtxo`, signing checks the complete parent against its txid and warns that its inscriptions are unknown.
     The review shows the fee and its rate, every output and its owner, where each inscription lands (section 8), and what leaves the wallet.
     Outputs worth more than the verified inputs are refused. A fee rate above `maximumFeeRate` gets a warning for signing alone.
