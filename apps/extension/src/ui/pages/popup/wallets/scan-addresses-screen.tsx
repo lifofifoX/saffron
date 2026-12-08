@@ -454,18 +454,18 @@ function foundDetail(totalFound: number, result: AddressScanResult): string {
 }
 
 function emptyScanMessage(checked: Record<SeedScanChain, AddressScanRange | null>): string {
-  const ranges = Object.values(checked).filter((range): range is AddressScanRange => range !== null)
-  const first = ranges[0]
-  const sameRange =
-    first !== undefined &&
-    ranges.every((range) => range.start === first.start && range.end === first.end)
-
-  if (!sameRange) return 'No activity found in the scanned indexes.'
-  if (first.start === first.end) {
-    return `No activity found at index ${first.start.toLocaleString('en-US')}.`
+  const paths = chainRows.flatMap(({ key, label }) => {
+    const range = checked[key]
+    if (!range) return []
+    const indexes = `${range.start === range.end ? 'index' : 'indexes'} ${formatRange(range)}`
+    return [{ label, indexes }]
+  })
+  const list = new Intl.ListFormat('en-US', { type: 'disjunction' })
+  const first = paths[0]
+  if (first && paths.every((path) => path.indexes === first.indexes)) {
+    return `No activity found at ${first.indexes} on ${list.format(paths.map((path) => path.label))}.`
   }
-
-  return `No activity found in indexes ${formatRange(first)}.`
+  return `No activity found on ${list.format(paths.map((path) => `${path.label} (${path.indexes})`))}.`
 }
 
 function formatRange(range: AddressScanRange): string {

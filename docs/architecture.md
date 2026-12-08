@@ -589,6 +589,7 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     The result shows the BTC held on the newly found addresses and counts every inscription on their indexed coins, including those beyond the first 20 IDs kept per coin.
     If any coins are still awaiting indexing, the result labels the inscription count as provisional and shows how many coins remain to be indexed.
     When the batch finds activity only on addresses the wallet already tracks, the screen says so and shows the refreshed balance in the wallet.
+    An empty result names each path checked and the index range it covered.
     Reopening the screen during a scan shows the next ranges once the running batch finishes.
     Returning to the scan screen after removing the active recovery-phrase wallet opens Home if the remaining active wallet cannot scan.
 - **Wrong-lane detection.**

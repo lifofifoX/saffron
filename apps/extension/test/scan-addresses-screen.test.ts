@@ -174,7 +174,7 @@ describe('ScanAddressesScreen', () => {
     await settle()
 
     expect(screen().querySelector('[data-testid="scan-result"]')?.textContent).toBe(
-      'No activity found in indexes 20–39.',
+      'No activity found at indexes 20–39 on Bitcoin receive, Bitcoin change, or Protected.',
     )
     expect(screen().querySelector('[data-testid="scan-row-receive"]')?.textContent).toContain(
       '0–39',
@@ -204,7 +204,7 @@ describe('ScanAddressesScreen', () => {
       payload: { recheckFrom: 20 },
     })
     expect(screen().querySelector('[data-testid="scan-result"]')?.textContent).toBe(
-      'No activity found in indexes 20–39.',
+      'No activity found at indexes 20–39 on Bitcoin receive, Bitcoin change, or Protected.',
     )
     const index = fieldLabelled('Starting index')
     await typeInto(index, '40')
@@ -213,6 +213,32 @@ describe('ScanAddressesScreen', () => {
     expect(buttonNamed('Recheck index 39')?.hasAttribute('disabled')).toBe(false)
     await click(buttonNamed('Scan next 20 addresses'))
     expect(requests.at(-1)).toMatchObject({ operation: 'wallet.scanMoreAddresses', payload: null })
+  })
+
+  it('names only the paths covered by an empty recheck', async () => {
+    const state = scanState()
+    state.chains.receive.scannedThrough = 239
+    state.chains.receive.next = { start: 240, end: 259 }
+    const result = {
+      ...scannedFirstBatch(),
+      state,
+      checked: { receive: { start: 200, end: 219 }, change: null, ordinals: null },
+    }
+    serve((request) => {
+      if (request.operation === 'wallet.addressScanState') return { ok: true, result: state }
+      if (request.operation === 'wallet.scanMoreAddresses') return { ok: true, result }
+      return 'hold'
+    })
+    await show(h(ScanAddressesScreen, {}))
+    await settle()
+    await click(screen().querySelector('summary') ?? undefined)
+    await typeInto(fieldLabelled('Starting index'), '200')
+    await click(buttonNamed('Recheck indexes 200–219'))
+    await settle()
+
+    expect(screen().querySelector('[data-testid="scan-result"]')?.textContent).toBe(
+      'No activity found at indexes 200–219 on Bitcoin receive.',
+    )
   })
 
   it('updates the next range after returning while an empty scan is still running', async () => {
@@ -597,7 +623,7 @@ describe('ScanAddressesScreen', () => {
     expect(screen().textContent).toContain('The Esplora server returned an error.')
   })
 
-  it('uses generic empty wording when chains checked different index ranges', async () => {
+  it('shows each checked range when the paths cover different indexes', async () => {
     serve((request) => {
       if (request.operation === 'wallet.addressScanState') return { ok: true, result: scanState() }
       if (request.operation === 'wallet.scanMoreAddresses') {
@@ -629,7 +655,7 @@ describe('ScanAddressesScreen', () => {
     await settle()
 
     expect(screen().querySelector('[data-testid="scan-result"]')?.textContent).toBe(
-      'No activity found in the scanned indexes.',
+      'No activity found on Bitcoin receive (indexes 46–65), Bitcoin change (indexes 40–59), or Protected (indexes 40–59).',
     )
   })
 })
