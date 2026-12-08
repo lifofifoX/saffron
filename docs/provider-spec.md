@@ -183,12 +183,13 @@ Package signing checks independently again.
 
 `getMarketDestinations` previews a run of up to 20 consecutive unused Bitcoin receive indexes after the issued and reserved addresses and payments within the ordinary recovery window.
 An isolated paid index beyond that window moves the run only if it would fall among the requested destinations.
+A site can split a payout quote across listings by signing them in order, starting with the first address in the quote.
 An unused index zero can be a payment destination once; proving the stable identity does not use it for a payment.
 Repeated reads can return the same addresses.
 A preview answers from the account as the wallet's last sync saved it, so a site never waits on the chain for a quote.
 A `signMarketPackage` approval reviews the package against a chain read at most 15 seconds old.
 A purchase is reviewed against a sync, so when the wallet holds none under 15 seconds old, a preview of its change starts one without waiting for it, and the sync runs while the site builds its package.
-A listing is reviewed against a read of its roots and of which previewed addresses a payment reached, made as its window opens and again on approval.
+When a listing opens and again on approval, Saffron reads its roots and checks whether a payment has reached any of its submitted payout addresses.
 When that read shows a payment at a previewed address, Saffron refuses the package and the next preview skips the address.
 A payment at a purchase's change address newer than the sync goes unseen until the next one.
 A purchase can ask for exactly one change address; only a wallet past its last address index, 19,980, returns an empty array.

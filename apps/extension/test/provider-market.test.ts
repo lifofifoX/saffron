@@ -239,6 +239,62 @@ describe('market account', () => {
     expect((await activeAccountState()).reservedReceiveIndexes).toEqual([1])
   })
 
+  async function quoteAcrossPaidAddress() {
+    await connect()
+    const seller = await read()
+    chain.fund(await paymentAddress('receive', 20), 1_000n)
+    await syncActiveWallet()
+    await scanMoreActiveAddresses()
+    await commitDestinations(
+      await connectedRecord(origin),
+      origin,
+      seller.ordinals.address,
+      await payouts(19),
+      [],
+    )
+    const quoted = await payouts(2)
+    expect(quoted).toEqual([
+      await paymentAddress('receive', 21),
+      await paymentAddress('receive', 22),
+    ])
+    expect(await payouts(1)).toEqual([await paymentAddress('receive', 19)])
+    const listing = (payout: string) => {
+      const carrier = chain.fund(seller.ordinals.address, 777n)
+      chain.inscribe(carrier, fakeInscriptionId(payout))
+      const anchor = chain.fund(externalAddress, 500n)
+      return listingPackage(seller, carrier, anchor, payout).request
+    }
+    return { quoted, listing }
+  }
+
+  it('signs each payout of a batch separately across an isolated paid address', async () => {
+    const { quoted, listing } = await quoteAcrossPaidAddress()
+    for (const payout of quoted) await signPackage(listing(payout))
+    expect((await activeAccountState()).reservedReceiveIndexes.slice(-2)).toEqual([21, 22])
+  })
+
+  it('refuses a batch payout paid while its individual listing is open', async () => {
+    const { quoted, listing } = await quoteAcrossPaidAddress()
+    const [payout] = quoted
+    if (!payout) throw new Error('Expected a payout address')
+    const response = failureOf(call('signMarketPackage', listing(payout)))
+    const id = await waitingRequest(page.requests.length + 1)
+    expect(await approvalView(id)).toMatchObject({
+      kind: 'market-package',
+      payouts: [{ address: payout }],
+    })
+
+    chain.fund(payout, 5_000n)
+    await expect(approve(id, { walletId: (await requireActiveWallet()).id })).rejects.toThrow(
+      'must pay a fresh wallet address',
+    )
+    await rejectApproval(id)
+    await response
+    const state = await activeAccountState()
+    expect(state.usedReceiveIndexes).toContain(21)
+    expect(state.reservedReceiveIndexes).not.toContain(21)
+  })
+
   it('keeps a payout batch contiguous when it would cross an isolated paid index', async () => {
     await connect()
     chain.fund(await paymentAddress('receive', 28), 1_000n)

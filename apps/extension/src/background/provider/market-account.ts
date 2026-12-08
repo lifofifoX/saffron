@@ -1,6 +1,7 @@
 import type { TrackChainRead } from '@saffron/chain'
 import {
   carriesInscriptions,
+  gapLimit,
   lastIssuableIndex,
   minimumFeeRate,
   networks,
@@ -115,20 +116,30 @@ export function marketReceiveWindow(
   state: AccountState,
   addresses: WalletAddresses,
   count: number,
+  firstPayout?: string,
 ) {
   let first = Math.max(state.issuedReceiveIndex, receiveIssuanceAnchor(state)) + 1
   const used = new Set(state.usedReceiveIndexes)
-  // A distant payment rules out its own index. Skip past it only when this quote would cross it.
-  for (let index = first; index < first + count && index <= lastIssuableIndex; index++) {
-    if (used.has(index)) first = index + 1
+  let index = first
+  // A listing can spend the first addresses of a larger quote. Crossing a distant paid index
+  // can move the start of that quote, even when the individual listing would fit before it.
+  const largest = firstPayout === undefined ? count : gapLimit
+  for (let size = count; size <= largest; size++) {
+    for (; index < first + size && index <= lastIssuableIndex; index++) {
+      if (used.has(index)) first = index + 1
+    }
+    if (first + size - 1 > lastIssuableIndex) break
+    if (firstPayout !== undefined && addresses.payment('receive', first).address !== firstPayout)
+      continue
+    return {
+      first,
+      addresses: Array.from(
+        { length: count },
+        (_, position) => addresses.payment('receive', first + position).address,
+      ),
+    }
   }
-  return {
-    first,
-    addresses: Array.from(
-      { length: Math.max(0, Math.min(count, lastIssuableIndex - first + 1)) },
-      (_, position) => addresses.payment('receive', first + position).address,
-    ),
-  }
+  return { first, addresses: [] }
 }
 
 // A purchase is reviewed against a sync at most 15 seconds old. The quote of its change starts that
@@ -146,13 +157,14 @@ export async function recordPaidQuotes(
   wallet: ConnectedWallet,
   state: AccountState,
   count: number,
+  firstPayout?: string,
   trackRead?: TrackChainRead,
 ) {
   const [addresses, { esplora }] = await Promise.all([
     walletAddresses(wallet.record, networks[wallet.network]),
     chainClients(wallet.network, trackRead),
   ])
-  const { first, addresses: quoted } = marketReceiveWindow(state, addresses, count)
+  const { first, addresses: quoted } = marketReceiveWindow(state, addresses, count, firstPayout)
   const paid = await esplora.usedAddresses(quoted).catch(rethrowAsChainRead)
 
   await recordPaidReceiveIndexes(
@@ -189,6 +201,7 @@ export async function commitDestinations(
   destinations: readonly string[],
   outpoints: string[],
   verifiedAddresses?: WalletAddresses,
+  firstPayout?: string,
 ) {
   let addresses = verifiedAddresses
 
@@ -209,6 +222,7 @@ export async function commitDestinations(
       current,
       resolvedAddresses,
       destinations.length,
+      firstPayout,
     )
     requireFreshMarketDestinations(destinations, fresh)
     return withReservedReceiveIndexes(

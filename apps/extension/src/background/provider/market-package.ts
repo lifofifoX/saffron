@@ -41,12 +41,21 @@ type MarketView = Extract<ApprovalView, { kind: 'market-package' }>
 export async function reviewForMarket(
   wallet: ConnectedWallet,
   origin: string,
-  { request, rootOutpoints, buyerFunding, destinationCount }: PreparedMarketPackage,
+  {
+    request,
+    rootOutpoints,
+    buyerFunding,
+    destinationCount,
+    firstPayoutScript,
+  }: PreparedMarketPackage,
   knownNamer?: InscriptionNamer,
 ) {
   const { record, network } = wallet
   requireMarketSeed(record)
   const quoted = await readSiteAccount(wallet, origin)
+  const firstPayout = firstPayoutScript
+    ? (addressOfScript(firstPayoutScript, networks[network]) ?? undefined)
+    : undefined
 
   // A listing spends only its roots, so once a sync has scanned the account its coins come from
   // reading those, and its payouts from asking which quoted addresses a payment reached. A
@@ -67,7 +76,9 @@ export async function reviewForMarket(
       ),
       roots,
       listing
-        ? trackRead(() => recordPaidQuotes(wallet, quoted, destinationCount, trackRead))
+        ? trackRead(() =>
+            recordPaidQuotes(wallet, quoted, destinationCount, firstPayout, trackRead),
+          )
         : null,
     ])
   })
@@ -83,7 +94,12 @@ export async function reviewForMarket(
   const previousOutputs =
     listingPreviousOutputs ??
     (await readPreviousOutputs(rootOutpoints, network, { marketRoots: true }))
-  const { addresses: fresh } = marketReceiveWindow(state, account.addresses, destinationCount)
+  const { addresses: fresh } = marketReceiveWindow(
+    state,
+    account.addresses,
+    destinationCount,
+    firstPayout,
+  )
   const ownAddress = ownAddressesForAccount(account.addresses, state)
   const review = reviewMarketPackage(request, {
     network: networks[network],
@@ -208,6 +224,7 @@ export async function signReviewedMarket(
     review.paymentDestinations,
     outpoints,
     addresses,
+    review.kind === 'listing' ? review.paymentDestinations[0] : undefined,
   )
   if (review.kind === 'purchase')
     await reserveLocalPayouts(network, review.outputs, lockedSince, 'market-payout')

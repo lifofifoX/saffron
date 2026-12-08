@@ -329,6 +329,7 @@ Other wallet kinds cannot use them.
 Use the stable payment identity to verify the account.
 Use `getMarketFundingUtxos` for market purchases, keeping the address and key of each input.
 Use fresh destinations for each listing payout or purchase change.
+To sign separate listings from one payout quote, use its addresses in order, starting with the first.
 A quote holds no addresses in reserve.
 Once a signature commits to an address, Saffron reserves it before returning the signatures.
 A quote answers without waiting on the chain, so it can name an address paid since the wallet's last sync.
