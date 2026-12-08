@@ -10,20 +10,24 @@ export function lastReservedReceiveIndex(account: AccountState): number {
   return Math.max(account.reservedReceiveIndex, account.reservedReceiveIndexes.at(-1) ?? -1)
 }
 
-// Older wallets tracked only the last issued index. They could jump after a reservation or a
-// distant payment. Keep the known issuance and the ordinary sequence past both possible jumps.
+// Older wallets kept only the last issued index. Issuance advanced past every known reservation
+// and payment, so only indexes below that issuance could have made it jump.
 export function previouslySkippedReceiveIndexes(account: AccountState): number[] {
-  const reserved = lastReservedReceiveIndex(account)
-  const issuedThroughUsed = Math.min(
-    account.issuedReceiveIndex,
-    highestIndex(account.usedReceiveIndexes),
+  const issued = account.issuedReceiveIndex
+  const beforeIssuance = highestIndex(
+    [...account.usedReceiveIndexes, ...account.reservedReceiveIndexes].filter(
+      (index) => index < issued,
+    ),
   )
-  const last = Math.min(Math.max(reserved, issuedThroughUsed), lastIssuableIndex)
+  const last = Math.min(
+    Math.max(lastReservedReceiveIndex(account), beforeIssuance),
+    lastIssuableIndex,
+  )
   const recoverable = lastRecoverableIndex(lastReachableUsedIndex(account.usedReceiveIndexes))
   const first = Math.max(recoverable, account.reservedReceiveIndex) + 1
   const skipped: number[] = []
   for (let index = first; index <= last; index++) {
-    if (index !== account.issuedReceiveIndex) skipped.push(index)
+    if (index <= beforeIssuance || index > issued) skipped.push(index)
   }
   return skipped
 }

@@ -215,9 +215,16 @@ describe('stored wallet state', () => {
   })
 
   it.each([
+    {
+      reservations: [...Array.from({ length: gapLimit }, (_, index) => index), 22],
+      used: [],
+      issued: 21,
+      retained: [20, 21, 23],
+    },
     { reservations: [10], used: [29], issued: 30, retained: [30] },
     { reservations: [25], used: [28], issued: 32, retained: [29, 30, 31, 32] },
-    { reservations: [29, 33], used: [28], issued: 31, retained: [31, 34] },
+    { reservations: [29, 33], used: [28], issued: 31, retained: [30, 31, 34] },
+    { reservations: [10], used: [29, 32, 36], issued: 32, retained: [30, 31, 33] },
   ])(
     'preserves provable old issuances through index $issued past the recovery gap',
     async ({ reservations, used, issued, retained }) => {
