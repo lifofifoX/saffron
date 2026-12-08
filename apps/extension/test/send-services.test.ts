@@ -222,7 +222,7 @@ describe('confirming a review', () => {
     await unlock(vaultPassword)
     const receive = await currentReceiveAddresses()
     expect(receive?.payment).toBe(await paymentAddress('receive', gapLimit))
-    expect(receive?.paymentAddresses[gapLimit - 1]).toMatchObject({
+    expect(receive?.paymentAddresses.find(({ index }) => index === gapLimit - 1)).toMatchObject({
       address: recipient,
       used: false,
       unavailable: 'payout',
