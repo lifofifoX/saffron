@@ -51,6 +51,7 @@ import {
 } from '../state/wallet-state'
 import { readStorage } from '../storage/extension-storage'
 import {
+  type AddressScanObservations,
   discoverUsedIndexes,
   foundNewlyUsed,
   lastConfirmedIndex,
@@ -157,7 +158,9 @@ onEndpointsChanged(() => {
   forgetLockStartTimes()
 })
 
-export type DiscoveredUsedIndexes = Pick<UsedIndexes, 'receive' | 'change' | 'ordinals'>
+export type DiscoveredUsedIndexes = Pick<UsedIndexes, 'receive' | 'change' | 'ordinals'> & {
+  observed: AddressScanObservations
+}
 
 // One sync runs at a time per wallet and network, and callers share it. A sync
 // that started before an invalidation is never returned, cached or stored.
@@ -739,16 +742,13 @@ async function readCoins(
     ...awaitedChange.map(({ walletAddress }) => walletAddress),
   ]
   // A manual scan verifies every positive bulk result, including those from the gap it opens.
-  const observedUsedAddresses =
-    discovered &&
-    new Set([
-      ...discovered.receive.map((index) => addresses.payment('receive', index).address),
-      ...discovered.change.map((index) => addresses.payment('change', index).address),
-      ...discovered.ordinals.map((index) => addresses.ordinals(index).address),
-    ])
+  const observed = discovered && {
+    usedAddresses: new Set(discovered.observed.usedAddresses),
+    spentOutpoints: new Set(discovered.observed.spentOutpoints),
+  }
   const readStartedAt = performance.now()
   const [scan, earlyRead] = await Promise.all([
-    discoverUsedIndexes(addresses, accountState, esplora, observedUsedAddresses).then((found) => ({
+    discoverUsedIndexes(addresses, accountState, esplora, observed).then((found) => ({
       used: found,
       endedAt: performance.now(),
     })),
@@ -757,10 +757,10 @@ async function readCoins(
   const { used } = scan
   const walletAddressList = usedWalletAddresses(addresses, used)
   const incompleteObservedHistory = (histories: AddressHistory[]) =>
-    observedUsedAddresses !== undefined &&
+    observed !== undefined &&
     histories.some(
       (history) =>
-        observedUsedAddresses.has(history.walletAddress.address) &&
+        observed.usedAddresses.has(history.walletAddress.address) &&
         (transactionCountOf(history.stats) === 0 || !historyMatchesStats(history)),
     )
   const paidEarly = new Set(
@@ -822,7 +822,13 @@ async function readCoins(
     }
 
     const listed = listedTransactionMap(histories)
-    const spent = await countedSpentCoins(histories, coins, esplora, listed)
+    const spent = await countedSpentCoins(
+      histories,
+      coins,
+      esplora,
+      listed,
+      observed?.spentOutpoints,
+    )
 
     return { histories, listed, unspent, spent, rivals: rivalTransactions(histories, listed) }
   }

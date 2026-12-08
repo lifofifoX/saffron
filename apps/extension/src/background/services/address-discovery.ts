@@ -19,6 +19,8 @@ type LaneScan = {
   addressAt: (index: number) => WalletAddress
 }
 
+export type AddressScanObservations = { usedAddresses: Set<string>; spentOutpoints: Set<string> }
+
 // Each chain is scanned for addresses not yet known to be used, up to a full gap
 // of unused addresses past the last used one, and on the receive chain past the last one handed
 // out, where a payout may be reserved past the gap. Used indexes only ever grow. A lane of one
@@ -27,14 +29,14 @@ export async function discoverUsedIndexes(
   addresses: WalletAddresses,
   accountState: AccountState,
   esplora: EsploraClient,
-  observedUsedAddresses?: Set<string>,
+  observed?: AddressScanObservations,
 ): Promise<UsedIndexes> {
   if (addresses.layout === 'single-address') return { receive: [], change: [], ordinals: [] }
 
   async function usedAmong(batch: string[]): Promise<Set<string>> {
-    const used = await esplora.usedAddresses(batch)
-    if (observedUsedAddresses) {
-      for (const address of used) observedUsedAddresses.add(address)
+    const used = await esplora.usedAddresses(batch, observed?.spentOutpoints)
+    if (observed) {
+      for (const address of used) observed.usedAddresses.add(address)
     }
     return used
   }

@@ -180,7 +180,10 @@ describe('ScanAddressesScreen', () => {
     expect(receiveRow()).toContain('40–59')
   })
 
-  it('shows discovered balance, inscriptions, row badges, protected hint, and applies the snapshot', async () => {
+  it('shows what the discovered addresses hold after a self-transfer reduces the wallet balance', async () => {
+    appState.value = walletState({
+      balances: { total: '61000', available: '51000', pending: '0', protected: '10000' },
+    })
     const nextSnapshot = walletSnapshot({
       syncedAt: 9_999_999,
       balances: { total: '60000', available: '50000', pending: '0', protected: '10000' },
@@ -235,7 +238,7 @@ describe('ScanAddressesScreen', () => {
     const outcome = screen().querySelector('[data-testid="scan-result"]')?.textContent ?? ''
 
     expect(outcome).toContain('Found 2 used addresses')
-    expect(outcome).toContain('0.0006 BTC and 1 inscription added to this wallet.')
+    expect(outcome).toContain('These addresses hold 0.0006 BTC and 1 inscription.')
     expect(outcome).toContain('Settings can list coins on other protected addresses too.')
     expect(screen().querySelector('[data-testid="scan-row-receive"]')?.textContent).toContain('+1')
     expect(screen().querySelector('[data-testid="scan-row-ordinals"]')?.textContent).toContain('+1')
@@ -479,6 +482,9 @@ describe('ScanAddressesScreen', () => {
     )
     expect(screen().querySelector('[data-testid="scan-result"]')?.textContent).toContain(
       'Found 1 used address',
+    )
+    expect(screen().querySelector('[data-testid="scan-result"]')?.textContent).toContain(
+      'This address holds 0.0005 BTC.',
     )
 
     // Starting a second scan that fails clears the previous scan's success banner.

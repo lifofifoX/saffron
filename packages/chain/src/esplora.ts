@@ -85,8 +85,8 @@ export type EsploraClient = {
   addressChainPage(address: string, after: string | null): Promise<EsploraTransaction[]>
   // one page of historyPageSize of the addresses' merged history, mempool before blocks
   addressesTransactions(addresses: readonly string[]): Promise<EsploraTransaction[]>
-  // the addresses among these that a transaction, in a block or the mempool, pays or spends
-  usedAddresses(addresses: readonly string[]): Promise<Set<string>>
+  // The addresses a transaction pays or spends, optionally keeping the outpoints its inputs spend.
+  usedAddresses(addresses: readonly string[], spentOutpoints?: Set<string>): Promise<Set<string>>
   // the raw transaction, refused unless it hashes to the txid, so no reader takes the server's word
   transactionHex(txid: string): Promise<string>
   decodedTransaction(txid: string): Promise<ReturnType<typeof readRawTransaction>>
@@ -376,7 +376,11 @@ export function createEsploraClient(
   // An empty page means no transaction touches any address still asked about. Otherwise each asked
   // address the page touches is used, and only the others are asked about again, so an address
   // with a long history never makes the scan page, whatever page size the server keeps.
-  async function usedInBatch(batch: readonly string[], signal?: AbortSignal): Promise<string[]> {
+  async function usedInBatch(
+    batch: readonly string[],
+    signal: AbortSignal,
+    spentOutpoints?: Set<string>,
+  ): Promise<string[]> {
     const used: string[] = []
     let unresolved = batch
 
@@ -385,11 +389,14 @@ export function createEsploraClient(
 
       if (transactions.length === 0) return used
 
-      const touched = new Set(
-        transactions.flatMap(({ inputs, outputs }) =>
-          [...inputs, ...outputs].map(({ address }) => address),
-        ),
-      )
+      const touched = new Set<string | null>()
+      for (const { inputs, outputs } of transactions) {
+        for (const { address, outpoint } of inputs) {
+          touched.add(address)
+          if (outpoint !== null) spentOutpoints?.add(outpoint)
+        }
+        for (const { address } of outputs) touched.add(address)
+      }
       const found = unresolved.filter((address) => touched.has(address))
 
       if (found.length === 0) {
@@ -448,11 +455,11 @@ export function createEsploraClient(
 
     addressesTransactions,
 
-    async usedAddresses(addresses) {
+    async usedAddresses(addresses, spentOutpoints) {
       const batches = await mapWithConcurrency(
         chunksOf([...new Set(addresses)], addressBatchSize),
         requestConcurrency,
-        usedInBatch,
+        (batch, signal) => usedInBatch(batch, signal, spentOutpoints),
       )
 
       return new Set(batches.flat())

@@ -166,8 +166,9 @@ export function loadHistories(
   })
 }
 
-// The coins the reads count that are spent, by outpoint. Each address is read at its own moment,
-// so a coin that moved between two of the wallet's addresses meanwhile can be in the read of the
+// The coins the reads count that are spent, by outpoint. A manual scan's bulk pages can show a
+// spend before any address history does. Each address is read at its own moment, so a coin
+// that moved between two of the wallet's addresses meanwhile can be in the read of the
 // address it left, made before, while what it paid is in the read of the address it reached, made
 // after, and both would count. The transaction that paid a coin says what it spent, and the reads
 // list it unless its address's history is full without it. Only then, when a new coin was paid by
@@ -177,6 +178,7 @@ export async function countedSpentCoins(
   coins: readonly EsploraUtxo[],
   esplora: EsploraClient,
   listed: ReadonlyMap<string, EsploraTransaction> = listedTransactionMap(histories),
+  observedSpentOutpoints?: ReadonlySet<string>,
 ): Promise<Set<string>> {
   const spentByListed = new Set<string>()
 
@@ -193,7 +195,7 @@ export async function countedSpentCoins(
     const outpoint = outpointOf(coin)
 
     counted.push(outpoint)
-    if (spentByListed.has(outpoint)) spent.add(outpoint)
+    if (spentByListed.has(outpoint) || observedSpentOutpoints?.has(outpoint)) spent.add(outpoint)
   }
 
   if (spent.size > 0) return spent

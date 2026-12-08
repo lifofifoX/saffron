@@ -42,11 +42,7 @@ export function WalletsScreen() {
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [removing, setRemoving] = useState<WalletSummary | null>(null)
   const state = appState.value
-  const [totals, setTotals] = useState<Record<string, string>>(() =>
-    state?.activeWalletId && state.snapshot
-      ? { [state.activeWalletId]: state.snapshot.balances.total }
-      : {},
-  )
+  const [cachedTotals, setCachedTotals] = useState<Record<string, string>>({})
   const groups = grouped(state?.wallets ?? [])
 
   useLayoutEffect(() => {
@@ -54,7 +50,7 @@ export function WalletsScreen() {
 
     perform('wallet.cachedTotals', null)
       .then((loaded) => {
-        if (active) setTotals(loaded)
+        if (active) setCachedTotals(loaded)
       })
       .catch((caught) => {
         if (active) setError(errorMessage(caught))
@@ -108,11 +104,13 @@ export function WalletsScreen() {
   }
 
   function row(wallet: WalletSummary, miniscriptWallets: WalletSummary[]) {
+    const active = wallet.id === state?.activeWalletId
+
     return (
       <WalletRow
         wallet={wallet}
-        total={totals[wallet.id]}
-        active={wallet.id === state?.activeWalletId}
+        total={active && state?.snapshot ? state.snapshot.balances.total : cachedTotals[wallet.id]}
+        active={active}
         renaming={wallet.id === renamingId}
         menu={[
           ...(wallet.kind === 'miniscript'
@@ -140,7 +138,7 @@ export function WalletsScreen() {
                   label: 'Scan more addresses',
                   icon: <SearchIcon size={14} />,
                   onSelect: () => navigate({ name: 'scan-addresses' }),
-                  ...(wallet.id !== state?.activeWalletId && {
+                  ...(!active && {
                     unavailable: 'Switch to this wallet first',
                   }),
                 },

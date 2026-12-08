@@ -437,6 +437,7 @@ Each recovery phrase lists its miniscript wallets and its own **Add miniscript w
 A private-key wallet shows its address shortened (`shortenAddress` in `ui/format/address.ts`), with the full address on hover.
 
 Each wallet's row shows the total from its last sync, which for a wallet not yet read in this browser session is the kept snapshot's, from an earlier one (section 13).
+The active row updates whenever a new wallet snapshot arrives, including when a manual address scan finishes while **Wallets** is open.
 Sync writes it to a small record in session storage, since the snapshots are kept only while they fit together (section 13); removing a wallet drops its total, and a lock keeps them, as it keeps the snapshots.
 After a browser restart, unlocking fills them from the sealed snapshots.
 A wallet with neither shows none.
@@ -572,7 +573,7 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     Each session remembers how far manual scans reached per wallet, network and Esplora URL in `sessionKeys.addressScans` (cleared on lock, wallet removal and endpoint change), and concurrent calls share the in-flight scan.
     When the batch contains used addresses, `syncActiveWalletWithUsed` runs a fresh sync seeded with those indexes and persists them into `AccountState` once the full read succeeds.
     A failed chain read leaves both the recorded indexes and the scan position untouched.
-    The result counts every inscription on the newly found coins, including those beyond the first 20 IDs kept per coin.
+    The result shows the BTC held on the newly found addresses and counts every inscription on their coins, including those beyond the first 20 IDs kept per coin.
     When the batch finds activity only on addresses the wallet already tracks, the screen says so and shows the refreshed balance in the wallet.
     Reopening the screen during a scan shows the next ranges once the running batch finishes.
 - **Wrong-lane detection.**
@@ -598,7 +599,7 @@ interface EsploraClient {  // mempool's electrs (Esplora's API plus its bulk rou
   addressTransactions(address: string, lastRead?: readonly EsploraTransaction[]): Promise<EsploraTransaction[]>  // 50 of them, the mempool's and then the newest confirmed, read 5 at a time, taking from the last read what a block's hash fixes
   addressChainPage(address: string, after: string | null): Promise<EsploraTransaction[]>  // GET address/:address/txs/chain[/:txid]?max_txs=5: one page of 5 of its transactions in blocks, after the one named or from the newest
   addressesTransactions(addresses: readonly string[]): Promise<EsploraTransaction[]>  // POST addresses/txs?max_txs=5: one page of 5 of their merged history
-  usedAddresses(addresses: readonly string[]): Promise<Set<string>>   // from those pages, up to 100 addresses per request
+  usedAddresses(addresses: readonly string[], spentOutpoints?: Set<string>): Promise<Set<string>>  // from those pages, up to 100 addresses per request
   transactionHex(txid: string): Promise<string>
   decodedTransaction(txid: string): Promise<ReturnType<typeof readRawTransaction>>  // same verified raw transaction, decoded once
   transactionStatus(txid: string): Promise<EsploraTransactionStatus>   // GET tx/:txid/status; answers {"confirmed":false} even for unknown txids
@@ -807,6 +808,7 @@ interface OrdClient {      // ord server, Accept: application/json
     Before saving the balance, a manual scan checks each address Esplora just reported as used, including those found during the follow-up scan.
     Its address stats must show a payment, account for the number and value of the unspent coins, and agree with the transaction history up to the 50 transactions Saffron reads.
     These checks include mempool payments and spends.
+    A coin listed as unspent must also agree with the bulk scan, which may already have seen a transaction spend it.
     If the final read still disagrees, the scan reports an error and keeps its previous position.
     Known low: where the read showed the change paid, an address the account already knew used may still have answered before its server heard of the send, so a coin the send paid to one of the wallet's own used addresses, such as an inscription moved to the ordinals address, is missing until the next sync, which **Done** starts.
     Known low: that read starts once the one made beside the scan has ended, so an address whose unconfirmed transactions fill several pages is paged twice by such a sync.

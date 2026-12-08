@@ -408,7 +408,7 @@ function foundDetail(totalFound: number, sats: bigint, inscriptions: number): st
     return `No unspent balance on ${totalFound === 1 ? 'this address' : 'these addresses'}.`
   }
 
-  return `${parts.join(' and ')} added to this wallet.`
+  return `${totalFound === 1 ? 'This address holds' : 'These addresses hold'} ${parts.join(' and ')}.`
 }
 
 function emptyScanMessage(checked: Record<SeedScanChain, AddressScanRange | null>): string {

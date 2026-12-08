@@ -166,10 +166,11 @@ async function runScan(
   const allAddresses = [...batches.receive, ...batches.change, ...batches.ordinals].map(
     ({ address }) => address,
   )
+  const spentOutpoints = new Set<string>()
   // Check the tip alongside the bulk history query so a stale mainnet Esplora never advances the
   // manual scan cursor past recent transactions.
   const [usedAddresses] = await Promise.all([
-    clients.esplora.usedAddresses(allAddresses),
+    clients.esplora.usedAddresses(allAddresses, spentOutpoints),
     clients.esplora.tip(network),
   ]).catch((error: unknown) => {
     throw syncError(error, clients.endpoints)
@@ -199,7 +200,7 @@ async function runScan(
     const syncResult = await syncActiveWalletWithUsed(
       record.id,
       network,
-      batchFound,
+      { ...batchFound, observed: { usedAddresses, spentOutpoints } },
       requireCurrent,
     )
 
