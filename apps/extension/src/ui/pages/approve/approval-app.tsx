@@ -319,6 +319,7 @@ export function ApprovalApp({
         preimages: options.preimages ?? [],
         ...(options.backupConfirmed ? { backupConfirmed: true } : {}),
         ...(options.existingConnectionOnly ? { existingConnectionOnly: true } : {}),
+        ...(options.risksAccepted ? { risksAccepted: true } : {}),
       })
     },
     reject,

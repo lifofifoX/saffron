@@ -174,6 +174,7 @@ function approvalPsbt({
     possibleParents: review.possibleParents.map(namedCoin),
     unprotectedInscriptions: review.unprotectedInscriptions.map(namedCoin),
     ownNotices: review.ownNotices,
+    dangerNotices: review.dangerNotices,
     otherNotices: review.otherNotices,
   }
 }

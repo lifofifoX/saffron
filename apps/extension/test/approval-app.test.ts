@@ -580,4 +580,79 @@ describe('prefetched approval views', () => {
 
     expect(screen().textContent).toContain('Hello Saffron')
   })
+
+  it('forwards risksAccepted when approving a high-risk PSBT through ApprovalApp', async () => {
+    const state = remoteWalletState()
+    const danger = 'The payment for input 0 goes to someone else'
+    const psbtView = {
+      kind: 'sign-psbt' as const,
+      origin: 'https://site.example',
+      network: 'regtest' as const,
+      walletId: 'first',
+      walletName: 'Main',
+      layout: 'lanes' as const,
+      broadcasts: false,
+      ledger: null,
+      problem: null,
+      psbts: [
+        {
+          txid: 'cd'.repeat(32),
+          commitment: 'listing' as const,
+          sharesInput: false,
+          inputs: [],
+          outputs: [],
+          listings: [
+            {
+              outpoint: `${'ab'.repeat(32)}:0`,
+              value: '10000',
+              inscriptions: [],
+              inscriptionCount: 0,
+              payment: { address: 'bcrt1qbuyer', value: '546', own: null },
+            },
+          ],
+          fee: null,
+          feeRate: null,
+          leaving: null,
+          atRiskInscriptions: [],
+          leavingInscriptions: [],
+          possibleParents: [],
+          unprotectedInscriptions: [],
+          ownNotices: [danger],
+          dangerNotices: [danger],
+          otherNotices: [],
+        },
+      ],
+    }
+    const { requests } = serve((request) => {
+      if (request.operation === 'app.state') return { ok: true, result: state }
+      if (request.operation === 'approval.view') return { ok: true, result: psbtView }
+      if (request.operation === 'approval.approve') return { ok: true, result: null }
+
+      return 'hold'
+    })
+
+    appState.value = { ...state, snapshot: null }
+    await show(h(ApprovalApp, { requestId: 'request', origin: 'https://site.example' }))
+    await vi.dynamicImportSettled()
+    await settle()
+
+    const checkbox = screen().querySelector('input[type="checkbox"]') as HTMLInputElement | null
+    if (!checkbox) throw new Error('No risk acknowledgement checkbox')
+
+    await act(() => {
+      checkbox.checked = true
+      checkbox.dispatchEvent(new window.Event('change'))
+    })
+    await act(() => {
+      buttonNamed('Sign')?.dispatchEvent(new window.Event('click', { bubbles: true }))
+    })
+    await settle()
+
+    expect(requests).toContainEqual(
+      expect.objectContaining({
+        operation: 'approval.approve',
+        payload: expect.objectContaining({ requestId: 'request', risksAccepted: true }),
+      }),
+    )
+  })
 })

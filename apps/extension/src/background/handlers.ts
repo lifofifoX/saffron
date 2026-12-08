@@ -9,7 +9,7 @@ import { activeAddressScanState, scanMoreActiveAddresses } from './services/addr
 import { appState } from './services/app-state'
 import { confirmBackup, exportBackup } from './services/backup'
 import { seedBackupsOnChain, walletBackupOnChain } from './services/backups-on-chain'
-import { clearClipboardLater } from './services/clipboard'
+import { clearClipboard, clearClipboardLater } from './services/clipboard'
 import { setOutpointLabel, setOutpointLocked } from './services/coin-control'
 import { refreshCollections } from './services/collections'
 import { setEndpoints } from './services/endpoints'
@@ -128,6 +128,7 @@ export const handlers: OperationHandlers = {
   'wallet.backupOnChain': ({ walletId }) => walletBackupOnChain(walletId),
   'wallet.recoveryPhrase': ({ walletId, proof }) => recoveryPhrase(walletId, proof),
   'clipboard.clearLater': withoutResult(clearClipboardLater),
+  'clipboard.clearNow': withoutResult(clearClipboard),
   // The switch is announced once it is made: reading what the popup then shows comes after, so a
   // read that fails leaves no site untold.
   'wallet.select': async ({ walletId }) => {

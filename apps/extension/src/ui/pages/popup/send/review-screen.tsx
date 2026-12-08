@@ -9,6 +9,7 @@ import { scrollToEndMessage, useReviewEnd } from '../../../hooks/review-end'
 import { useSettledWindow } from '../../../hooks/settled-window'
 import { signOnLedger } from '../../../ledger/ledger-device'
 import { activeWallet, errorMessage, perform } from '../../../stores/app'
+import { recentFeeOptions } from '../../../stores/fee-estimates'
 import { replaceScreen } from '../../../stores/navigation'
 import { cancelSend } from '../../../stores/send-cancel'
 import { clearSendDrafts } from '../../../stores/send-draft'
@@ -117,6 +118,7 @@ export function ReviewScreen({ preview }: { preview: SendPreview }) {
         <SendReview
           popup
           preview={preview}
+          feeOptions={recentFeeOptions()}
           recipientChecked={recipientChecked}
           onRecipientChecked={setRecipientChecked}
         />

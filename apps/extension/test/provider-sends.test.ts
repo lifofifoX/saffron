@@ -6,6 +6,7 @@ import { approvalView, approve, rejectApproval } from '../src/background/provide
 import { disconnectedMessage, lockedMessage } from '../src/background/provider/connections'
 import { chainFailure } from '../src/background/provider/site-failures'
 import { lockedMeanwhileMessage, setOutpointLocked } from '../src/background/services/coin-control'
+import { estimateFees } from '../src/background/services/fees'
 import {
   changeMovedMessage,
   checkActivityFirst,
@@ -283,6 +284,61 @@ describe('sendBitcoin', () => {
     expect(
       (await failureOf(call('sendBitcoin', { toAddress: externalAddress, satoshis: 1_000 }))).code,
     ).toBe(providerErrorCodes.unauthorized)
+  })
+
+  it('deduplicates concurrent fee-estimate reads and starts fees in parallel with siteSync', async () => {
+    const answerRequest = chain.fetch.getMockImplementation()
+    if (!answerRequest) throw new Error('The fake chain answers every request')
+
+    const releaseFees = Promise.withResolvers<void>()
+    let feeHits = 0
+    chain.fetch.mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/fee-estimates')) {
+        feeHits += 1
+        await releaseFees.promise
+      }
+      return answerRequest(url, init)
+    })
+
+    const pair = [estimateFees(), estimateFees()]
+    await vi.waitFor(() => expect(feeHits).toBe(1))
+    releaseFees.resolve()
+    const [first, second] = await Promise.all(pair)
+    expect(first).toEqual(second)
+    expect(feeHits).toBe(1)
+
+    await estimateFees()
+    expect(feeHits).toBe(2)
+
+    await funded(100_000n)
+    const releaseSync = Promise.withResolvers<void>()
+    let syncHeld = false
+    let syncFinished = false
+    let feeStartedBeforeSyncFinished = false
+    chain.fetch.mockImplementation(async (url, init) => {
+      const target = String(url)
+      if (!syncHeld && target.includes('/address/')) {
+        syncHeld = true
+        await releaseSync.promise
+        syncFinished = true
+      } else if (target.endsWith('/fee-estimates')) {
+        feeStartedBeforeSyncFinished = !syncFinished
+        releaseSync.resolve()
+      }
+      return answerRequest(url, init)
+    })
+
+    try {
+      const { requestId, answer } = await windowFor('sendBitcoin', {
+        toAddress: externalAddress,
+        satoshis: 10_000,
+      })
+      expect(feeStartedBeforeSyncFinished).toBe(true)
+      await rejectApproval(requestId)
+      await answer
+    } finally {
+      releaseSync.resolve()
+    }
   })
 })
 

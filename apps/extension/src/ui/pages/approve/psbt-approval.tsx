@@ -1,6 +1,7 @@
 import { maximumInscriptionsPerCoin, type WalletLayout } from '@saffron/core'
 import {
   Badge,
+  Checkbox,
   formatBitcoin,
   formatFeeRate,
   formatSats,
@@ -9,6 +10,7 @@ import {
   inscriptionNoun,
   Notice,
 } from '@saffron/ui'
+import { useState } from 'preact/hooks'
 import type {
   ApprovalPsbt,
   ApprovalView,
@@ -28,8 +30,10 @@ type PsbtView = Extract<ApprovalView, { kind: 'sign-psbt' }>
 
 export function PsbtApproval({ view, actions }: { view: PsbtView; actions: ApprovalActions }) {
   const ledgerStep = useLedgerStep()
+  const [risksAccepted, setRisksAccepted] = useState(false)
   const several = view.psbts.length > 1
   const { ledger } = view
+  const needsRiskCheck = view.psbts.some((psbt) => psbt.dangerNotices.length > 0)
   const specialSighashOnLedger =
     ledger !== null && view.psbts.some((psbt) => psbt.commitment !== 'whole')
 
@@ -42,7 +46,10 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
         )
       : null
 
-    await actions.approve(walletId, { ledger: signatures })
+    await actions.approve(walletId, {
+      ledger: signatures,
+      ...(needsRiskCheck ? { risksAccepted } : {}),
+    })
   }
 
   const allListings =
@@ -56,6 +63,7 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
       approveLabel={approveLabelOf(view)}
       walletId={view.walletId}
       walletName={view.walletName}
+      ready={!needsRiskCheck || risksAccepted}
       status={ledgerStep.step}
       actions={{ ...actions, approve }}
       {...(allListings ? { headerBadge: 'Listing' } : {})}
@@ -76,14 +84,22 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
             {several && (
               <div class="flex items-center justify-between gap-2">
                 <h2 class="text-sm font-semibold">PSBT {position + 1}</h2>
-                <Badge tone={psbt.commitment === 'partial' ? 'warning' : 'neutral'}>
+                <Badge
+                  tone={
+                    psbt.dangerNotices.length > 0
+                      ? 'danger'
+                      : psbt.commitment === 'partial'
+                        ? 'warning'
+                        : 'neutral'
+                  }
+                >
                   {commitmentLabelOf(psbt.commitment)}
                 </Badge>
               </div>
             )}
             {psbt.commitment === 'listing' ? (
               <>
-                <Warnings warnings={psbt.ownNotices} />
+                <Warnings warnings={psbt.ownNotices} danger={psbt.dangerNotices} />
                 <Warnings warnings={psbt.otherNotices} />
                 <OwnInscriptionLists psbts={[psbt]} />
                 <ListingDetails psbt={psbt} layout={view.layout} eagerCount={eagerForPsbt} />
@@ -111,6 +127,12 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
           </div>
         )
       })}
+      {needsRiskCheck && (
+        <label class="flex items-center gap-2 text-sm">
+          <Checkbox checked={risksAccepted} onCheckedChange={setRisksAccepted} />I understand these
+          risks
+        </label>
+      )}
     </ApprovalLayout>
   )
 }
@@ -143,6 +165,9 @@ function Summary({ psbts, layout }: { psbts: ApprovalPsbt[]; layout: WalletLayou
   )
   const warnings = psbts.flatMap((psbt, position) =>
     psbt.ownNotices.map((warning) => `PSBT ${position + 1}: ${warning}`),
+  )
+  const dangerWarnings = psbts.flatMap((psbt, position) =>
+    psbt.dangerNotices.map((warning) => `PSBT ${position + 1}: ${warning}`),
   )
   const { shown, showAll } = useFirstRows(listed)
 
@@ -179,7 +204,7 @@ function Summary({ psbts, layout }: { psbts: ApprovalPsbt[]; layout: WalletLayou
           </ul>
         </Section>
       )}
-      <Warnings warnings={warnings} />
+      <Warnings warnings={warnings} danger={dangerWarnings} />
       <OwnInscriptionLists psbts={psbts} numbered />
       {listed.length > 0 && (
         <Section label="Lists in all">
@@ -331,7 +356,7 @@ function TransactionDetails({ psbt, layout }: DetailsProps) {
 
   return (
     <>
-      {partial && <Warnings warnings={psbt.ownNotices} />}
+      {partial && <Warnings warnings={psbt.ownNotices} danger={psbt.dangerNotices} />}
       <div class={groupClass}>
         {leaving !== null && (
           <div class="px-3.5 py-3">
@@ -382,7 +407,7 @@ function TransactionDetails({ psbt, layout }: DetailsProps) {
           <InputRows inputs={signing} txid={psbt.txid} />
         </Section>
       )}
-      {!partial && <Warnings warnings={psbt.ownNotices} />}
+      {!partial && <Warnings warnings={psbt.ownNotices} danger={psbt.dangerNotices} />}
       <OwnInscriptionLists psbts={[psbt]} />
       <Warnings warnings={psbt.otherNotices} />
       {psbt.listings.length > 0 && <ListingDetails psbt={psbt} layout={layout} />}
@@ -427,11 +452,13 @@ function LeavingRow({ leaving, testId }: { leaving: bigint; testId: string }) {
   )
 }
 
-function Warnings({ warnings }: { warnings: string[] }) {
+function Warnings({ warnings, danger = [] }: { warnings: string[]; danger?: readonly string[] }) {
+  const highRisk = danger.length > 0 ? new Set(danger) : null
+
   return (
     <>
       {warnings.map((warning, position) => (
-        <Notice key={position} tone="warning">
+        <Notice key={position} tone={highRisk?.has(warning) ? 'danger' : 'warning'}>
           {warning}
         </Notice>
       ))}

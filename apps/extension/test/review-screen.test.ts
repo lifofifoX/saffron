@@ -3,6 +3,7 @@ import { act } from 'preact/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import type { SendPreview } from '../src/shared/wallet-types'
+import { SendReview } from '../src/ui/components/send-review'
 import { ledgerOwnOutputsMessage } from '../src/ui/format/ledger'
 import { scrollToEndMessage } from '../src/ui/hooks/review-end'
 import { settleMilliseconds } from '../src/ui/hooks/settled-window'
@@ -533,5 +534,44 @@ describe('Review screen', () => {
     )
 
     expect(screen().textContent).toContain('Spend with2 of your keys, after 10 blocks per coin')
+  })
+
+  it('shows relative fee warnings only when live fee estimates are available', async () => {
+    const live = { slow: 4, normal: 8, fast: 10, estimated: true }
+
+    await show(
+      h(SendReview, {
+        preview: { ...preview, feeRate: 120 },
+        recipientChecked: false,
+        onRecipientChecked: () => undefined,
+        feeOptions: live,
+      }),
+    )
+    expect(screen().querySelector('[role="alert"]')?.textContent).toBe(
+      'Fee rate is more than 10× the fast estimate (10 sat/vB).',
+    )
+
+    await show(
+      h(SendReview, {
+        preview: { ...preview, feeRate: 1 },
+        recipientChecked: false,
+        onRecipientChecked: () => undefined,
+        feeOptions: live,
+      }),
+    )
+    expect(screen().querySelector('[role="alert"]')).toBeNull()
+    expect(noticesIn(screen()).map((notice) => notice.textContent)).toContain(
+      'Fee rate is well below the slow estimate (4 sat/vB) and may confirm slowly or fail to relay.',
+    )
+
+    await show(
+      h(SendReview, {
+        preview: { ...preview, feeRate: 120 },
+        recipientChecked: false,
+        onRecipientChecked: () => undefined,
+        feeOptions: { ...live, estimated: false },
+      }),
+    )
+    expect(screen().querySelector('[role="alert"]')).toBeNull()
   })
 })

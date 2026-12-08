@@ -22,6 +22,7 @@ import {
   rawTransactionOf,
   type SitePsbtCall,
   sitePsbtOf,
+  sitePsbtsOf,
 } from './psbt-params'
 import {
   broadcastOrRefused,
@@ -57,10 +58,7 @@ export const psbtHandlers: Record<PsbtMethod, ProviderHandler> = {
     }
 
     const network = networks[buildNetwork()]
-    const readCalls = () =>
-      psbts.map((psbt, position) =>
-        sitePsbtOf(psbt, (options as unknown[] | undefined)?.[position], network),
-      )
+    const readCalls = () => sitePsbtsOf(psbts, options as unknown[] | undefined, network)
 
     return (await signPsbtsForSite(origin, readCalls, requesterGone)).map(({ psbt }) => psbt)
   },
@@ -79,6 +77,8 @@ export const psbtHandlers: Record<PsbtMethod, ProviderHandler> = {
 }
 
 export type SignedForSite = { psbt: string; txid: string | null } // txid: once broadcast
+
+export const unacceptedRisksMessage = 'Review the risks, then confirm that you understand them.'
 
 const notCompletedMessage =
   'Saffron broadcasts only a transaction it completes, and this PSBT has inputs that others still sign. Ask the site to sign it without broadcasting.'
@@ -150,8 +150,11 @@ export async function signPsbtsForSite(
         shown = { view, reviewed }
         return view
       },
-      perform: async ({ ledger }) => {
+      perform: async ({ ledger, risksAccepted = false }) => {
         if (!shown) throw switchedError()
+        if (shown.view.psbts.some((psbt) => psbt.dangerNotices.length > 0) && !risksAccepted) {
+          throw new Error(unacceptedRisksMessage)
+        }
 
         const lockedSince = watchForLock()
         const { network, walletId } = shown.view

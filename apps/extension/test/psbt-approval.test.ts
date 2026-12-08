@@ -52,7 +52,11 @@ function listing(
   }
 }
 
-function listingPsbt(listings: ApprovalPsbt['listings'], ownNotices: string[] = []): ApprovalPsbt {
+function listingPsbt(
+  listings: ApprovalPsbt['listings'],
+  ownNotices: string[] = [],
+  dangerNotices: string[] = [],
+): ApprovalPsbt {
   return {
     txid: 'cd'.repeat(32),
     commitment: 'listing',
@@ -68,6 +72,7 @@ function listingPsbt(listings: ApprovalPsbt['listings'], ownNotices: string[] = 
     possibleParents: [],
     unprotectedInscriptions: [],
     ownNotices,
+    dangerNotices,
     otherNotices: [],
   }
 }
@@ -117,6 +122,7 @@ function wholePsbt(txid: string, outputCount: number): ApprovalPsbt {
     possibleParents: [],
     unprotectedInscriptions: [],
     ownNotices: [leavingWarning],
+    dangerNotices: [],
     otherNotices: [unindexedNotice],
   }
 }
@@ -979,5 +985,36 @@ describe('market package reviews', () => {
 
     expect(textOf('approval-wallet')).toBe('first')
     expect(screen().textContent).toContain('Listing')
+  })
+})
+
+describe('high-severity PSBT risk acknowledgement', () => {
+  it('renders danger notices as alerts and holds Sign until risks are acknowledged', async () => {
+    const approve = vi.fn(async () => undefined)
+    const danger = 'The payment for input 0 goes to someone else'
+
+    await showPsbts(
+      [harmlessPsbt('ef'.repeat(32), 1, '1000'), listingPsbt([listing()], [danger], [danger])],
+      null,
+      approve,
+    )
+
+    const alerts = [...screen().querySelectorAll('[role="alert"]')].map(
+      (element) => element.textContent,
+    )
+    expect(alerts).toEqual([`PSBT 2: ${danger}`, danger])
+    expect(buttonNamed('Sign')?.hasAttribute('disabled')).toBe(true)
+
+    const checkbox = screen().querySelector('input[type="checkbox"]') as HTMLInputElement | null
+    if (!checkbox) throw new Error('No risk acknowledgement checkbox')
+
+    await act(() => {
+      checkbox.checked = true
+      checkbox.dispatchEvent(new window.Event('change'))
+    })
+
+    expect(buttonNamed('Sign')?.hasAttribute('disabled')).toBe(false)
+    await click(buttonNamed('Sign'))
+    expect(approve).toHaveBeenCalledWith('first', { ledger: null, risksAccepted: true })
   })
 })
