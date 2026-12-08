@@ -171,6 +171,23 @@ describe('additional address scanning for seed wallets', () => {
     expect(queriedDuringSync.has(await ordinalsAddress(20))).toBe(false)
   })
 
+  it('rechecks a completed batch for a delayed payout and preserves forward progress', async () => {
+    const chain = await startWallet()
+    await syncActiveWallet()
+    await scanMoreActiveAddresses()
+    await scanMoreActiveAddresses()
+
+    chain.fund(await paymentAddress('receive', 24), 50_000n)
+    expect((await syncActiveWallet()).snapshot.balances.total).toBe('0')
+
+    const rechecked = await scanMoreActiveAddresses({ recheckFrom: 20 })
+    expect(rechecked.checked.receive).toEqual({ start: 20, end: 39 })
+    expect(rechecked.found.receive).toEqual([24])
+    expect(rechecked.snapshot?.balances.total).toBe('50000')
+    expect(rechecked.state.chains.receive.next).toEqual({ start: 60, end: 79 })
+    expect((await scanMoreActiveAddresses()).checked.change).toEqual({ start: 60, end: 79 })
+  })
+
   it('starts after the completed receive scan when an address was issued since', async () => {
     const chain = await startWallet()
     chain.fund(await paymentAddress('receive', 21), 75_000n)
@@ -381,6 +398,14 @@ describe('additional address scanning for seed wallets', () => {
       end: lastIssuableIndex,
     })
 
+    const start = lastIssuableIndex - 3
+    const recheck = await scanMoreActiveAddresses({ recheckFrom: start })
+    expect(recheck.checked).toEqual({
+      receive: { start, end: lastIssuableIndex },
+      change: null,
+      ordinals: { start, end: lastIssuableIndex - 2 },
+    })
+    expect(recheck.state).toEqual(before)
     const finalScan = await scanMoreActiveAddresses()
 
     expect(finalScan.checked).toEqual({
@@ -393,6 +418,15 @@ describe('additional address scanning for seed wallets', () => {
     expect(finalScan.state.chains.ordinals.next).toBeNull()
 
     await expect(scanMoreActiveAddresses()).rejects.toThrow(scanLimitReachedMessage)
+    expect(
+      (await scanMoreActiveAddresses({ recheckFrom: lastIssuableIndex })).checked.receive,
+    ).toEqual({
+      start: lastIssuableIndex,
+      end: lastIssuableIndex,
+    })
+    await expect(scanMoreActiveAddresses({ recheckFrom: lastIssuableIndex + 1 })).rejects.toThrow(
+      'Choose a previously scanned index',
+    )
   })
 
   it('clears manual scan progress on lock, wallet removal, and endpoint change', async () => {
@@ -534,6 +568,9 @@ describe('additional address scanning for seed wallets', () => {
 
     await held.held
 
+    await expect(scanMoreActiveAddresses({ recheckFrom: 0 })).rejects.toThrow(
+      'Another address batch is already being scanned.',
+    )
     const second = scanMoreActiveAddresses()
 
     held.release()

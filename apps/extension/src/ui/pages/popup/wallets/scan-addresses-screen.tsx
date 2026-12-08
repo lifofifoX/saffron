@@ -3,6 +3,7 @@ import {
   Badge,
   Button,
   CheckIcon,
+  fieldClasses,
   formatBitcoin,
   groupClass,
   inscriptionNoun,
@@ -10,6 +11,7 @@ import {
 } from '@saffron/ui'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { browser } from 'wxt/browser'
+import { addressScanRanges } from '../../../../shared/address-scan-ranges'
 import { sessionKeys } from '../../../../shared/storage-keys'
 import type {
   AddressScanResult,
@@ -41,8 +43,6 @@ const chainRows: readonly { key: SeedScanChain; label: string; dot: string }[] =
   { key: 'ordinals', label: 'Protected', dot: 'bg-ordinals' },
 ]
 
-// Explicit higher-index scanning for the active recovery-phrase wallet. Regular sync discovery
-// stays unchanged; clicking the button checks the next batch past what has already been scanned.
 export function ScanAddressesScreen() {
   const wallet = activeWallet.value
   const walletId = wallet?.id ?? null
@@ -54,6 +54,7 @@ export function ScanAddressesScreen() {
     null,
   )
   const [result, setResult] = useState<AddressScanResult | null>(null)
+  const [recheckIndex, setRecheckIndex] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const scanning = checking !== null
   const scanningRef = useRef(false)
@@ -75,6 +76,7 @@ export function ScanAddressesScreen() {
     setScanState(null)
     setChecking(null)
     setResult(null)
+    setRecheckIndex(null)
     setError(null)
   }, [walletId, network])
 
@@ -124,28 +126,26 @@ export function ScanAddressesScreen() {
 
   if (wallet?.kind !== 'mnemonic') return null
 
-  const activeRanges = checking
-    ? checking
-    : scanState
-      ? {
-          receive: scanState.chains.receive.next,
-          change: scanState.chains.change.next,
-          ordinals: scanState.chains.ordinals.next,
-        }
-      : null
+  const activeRanges = checking ?? (scanState && addressScanRanges(scanState, null))
   const nextCount = activeRanges ? largestBatchSize(activeRanges) : 0
   const allAtLimit = Boolean(scanState?.scanned && !scanning && nextCount === 0)
   const totalFound = result ? countFound(result.found) : 0
+  const recheckLimit = scanState
+    ? Math.min(
+        scanState.maximumIndex,
+        Math.max(...Object.values(scanState.chains).map((chain) => chain.scannedThrough)),
+      )
+    : -1
+  const indexText = recheckIndex ?? String(scanState?.batchSize ?? '')
+  const recheckFrom = indexText === '' ? Number.NaN : Number(indexText)
+  const recheckCount = scanState ? largestBatchSize(addressScanRanges(scanState, recheckFrom)) : 0
 
-  async function scanNext() {
-    if (scanningRef.current || !scanState?.scanned || nextCount === 0) return
+  async function scan(from: number | null) {
+    if (scanningRef.current || !scanState?.scanned) return
+    const planned = addressScanRanges(scanState, from)
+    if (largestBatchSize(planned) === 0) return
 
     const startedRequest = ++requestIdRef.current
-    const planned: Record<SeedScanChain, AddressScanRange | null> = {
-      receive: scanState.chains.receive.next,
-      change: scanState.chains.change.next,
-      ordinals: scanState.chains.ordinals.next,
-    }
 
     scanningRef.current = true
     setChecking(planned)
@@ -153,7 +153,10 @@ export function ScanAddressesScreen() {
     setError(null)
 
     try {
-      const answer = await perform('wallet.scanMoreAddresses', null)
+      const answer = await perform(
+        'wallet.scanMoreAddresses',
+        from === null ? null : { recheckFrom: from },
+      )
 
       if (!mountedRef.current || requestIdRef.current !== startedRequest) return
 
@@ -177,7 +180,7 @@ export function ScanAddressesScreen() {
   }
 
   const buttonLabel = scanning
-    ? `Scanning next ${nextCount} ${addressNoun(nextCount)}…`
+    ? `Scanning ${nextCount} ${addressNoun(nextCount)}…`
     : allAtLimit
       ? 'Scan limit reached'
       : nextCount > 0
@@ -209,7 +212,7 @@ export function ScanAddressesScreen() {
             variant="secondary"
             loading={scanning}
             disabled={!scanState.scanned || allAtLimit}
-            onClick={scanNext}
+            onClick={() => scan(null)}
           >
             {buttonLabel}
           </Button>
@@ -285,9 +288,40 @@ export function ScanAddressesScreen() {
             </p>
           ) : (
             <p class="text-xs leading-relaxed text-content-muted">
-              Regular syncs stay at {scanState.batchSize} unused addresses per path. Found addresses
-              stay tracked automatically.
+              Regular sync keeps watching each address found and checks the next {scanState.batchSize}{' '}
+              addresses on its path.
             </p>
+          )}
+          {recheckLimit >= scanState.batchSize && (
+            <details class={`px-3.5 py-3 ${groupClass}`}>
+              <summary class="cursor-pointer text-sm font-medium text-content">
+                Recheck earlier addresses
+              </summary>
+              <div class="mt-3 flex flex-wrap items-end gap-2">
+                <label class="flex flex-col gap-1 text-xs text-content-muted">
+                  Starting index (0–{recheckLimit.toLocaleString('en-US')})
+                  <input
+                    type="number"
+                    min={0}
+                    max={recheckLimit}
+                    disabled={scanning}
+                    value={indexText}
+                    onInput={(event) => setRecheckIndex(event.currentTarget.value)}
+                    class={`h-8 w-28 px-2 font-mono text-sm text-content ${fieldClasses(false)}`}
+                  />
+                </label>
+                <Button
+                  size="small"
+                  variant="secondary"
+                  disabled={scanning || recheckCount === 0}
+                  onClick={() => scan(recheckFrom)}
+                >
+                  {recheckCount > 0
+                    ? `Recheck ${recheckCount === 1 ? 'index' : 'indexes'} ${formatRange({ start: recheckFrom, end: recheckFrom + recheckCount - 1 })}`
+                    : 'Recheck addresses'}
+                </Button>
+              </div>
+            </details>
           )}
         </>
       )}

@@ -12,7 +12,9 @@ import {
   type WalletUtxo,
 } from '@saffron/core'
 import { buildNetwork, endpointsFor } from '../../config/network'
+import { addressScanRanges } from '../../shared/address-scan-ranges'
 import type {
+  AddressScanRequest,
   AddressScanResult,
   AddressScanState,
   ChainScanState,
@@ -43,7 +45,11 @@ import { otherWalletMessage, protectedReadGuard, syncActiveWalletWithUsed, syncE
 import { type WalletAddresses, walletAddresses } from './wallet-addresses'
 import { onWalletRemoved, requireActiveWalletState } from './wallets'
 
-type RunningScan = { generation: number; result: Promise<AddressScanResult> }
+type RunningScan = {
+  generation: number
+  recheckFrom: number | null
+  result: Promise<AddressScanResult>
+}
 
 const scanChains: readonly SeedScanChain[] = ['receive', 'change', 'ordinals']
 
@@ -76,11 +82,11 @@ export async function activeAddressScanState(): Promise<AddressScanState> {
   return buildScanState(network, accountStateFor(state, seed.id, network), cursor)
 }
 
-// Scans the next batch of unused indexes past normal discovery (and past any earlier manual scans
-// in this unlocked session) across a recovery-phrase wallet's receive, change and protected chains.
-// Normal sync discovery stays untouched; any used addresses found are persisted only once a full
-// follow-up sync succeeds.
-export async function scanMoreActiveAddresses(): Promise<AddressScanResult> {
+// Checks the next batch on each path or rechecks an earlier batch without advancing its cursor.
+// Newly used indexes are kept only once the full follow-up sync succeeds.
+export async function scanMoreActiveAddresses(
+  request: AddressScanRequest = null,
+): Promise<AddressScanResult> {
   const lockedSince = watchForLock()
   const requireCurrent = protectedReadGuard(lockedSince)
   const [{ record }, settings] = await Promise.all([requireActiveWalletState(), loadSettings()])
@@ -88,11 +94,15 @@ export async function scanMoreActiveAddresses(): Promise<AddressScanResult> {
   const network = buildNetwork()
   const { esploraUrl } = endpointsFor(settings, network)
   const key = cursorKey(seed.id, network, esploraUrl)
+  const recheckFrom = request === null ? null : request.recheckFrom
   const running = inFlight.get(key)
+  if (running?.generation === scanGeneration && running.recheckFrom !== recheckFrom) {
+    throw new Error('Another address batch is already being scanned.')
+  }
   const current =
     running?.generation === scanGeneration
       ? running
-      : startScan(key, seed, network, lockedSince, requireCurrent)
+      : startScan(key, seed, network, recheckFrom, lockedSince, requireCurrent)
   const result = await current.result
 
   requireCurrent()
@@ -108,12 +118,14 @@ function startScan(
   key: string,
   record: MnemonicWalletRecord,
   network: WalletNetwork,
+  recheckFrom: number | null,
   lockedSince: () => boolean,
   requireCurrent: () => void,
 ): RunningScan {
   const started: RunningScan = {
     generation: scanGeneration,
-    result: runScan(key, record, network, lockedSince, requireCurrent),
+    recheckFrom,
+    result: runScan(key, record, network, recheckFrom, lockedSince, requireCurrent),
   }
 
   inFlight.set(key, started)
@@ -130,6 +142,7 @@ async function runScan(
   key: string,
   record: MnemonicWalletRecord,
   network: WalletNetwork,
+  recheckFrom: number | null,
   lockedSince: () => boolean,
   requireCurrent: () => void,
 ): Promise<AddressScanResult> {
@@ -145,13 +158,10 @@ async function runScan(
 
   const cursor = await readAddressScanCursor(key)
   const beforeState = buildScanState(network, accountState, cursor)
-  const checked: Record<SeedScanChain, AddressScanRange | null> = {
-    receive: beforeState.chains.receive.next,
-    change: beforeState.chains.change.next,
-    ordinals: beforeState.chains.ordinals.next,
-  }
+  const checked = addressScanRanges(beforeState, recheckFrom)
 
   if (!checked.receive && !checked.change && !checked.ordinals) {
+    if (recheckFrom !== null) throw new Error('Choose a previously scanned index to recheck.')
     throw new Error(scanLimitReachedMessage)
   }
 
@@ -234,9 +244,9 @@ async function runScan(
     snapshot = syncResult.snapshot
   }
 
-  const nextCursor = advanceCursor(checked)
-
-  await saveAddressScanCursor(key, nextCursor, lockedSince, requireCurrent)
+  if (recheckFrom === null) {
+    await saveAddressScanCursor(key, advanceCursor(checked), lockedSince, requireCurrent)
+  }
   requireCurrent()
 
   const [{ record: latestActive, state: latestState }, latestCursor] = await Promise.all([

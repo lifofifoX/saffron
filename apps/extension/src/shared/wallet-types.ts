@@ -308,6 +308,8 @@ export type AddressScanState = {
   chains: Record<SeedScanChain, ChainScanState>
 }
 
+export type AddressScanRequest = { recheckFrom: number } | null
+
 export type AddressScanResult = {
   state: AddressScanState
   checked: Record<SeedScanChain, AddressScanRange | null>

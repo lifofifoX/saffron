@@ -570,9 +570,10 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
   - Each chain is scanned up to index 20,000, which bounds a server that claims every address is used.
     A sync that would check an address past it fails and says the server reports more used addresses than Saffron can scan.
   - **Scanning additional addresses.** For the active recovery-phrase (`mnemonic`) wallet, **Scan more addresses** in the header's ⋯ menu (hidden while already on that screen) and in **Wallets**' row ⋯ menu (unavailable on inactive rows with **Switch to this wallet first**) opens **Scan addresses** (`ScanAddressesScreen` in `ui/pages/popup/wallets/scan-addresses-screen.tsx`).
-    Regular syncs stay unchanged (`discoverUsedIndexes`).
     The scan screen hides the header's address copy button because an empty manual scan does not refresh the wallet's receive address.
     Pressing **Scan next 20 addresses** (`wallet.scanMoreAddresses`, with `wallet.addressScanState` reading current ranges without contacting a server, both in `background/services/address-scan.ts`) asks Esplora about the next 20 indexes (`nextAddressScanRange` in `packages/core/src/scan/gap-limit.ts`) on payment receive, payment change and protected chains in one bulk request alongside `tip(network)` so a stale mainnet server never advances past recent transactions.
+    **Recheck earlier addresses** lets the user enter a starting index to look for a payout that arrived after an earlier scan.
+    Each chain is checked only through its own scan position, and the recheck preserves progress on the forward scan.
     Manual scanning stops at `lastIssuableIndex` (19,980) so any newly discovered address still leaves a full 20-address gap within `maximumAddressIndex`.
     Issuing or reserving a Bitcoin receive address between syncs leaves the next manual batch at the first index that a completed scan has yet to check.
     For an older wallet without a saved receive scan position, manual scanning starts after the gap that its last confirmed receive index proves was checked, or at index 20 if none was confirmed.

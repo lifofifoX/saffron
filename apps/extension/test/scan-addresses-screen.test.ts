@@ -17,10 +17,12 @@ import {
   buttonLabelled,
   buttonNamed,
   click,
+  fieldLabelled,
   screen,
   serve,
   settle,
   show,
+  typeInto,
   walletSnapshot,
   walletState,
 } from './popup-render'
@@ -150,7 +152,7 @@ describe('ScanAddressesScreen', () => {
 
     await click(scanButton)
 
-    const busyButton = buttonNamed('Scanning next 20 addresses…')
+    const busyButton = buttonNamed('Scanning 20 addresses…')
     expect(busyButton?.hasAttribute('disabled')).toBe(true)
     expect(busyButton?.getAttribute('aria-busy')).toBe('true')
     expect(screen().textContent).toContain('Scanning…')
@@ -180,6 +182,37 @@ describe('ScanAddressesScreen', () => {
     expect(screen().querySelector('[data-testid="scan-progress"] .scan-sweep')).toBeNull()
     expect(buttonLabelled('Copy address')).toBeUndefined()
     expect(buttonNamed('Scan next 20 addresses')?.hasAttribute('disabled')).toBe(false)
+  })
+
+  it('offers to recheck an earlier batch without advancing the next batch', async () => {
+    const firstBatch = scannedFirstBatch()
+    const { requests } = serve((request) => {
+      if (request.operation === 'wallet.addressScanState')
+        return { ok: true, result: firstBatch.state }
+      if (request.operation === 'wallet.scanMoreAddresses') return { ok: true, result: firstBatch }
+      return 'hold'
+    })
+    await show(h(ScanAddressesScreen, {}))
+    await settle()
+
+    expect(screen().querySelector('summary')?.textContent).toBe('Recheck earlier addresses')
+    await click(screen().querySelector('summary') ?? undefined)
+    await click(buttonNamed('Recheck indexes 20–39'))
+    await settle()
+    expect(requests.at(-1)).toMatchObject({
+      operation: 'wallet.scanMoreAddresses',
+      payload: { recheckFrom: 20 },
+    })
+    expect(screen().querySelector('[data-testid="scan-result"]')?.textContent).toBe(
+      'No activity found in indexes 20–39.',
+    )
+    const index = fieldLabelled('Starting index')
+    await typeInto(index, '40')
+    expect(buttonNamed('Recheck addresses')?.hasAttribute('disabled')).toBe(true)
+    await typeInto(index, '39')
+    expect(buttonNamed('Recheck index 39')?.hasAttribute('disabled')).toBe(false)
+    await click(buttonNamed('Scan next 20 addresses'))
+    expect(requests.at(-1)).toMatchObject({ operation: 'wallet.scanMoreAddresses', payload: null })
   })
 
   it('updates the next range after returning while an empty scan is still running', async () => {

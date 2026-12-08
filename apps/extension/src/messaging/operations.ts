@@ -11,6 +11,7 @@ import type {
   AddressBookCheck,
   AddressBookEntry,
   AddressBookSave,
+  AddressScanRequest,
   AddressScanResult,
   AddressScanState,
   BackupOnChain,
@@ -111,7 +112,7 @@ export type OperationMap = {
   'addressBook.remove': Operation<{ id: string }, null>
   'wallet.sync': Operation<null, WalletSnapshot>
   'wallet.addressScanState': Operation<null, AddressScanState>
-  'wallet.scanMoreAddresses': Operation<null, AddressScanResult>
+  'wallet.scanMoreAddresses': Operation<AddressScanRequest, AddressScanResult>
   // The wallet's newest `count` transactions, read as far back as that takes.
   'wallet.activity': Operation<{ count: number }, ActivityList>
   'wallet.receiveAddresses': Operation<
