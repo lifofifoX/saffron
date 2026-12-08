@@ -1,6 +1,7 @@
 import { firstOrdinalsOnly, gapLimit, isLookalike, networks } from '@saffron/core'
 import { bech32m } from '@scure/base'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ownAddressesForAccount } from '../src/background/services/address-discovery'
 import { newOrdinalsAddress } from '../src/background/services/receive'
 import {
   checkRecipient,
@@ -38,10 +39,13 @@ afterEach(async () => {
   await lock()
 })
 
-async function sources(pastRecipientList: string[] = []) {
+async function sources(pastRecipientList: string[] = [], usedOrdinalsIndexes: number[] = []) {
+  const addresses = await walletAddresses(await requireActiveWallet(), networks.regtest)
+  const account = { ...emptyAccountState(), usedReceiveIndexes: [0], usedOrdinalsIndexes }
   return {
-    addresses: await walletAddresses(await requireActiveWallet(), networks.regtest),
-    account: { ...emptyAccountState(), usedReceiveIndexes: [0] },
+    addresses,
+    account,
+    ownAddress: await ownAddressesForAccount(addresses, account),
     listedOrdinals: [0],
     pastRecipients: pastRecipientList,
   }
@@ -67,13 +71,27 @@ function taprootLookalikeOf(address: string): string {
 }
 
 describe('own addresses', () => {
-  it('reads a single-address wallet’s one address as its ordinals address, not its change', () => {
+  it('stops deriving a compatible deep change chain once every requested recipient is found', async () => {
+    const { addresses } = await sources()
+    const recipient = addresses.payment('receive', 0).address
+    const payment = vi.fn(addresses.payment)
+    const own = await ownAddressesAtIndexes(
+      { ...addresses, payment },
+      { receive: [0], change: [1000], ordinals: [] },
+      { addresses: new Set([recipient]), network: networks.regtest },
+    )
+
+    expect(own(recipient)).toEqual({ role: 'receive', index: 0, used: true })
+    expect(payment.mock.calls.some(([chain, index]) => chain === 'change' && index > 0)).toBe(false)
+  })
+
+  it('reads a single-address wallet’s one address as its ordinals address, not its change', async () => {
     const single: WalletAddress = {
       address: 'bcrt1qsingle',
       role: 'single',
       spend: { kind: 'key', scriptType: 'p2wpkh', publicKey: '02', path: null },
     }
-    const own = ownAddressesAtIndexes(
+    const own = await ownAddressesAtIndexes(
       {
         layout: 'single-address',
         ordinalsChain: false,
@@ -142,8 +160,7 @@ describe('recipient checks', () => {
   })
 
   it('knows a later protected address as the wallet’s own, up to a full gap past the last used', async () => {
-    const own = await sources()
-    own.account.usedOrdinalsIndexes = [1]
+    const own = await sources([], [1])
 
     expect(checkRecipient(await ordinalsAddress(1 + gapLimit), own)).toEqual({
       kind: 'own',

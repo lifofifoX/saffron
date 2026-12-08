@@ -40,8 +40,10 @@ import {
   activeAccountState,
   changeAddressOf,
   mnemonic,
+  ordinalsAddress,
   paymentAddress,
   restartBrowser,
+  restartServiceWorker,
   send,
   startWallet,
   vaultPassword,
@@ -471,4 +473,43 @@ describe('a send that goes out while the popup is closed', () => {
 
     expect(await fakeBrowser.storage.session.get(sessionKeys.popupMemory)).toEqual({})
   })
+})
+
+it('checks a cold Send recipient against matching lanes after deep recovery', async () => {
+  const recovered = 240
+  const earlierProtected = await ordinalsAddress(180)
+  chain.fund(await ordinalsAddress(recovered), 5_000n)
+  chain.fund(await paymentAddress('receive', 0), 100_000n)
+  await updateAccountState((await requireActiveWallet()).id, 'regtest', (account) => ({
+    ...account,
+    scanned: true,
+    usedOrdinalsIndexes: [recovered],
+    usedReceiveIndexes: [0],
+  }))
+
+  const worker = await restartServiceWorker()
+  expect((await worker.syncActiveWallet()).snapshot.balances.total).toBe('105000')
+  const { prepareBitcoinSend } = await import('../src/background/services/send')
+  const review = (recipient: string) =>
+    prepareBitcoinSend({
+      recipient,
+      amount: '1000',
+      feeRate: 1,
+      pathIndex: null,
+      preimages: [],
+      coins: null,
+    })
+  const derive = vi.spyOn(await import('@saffron/core'), 'ordinalsAddress')
+  try {
+    expect((await review(externalAddress)).recipientCheck).toEqual({ kind: 'first-time' })
+    expect(derive.mock.calls.some(([, index]) => index >= gapLimit && index < recovered)).toBe(
+      false,
+    )
+    expect(await review(earlierProtected)).toMatchObject({
+      recipientCheck: { kind: 'own', lane: 'ordinals' },
+      needsRecipientCheck: true,
+    })
+  } finally {
+    derive.mockRestore()
+  }
 })

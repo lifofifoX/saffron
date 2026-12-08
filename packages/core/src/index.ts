@@ -157,6 +157,7 @@ export {
 export {
   firstOrdinalsOnly,
   type LaneAddresses,
+  ownAddressEntries,
   ownAddressLookup,
   type UsedIndexes,
 } from './scan/own-addresses'

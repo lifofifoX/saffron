@@ -7,7 +7,8 @@ import {
   type OutputType,
   type OwnAddress,
   ordinalsAddress,
-  ownAddressLookup,
+  outputTypeOf,
+  ownAddressEntries,
   parseAddress,
   paymentAddress,
   type Spend,
@@ -23,6 +24,7 @@ import {
   type PrivateKeyWalletRecord,
   type WalletRecord,
 } from '../state/wallet-state'
+import { derivationPause } from './derivation-slice'
 import { miniscriptAddresses } from './miniscript-addresses'
 
 export type WalletAddress = {
@@ -85,26 +87,47 @@ export function chainAddresses(
   return null
 }
 
+export type AddressTargets = { addresses: ReadonlySet<string>; network: BitcoinNetwork }
+
 // The addresses a wallet knows as its own. A single-address wallet's one address holds its
 // inscriptions too, so it reads as the ordinals address.
-export function ownAddressesAtIndexes(
+export async function ownAddressesAtIndexes(
   addresses: WalletAddresses,
   used: UsedIndexes,
-): (address: string) => OwnAddress | null {
+  targets?: AddressTargets,
+): Promise<(address: string) => OwnAddress | null> {
   if (addresses.layout === 'single-address') {
     const single: OwnAddress = { role: 'ordinals', index: 0, used: true }
 
     return (address) => (address === addresses.ordinals(0).address ? single : null)
   }
 
-  return ownAddressLookup(
+  const pending = targets && new Set(targets.addresses)
+  const types = targets && outputTypesOf(targets.addresses, targets.network)
+  const entries = ownAddressEntries(
     {
       ordinalsChain: addresses.ordinalsChain,
       ordinals: (index) => addresses.ordinals(index).address,
       payment: (chain, index) => addresses.payment(chain, index).address,
     },
     used,
+    (lane) =>
+      !types ||
+      types.has(
+        outputTypeOf(
+          (lane === 'ordinals' ? addresses.ordinals(0) : addresses.payment(lane, 0)).spend,
+        ),
+      ),
   )
+  const known = new Map<string, OwnAddress>()
+  const pauseIfNeeded = derivationPause()
+  for (const [address, own] of entries) {
+    if (!pending || pending.delete(address)) known.set(address, own)
+    if (pending?.size === 0) break
+    const pause = pauseIfNeeded()
+    if (pause) await pause
+  }
+  return (address) => known.get(address) ?? null
 }
 
 // A private-key wallet has one key, so one address holds both bitcoin and inscriptions.

@@ -53,7 +53,10 @@ async function listingAccount(
     walletAddresses(record, networks[network]),
     chainClients(network, trackRead),
   ])
-  const ownAddress = ownAddressesForAccount(addresses, accountStateFor(state, record.id, network))
+  const ownAddress = await ownAddressesForAccount(
+    addresses,
+    accountStateFor(state, record.id, network),
+  )
 
   return {
     addresses,

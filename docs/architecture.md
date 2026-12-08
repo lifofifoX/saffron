@@ -2613,6 +2613,8 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
 - **Checking the recipient.** Review leads with one finding about the recipient, from the wallet's own addresses and history, with no server asked (`checkRecipient` in `background/services/recipient-check.ts`).
   In this order:
   - **The wallet's own address,** by lane.
+    When Send checks a recipient after a deep recovery, it derives addresses only on paths with a matching script type.
+    A long search for a matching address yields between groups of derivations so the worker can answer other requests.
     Bitcoin to the ordinals address warns that Send never spends it there; an inscription to a payment address warns that it can go out with a payment.
     The other way round, it is a plain note.
     If a saved contact's Bitcoin address belongs to the active wallet after import, choosing that contact in Send shows the wallet's own address in Review.

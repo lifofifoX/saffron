@@ -13,7 +13,12 @@ import type { AccountState } from '../state/wallet-state'
 import type { AddressScanObservations } from './address-scan-observations'
 import { derivationPause } from './derivation-slice'
 import { type ProtectedWindowProof, updateAddresses } from './shown-address'
-import { ownAddressesAtIndexes, type WalletAddress, type WalletAddresses } from './wallet-addresses'
+import {
+  type AddressTargets,
+  ownAddressesAtIndexes,
+  type WalletAddress,
+  type WalletAddresses,
+} from './wallet-addresses'
 
 type LaneScan = {
   chain: SeedScanChain
@@ -114,8 +119,12 @@ export async function discoverUsedIndexes(
 }
 
 // Reviews include payouts reserved since the last sync.
-export function ownAddressesForAccount(addresses: WalletAddresses, account: AccountState) {
-  return ownAddressesAtIndexes(addresses, storedUsedIndexes(account))
+export function ownAddressesForAccount(
+  addresses: WalletAddresses,
+  account: AccountState,
+  targets?: AddressTargets,
+) {
+  return ownAddressesAtIndexes(addresses, storedUsedIndexes(account), targets)
 }
 
 // Whether a scan found an address used that isn't among those known used: the ones the account's

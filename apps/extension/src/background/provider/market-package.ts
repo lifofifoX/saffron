@@ -100,7 +100,7 @@ export async function reviewForMarket(
     destinationCount,
     firstPayout,
   )
-  const ownAddress = ownAddressesForAccount(account.addresses, state)
+  const ownAddress = await ownAddressesForAccount(account.addresses, state)
   const review = reviewMarketPackage(request, {
     network: networks[network],
     coins: read.utxos.filter((coin) => !pending.has(outpointOf(coin))),

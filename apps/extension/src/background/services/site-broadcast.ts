@@ -60,9 +60,8 @@ export async function reviewBroadcast(
   const transaction = readRawTransaction(transactionHex)
   const coins = new Map(sync.utxos.map((coin) => [outpointOf(coin), coin]))
   const account = accountStateFor(await loadWalletState(), record.id, network)
-  const ownAddress = ownAddressesForAccount(sync.addresses, account)
   const inputs = inputOutpoints(transactionHex)
-  const outputs = Array.from({ length: transaction.outputsLength }, (_, position) => {
+  const destinations = Array.from({ length: transaction.outputsLength }, (_, position) => {
     const output = transaction.getOutput(position)
     const script = output.script ?? new Uint8Array()
     const address = addressOfScript(script, networks[network])
@@ -71,9 +70,17 @@ export async function reviewBroadcast(
       address,
       script: address === null ? bareScriptOf(script) : null,
       value: output.amount ?? 0n,
-      own: address ? (ownAddress(address)?.role ?? null) : null,
     }
   })
+
+  const ownAddress = await ownAddressesForAccount(sync.addresses, account, {
+    addresses: new Set(destinations.flatMap(({ address }) => (address ? [address] : []))),
+    network: networks[network],
+  })
+  const outputs = destinations.map((output) => ({
+    ...output,
+    own: output.address ? (ownAddress(output.address)?.role ?? null) : null,
+  }))
 
   const review: BroadcastReview = {
     transactionHex,
