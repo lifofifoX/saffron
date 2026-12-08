@@ -39,7 +39,9 @@ export async function discoverUsedIndexes(
       maximumAddressIndex,
       usedIndexes: stored[chain],
       // During explicit recovery the scan reconciles the entire prefix through its discoveries.
-      handedOutIndex: observed ? Math.max(handedOut, highestIndex(stored[chain])) : handedOut,
+      handedOutIndex: observed?.manual
+        ? Math.max(handedOut, highestIndex(stored[chain]))
+        : handedOut,
     })
     return { chain, window, addressAt }
   }
@@ -87,11 +89,11 @@ export async function discoverUsedIndexes(
         }
       }),
     )
-    // A later manual page can pay an address checked by an earlier batch or another lane.
+    // A later page can reveal a payment to an earlier batch or to an address in a skipped gap.
     if (!observed) break
     const found = observed.usedIndexes()
     for (const lane of lanes) {
-      for (const index of found[lane.chain]) lane.window.addUsed(index, true)
+      for (const index of found[lane.chain]) lane.window.addUsed(index, observed.manual)
     }
     batches = nextBatches()
     if (batches.every(({ indexes }) => indexes.length === 0)) break

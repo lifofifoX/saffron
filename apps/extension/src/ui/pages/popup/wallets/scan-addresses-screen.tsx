@@ -288,8 +288,8 @@ export function ScanAddressesScreen() {
             </p>
           ) : (
             <p class="text-xs leading-relaxed text-content-muted">
-              Regular sync keeps watching each address found and checks the next {scanState.batchSize}{' '}
-              addresses on its path.
+              Regular sync keeps watching each address found and checks the next{' '}
+              {scanState.batchSize} addresses on its path.
             </p>
           )}
           {recheckLimit >= scanState.batchSize && (

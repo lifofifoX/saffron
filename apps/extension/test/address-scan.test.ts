@@ -40,6 +40,7 @@ import {
   asMainnetBuild,
   ordinalsAddress,
   paymentAddress,
+  restartServiceWorker,
   startWallet,
   vaultPassword,
 } from './service-setup'
@@ -170,6 +171,34 @@ describe('additional address scanning for seed wallets', () => {
     expect(queriedDuringSync.has(await paymentAddress('change', 20))).toBe(false)
     expect(queriedDuringSync.has(await ordinalsAddress(20))).toBe(false)
   })
+
+  it.each([0, 2])(
+    'counts both outputs of a routine payment to protected indexes %i and 25',
+    async (near) => {
+      const chain = await startWallet()
+      chain.fund(await ordinalsAddress(0), 1_000n)
+      chain.fund(await ordinalsAddress(45), 5_000n)
+      await syncActiveWallet()
+      await scanMoreActiveAddresses()
+      await scanMoreActiveAddresses()
+      expect((await activeAccountState()).usedOrdinalsIndexes).toEqual([0, 45])
+
+      const txid = chain.payIn(
+        [
+          { address: await ordinalsAddress(near), value: 10_000n },
+          { address: await ordinalsAddress(25), value: 90_000n },
+        ],
+        true,
+      )
+      const worker = await restartServiceWorker()
+      const { snapshot } = await worker.syncActiveWallet()
+      expect(snapshot.balances.total).toBe('106000')
+      expect(snapshot.activity.find((entry) => entry.txid === txid)?.netValue).toBe('100000')
+      await restartServiceWorker()
+      const fresh = await import('./service-setup')
+      expect((await fresh.activeAccountState()).usedOrdinalsIndexes).toContain(25)
+    },
+  )
 
   it('rechecks a completed batch for a delayed payout and preserves forward progress', async () => {
     const chain = await startWallet()

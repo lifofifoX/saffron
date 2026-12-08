@@ -69,7 +69,7 @@ import {
   rivalTransactions,
   saveReads,
 } from './address-history'
-import { AddressScanObservations } from './address-scan-observations'
+import { AddressScanObservations, routineObservations } from './address-scan-observations'
 import { type ChainClients, chainClients } from './chain-clients'
 import { onEndpointsChanged } from './endpoints'
 import { loadInscriptionDetails } from './inscription-details'
@@ -741,8 +741,14 @@ async function readCoins(
     ...usedWalletAddresses(addresses, storedUsed),
     ...awaitedChange.map(({ walletAddress }) => walletAddress),
   ]
-  // A manual scan verifies every positive bulk result, including those from the gap it opens.
-  const observed = discovered && new AddressScanObservations(discovered.observed)
+  const observed = discovered
+    ? new AddressScanObservations(discovered.observed)
+    : routineObservations(
+        accountStateKey(record.id, networkName),
+        addresses,
+        storedUsed,
+        accountState.reservedChangeIndex,
+      )
   const readStartedAt = performance.now()
   const [scan, earlyRead] = await Promise.all([
     discoverUsedIndexes(addresses, accountState, esplora, observed).then((found) => ({
