@@ -55,6 +55,7 @@ import {
   foundNewlyUsed,
   lastConfirmedIndex,
   recordUsedIndexes,
+  unionIndexes,
   usedWalletAddresses,
 } from './address-discovery'
 import {
@@ -68,6 +69,7 @@ import {
   rivalTransactions,
   saveReads,
 } from './address-history'
+import { AddressScanObservations, routineObservations } from './address-scan-observations'
 import { type ChainClients, chainClients } from './chain-clients'
 import { onEndpointsChanged } from './endpoints'
 import { loadInscriptionDetails } from './inscription-details'
@@ -155,6 +157,10 @@ onEndpointsChanged(() => {
   forgetLockStartTimes()
 })
 
+export type DiscoveredUsedIndexes = Pick<UsedIndexes, 'receive' | 'change' | 'ordinals'> & {
+  observed: AddressScanObservations
+}
+
 // One sync runs at a time per wallet and network, and callers share it. A sync
 // that started before an invalidation is never returned, cached or stored.
 export async function syncActiveWallet(): Promise<SyncResult> {
@@ -166,6 +172,33 @@ export async function syncActiveWallet(): Promise<SyncResult> {
   const result = await current.result
 
   return current.generation === generation ? result : syncActiveWallet()
+}
+
+// Runs a fresh sync of the active wallet seeded with additional used indexes discovered past the
+// gap limit. Those indexes are saved only after the full sync read succeeds.
+export async function syncActiveWalletWithUsed(
+  walletId: string,
+  network: WalletNetwork,
+  discovered: DiscoveredUsedIndexes,
+  requireCurrent: () => void,
+): Promise<SyncResult> {
+  requireCurrent()
+
+  const record = await requireActiveWallet()
+
+  if (record.id !== walletId) throw new Error(otherWalletMessage)
+
+  invalidateSync()
+
+  const key = accountStateKey(record.id, network)
+  const current = startSync(key, record, network, discovered)
+  const result = await current.result
+
+  requireCurrent()
+
+  return current.generation === generation
+    ? result
+    : syncActiveWalletWithUsed(walletId, network, discovered, requireCurrent)
 }
 
 // After a broadcast or a lock change, a sync that read the old state is stale.
@@ -266,11 +299,16 @@ export function lastSyncedTip(walletId: string, network: WalletNetwork): ChainTi
   return result ? { tipHeight: result.tipHeight, tipMedianTime: result.tipMedianTime } : null
 }
 
-function startSync(key: string, record: WalletRecord, network: WalletNetwork): RunningSync {
+function startSync(
+  key: string,
+  record: WalletRecord,
+  network: WalletNetwork,
+  discovered?: DiscoveredUsedIndexes,
+): RunningSync {
   const started: RunningSync = {
     generation,
     result: withProtectedWindowRead(key, 'sync', (read) =>
-      syncWallet(record, network, generation, read),
+      syncWallet(record, network, generation, read, discovered),
     ),
   }
 
@@ -289,9 +327,10 @@ async function syncWallet(
   network: WalletNetwork,
   syncGeneration: number,
   read: ProtectedWindowRead,
+  discovered?: DiscoveredUsedIndexes,
 ): Promise<SyncResult> {
   const [clients, state] = await Promise.all([chainClients(network), loadWalletState()])
-  const { result, used } = await readWallet(record, network, state, clients).catch(
+  const { result, used } = await readWallet(record, network, state, clients, discovered).catch(
     (error: unknown) => {
       throw syncError(error, clients.endpoints)
     },
@@ -586,6 +625,7 @@ async function readWallet(
   networkName: WalletNetwork,
   state: WalletState,
   clients: ChainClients,
+  discovered?: DiscoveredUsedIndexes,
 ): Promise<{ result: SyncResult; used: UsedIndexes }> {
   const { endpoints, ord } = clients
   const accountState = accountStateFor(state, record.id, networkName)
@@ -604,7 +644,7 @@ async function readWallet(
     },
   ] = await Promise.all([
     readStorage<WalletSnapshot>('session', sessionKeys.snapshot(record.id, networkName)),
-    readCoins(record, networkName, state, clients),
+    readCoins(record, networkName, state, clients, discovered),
   ])
   const context: ProtectionContext = { lockedOutpoints: new Set(accountState.lockedOutpoints) }
   const [openings, details, bumps, miniscriptPolicy] = await Promise.all([
@@ -677,11 +717,15 @@ async function readCoins(
   record: WalletRecord,
   networkName: WalletNetwork,
   state: WalletState,
-  { network, endpoints, esplora, ord }: ChainClients,
+  clients: ChainClients,
+  discovered?: DiscoveredUsedIndexes,
 ): Promise<CoinRead> {
-  const accountState = accountStateFor(state, record.id, networkName)
+  const { network, endpoints, esplora, ord } = clients
+  const storedAccount = accountStateFor(state, record.id, networkName)
+  const accountState = discovered ? withDiscoveredUsed(storedAccount, discovered) : storedAccount
+  const accountKey = accountStateKey(record.id, networkName)
   const [cache, addresses] = await Promise.all([
-    historyCache(`${accountStateKey(record.id, networkName)} ${endpoints.esploraUrl}`),
+    historyCache(`${accountKey} ${endpoints.esploraUrl}`),
     walletAddresses(record, network),
   ])
   const storedUsed = storedUsedIndexes(accountState)
@@ -698,9 +742,19 @@ async function readCoins(
     ...usedWalletAddresses(addresses, storedUsed),
     ...awaitedChange.map(({ walletAddress }) => walletAddress),
   ]
+  const observed = discovered
+    ? new AddressScanObservations(discovered.observed)
+    : routineObservations(
+        accountKey,
+        network,
+        addresses,
+        storedUsed,
+        accountState.reservedChangeIndex,
+        cache.histories.values(),
+      )
   const readStartedAt = performance.now()
   const [scan, earlyRead] = await Promise.all([
-    discoverUsedIndexes(addresses, accountState, esplora).then((found) => ({
+    discoverUsedIndexes(addresses, accountState, esplora, observed).then((found) => ({
       used: found,
       endedAt: performance.now(),
     })),
@@ -708,6 +762,8 @@ async function readCoins(
   ])
   const { used } = scan
   const walletAddressList = usedWalletAddresses(addresses, used)
+  const disputed = observed ? earlyRead.filter((history) => !observed.agreesWith(history)) : []
+  for (const history of disputed) cache.histories.delete(history.walletAddress.address)
   const paidEarly = new Set(
     earlyRead
       .filter(({ stats }) => transactionCountOf(stats) > 0)
@@ -729,7 +785,9 @@ async function readCoins(
   // than the sync's end says: an address answers as it stood when asked, however long another
   // takes to. Every address is read after the scan then.
   const readBesideScan =
-    foundNewlyUsed(readUsed, used) || scan.endedAt - readStartedAt > scanLagMilliseconds
+    foundNewlyUsed(readUsed, used) ||
+    disputed.length > 0 ||
+    scan.endedAt - readStartedAt > scanLagMilliseconds
       ? await loadHistories(cache, walletAddressList, esplora)
       : earlyRead
   const scope = { walletId: record.id, network: networkName }
@@ -765,7 +823,13 @@ async function readCoins(
     }
 
     const listed = listedTransactionMap(histories)
-    const spent = await countedSpentCoins(histories, coins, esplora, listed)
+    const spent = await countedSpentCoins(
+      histories,
+      coins,
+      esplora,
+      listed,
+      observed?.spentOutpoints,
+    )
 
     return { histories, listed, unspent, spent, rivals: rivalTransactions(histories, listed) }
   }
@@ -789,6 +853,17 @@ async function readCoins(
     counted.spent.size === 0 && [...counted.rivals].every((txid) => besideScan.rivals.has(txid))
 
   if (!settled) throw new Error(movedCoinsMessage)
+  if (observed) {
+    // An address's own history can reveal a payment to another checked address after its bulk page.
+    counted.listed.forEach(observed.observe)
+    const found = await observed.usedIndexes()
+    if (counted.histories.some((history) => !observed.agreesWith(history))) {
+      throw new Error(movedCoinsMessage)
+    }
+    if (foundNewlyUsed(used, found)) {
+      return readCoins(record, networkName, state, clients, { ...found, observed })
+    }
+  }
 
   const { histories, listed, unspent } = counted
 
@@ -837,7 +912,13 @@ async function readCoins(
     // Counting the coins changes their reads, which are kept again, so a service worker Chrome
     // starts anew checks no coin a sync counted.
     accept: async () => {
-      acceptCoins(cache, histories)
+      const checkedGaps = observed?.checkedGaps(
+        accountKey,
+        addresses,
+        used,
+        accountState.reservedChangeIndex,
+      )
+      acceptCoins(cache, histories, checkedGaps)
       await saveReads(cache)
     },
   }
@@ -911,8 +992,20 @@ async function readsLockStarts(record: WalletRecord): Promise<boolean> {
   return needsLockStartTimes(await analyzeDescriptor(record.descriptor, record.network))
 }
 
+function withDiscoveredUsed(
+  accountState: AccountState,
+  discovered: DiscoveredUsedIndexes,
+): AccountState {
+  return {
+    ...accountState,
+    usedReceiveIndexes: unionIndexes(accountState.usedReceiveIndexes, discovered.receive),
+    usedChangeIndexes: unionIndexes(accountState.usedChangeIndexes, discovered.change),
+    usedOrdinalsIndexes: unionIndexes(accountState.usedOrdinalsIndexes, discovered.ordinals),
+  }
+}
+
 // A request without a status never got an answer: the network failed or it timed out.
-function syncError(error: unknown, endpoints: ChainEndpoints): unknown {
+export function syncError(error: unknown, endpoints: ChainEndpoints): unknown {
   if (error instanceof TooManyUtxosError) return new Error(tooManyCoinsMessage)
   if (!(error instanceof ChainRequestError)) return error
 

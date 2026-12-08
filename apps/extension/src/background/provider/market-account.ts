@@ -15,13 +15,13 @@ import { requireUnlockedCoins } from '../services/coin-control'
 import { primaryOrdinalsAddress } from '../services/ordinals-addresses'
 import { pendingOutpoints } from '../services/pending-spends'
 import { requireSameSession } from '../services/session'
-import { shownPaymentIndex, updateAddresses } from '../services/shown-address'
+import { updateAddresses } from '../services/shown-address'
 import { rethrowAsChainRead, siteSync } from '../services/site-sync'
 import { siteWindow } from '../services/site-window'
 import { spendableCoins } from '../services/spend-paths'
 import { staleError } from '../services/stale-review'
 import { type WalletAddresses, walletAddresses } from '../services/wallet-addresses'
-import { withReservedReceiveIndexes } from '../state/address-indexes'
+import { receiveIssuanceAnchor, withReservedReceiveIndexes } from '../state/address-indexes'
 import type { AccountState, WalletRecord } from '../state/wallet-state'
 import { providerUtxoOf, publicKeyOf } from './account-handlers'
 import {
@@ -99,14 +99,6 @@ export async function marketFundingPage(
   }
 }
 
-// A quote alone reserves nothing, and it reads the account as the last sync saved it: no site
-// waits on the chain for one. Approving a package fixes the actual destinations in the same
-// serialized write that checks they are still fresh, after a review against a chain read at most
-// 15 seconds old.
-function firstAvailable(state: AccountState): number {
-  return Math.max(shownPaymentIndex(state), state.issuedReceiveIndex + 1)
-}
-
 export function requireFreshMarketDestinations(
   destinations: readonly string[],
   fresh: readonly string[],
@@ -116,15 +108,38 @@ export function requireFreshMarketDestinations(
   }
 }
 
-// The next addresses a package may pay, which may lie past the window a seed restore reaches:
-// this wallet's syncs scan a full gap past the last address it handed out.
-export function marketReceiveWindow(state: AccountState, addresses: WalletAddresses) {
-  const first = firstAvailable(state)
-
-  return Array.from(
-    { length: Math.max(0, Math.min(gapLimit, lastIssuableIndex - first + 1)) },
-    (_, position) => addresses.payment('receive', first + position).address,
-  )
+// A quote alone reserves nothing, and it reads the account as the last sync saved it: no site
+// waits on the chain for one. Approving a package fixes the actual destinations in the same
+// serialized write that checks they are still fresh, after a review against a chain read at most
+// 15 seconds old.
+export function marketReceiveWindow(
+  state: AccountState,
+  addresses: WalletAddresses,
+  count: number,
+  firstPayout?: string,
+) {
+  let first = Math.max(state.issuedReceiveIndex, receiveIssuanceAnchor(state)) + 1
+  const used = new Set(state.usedReceiveIndexes)
+  let index = first
+  // A listing can spend the first addresses of a larger quote. Crossing a distant paid index
+  // can move the start of that quote, even when the individual listing would fit before it.
+  const largest = firstPayout === undefined ? count : gapLimit
+  for (let size = count; size <= largest; size++) {
+    for (; index < first + size && index <= lastIssuableIndex; index++) {
+      if (used.has(index)) first = index + 1
+    }
+    if (first + size - 1 > lastIssuableIndex) break
+    if (firstPayout !== undefined && addresses.payment('receive', first).address !== firstPayout)
+      continue
+    return {
+      first,
+      addresses: Array.from(
+        { length: count },
+        (_, position) => addresses.payment('receive', first + position).address,
+      ),
+    }
+  }
+  return { first, addresses: [] }
 }
 
 // A purchase is reviewed against a sync at most 15 seconds old. The quote of its change starts that
@@ -141,15 +156,16 @@ function startReviewSync({ record, network }: ConnectedWallet): void {
 export async function recordPaidQuotes(
   wallet: ConnectedWallet,
   state: AccountState,
+  count: number,
+  firstPayout?: string,
   trackRead?: TrackChainRead,
 ) {
   const [addresses, { esplora }] = await Promise.all([
     walletAddresses(wallet.record, networks[wallet.network]),
     chainClients(wallet.network, trackRead),
   ])
-  const quoted = marketReceiveWindow(state, addresses)
+  const { first, addresses: quoted } = marketReceiveWindow(state, addresses, count, firstPayout)
   const paid = await esplora.usedAddresses(quoted).catch(rethrowAsChainRead)
-  const first = firstAvailable(state)
 
   await recordPaidReceiveIndexes(
     wallet.record.id,
@@ -170,9 +186,9 @@ export async function previewDestinations(
 
   const addresses = await walletAddresses(wallet.record, networks[wallet.network])
   const state = await readSiteAccount(wallet, origin)
-  const candidates = marketReceiveWindow(state, addresses)
+  const { addresses: candidates } = marketReceiveWindow(state, addresses, count)
 
-  if (count <= candidates.length) return candidates.slice(0, count)
+  if (count === candidates.length) return candidates
   if (purpose === 'change') return []
 
   throw new Error('Too few Bitcoin payout addresses remain for this request.')
@@ -185,6 +201,7 @@ export async function commitDestinations(
   destinations: readonly string[],
   outpoints: string[],
   verifiedAddresses?: WalletAddresses,
+  firstPayout?: string,
 ) {
   let addresses = verifiedAddresses
 
@@ -201,10 +218,13 @@ export async function commitDestinations(
     authorizedSiteAccount(wallet, state, origin)
     requireShownAccount(shown, primaryOrdinalsAddress(resolvedAddresses, current).address)
     requireUnlockedCoins(current, outpoints)
-    requireFreshMarketDestinations(destinations, marketReceiveWindow(current, resolvedAddresses))
-
-    const first = firstAvailable(current)
-
+    const { first, addresses: fresh } = marketReceiveWindow(
+      current,
+      resolvedAddresses,
+      destinations.length,
+      firstPayout,
+    )
+    requireFreshMarketDestinations(destinations, fresh)
     return withReservedReceiveIndexes(
       current,
       destinations.map((_, index) => first + index),

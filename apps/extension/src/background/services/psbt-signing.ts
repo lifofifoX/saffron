@@ -218,7 +218,7 @@ export async function reviewSitePsbts(
   ])
   const accountState = accountStateFor(state, record.id, network)
   const coins = read.utxos.filter((coin) => !pending.has(outpointOf(coin)))
-  const ownAddress = ownAddressesForAccount(read.addresses, accountState)
+  const ownAddress = await ownAddressesForAccount(read.addresses, accountState)
   const context = {
     lockedOutpoints: new Set(accountState.lockedOutpoints),
     tipHeight: read.tipHeight,
@@ -524,7 +524,7 @@ export async function otherWalletsOf(
   const lookups = await Promise.all(
     others.map(async (wallet) => ({
       name: wallet.name,
-      ownAddress: ownAddressesForAccount(
+      ownAddress: await ownAddressesForAccount(
         await walletAddresses(wallet, networks[network]),
         accountStateFor(state, wallet.id, network),
       ),

@@ -135,7 +135,11 @@ function rootsOf({ transfers, settlement, purchase }: ReturnType<typeof readPack
 
 export function prepareMarketPackage(value: Record<string, unknown>) {
   const graph = readPackage(value)
-  return { request: graph.request, ...rootsOf(graph) }
+  const listing = graph.request.kind === 'listing'
+  const destinationCount = listing ? graph.transfers.length : 1
+  const firstPayoutScript =
+    listing && graph.settlement.outputsLength > 0 ? graph.settlement.getOutput(0).script : undefined
+  return { request: graph.request, destinationCount, firstPayoutScript, ...rootsOf(graph) }
 }
 
 export type PreparedMarketPackage = ReturnType<typeof prepareMarketPackage>

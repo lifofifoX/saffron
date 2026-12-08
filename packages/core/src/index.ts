@@ -138,13 +138,17 @@ export { changeWindowFullMessage, freeChangeIndex } from './scan/change-index'
 export {
   type AddressChainScan,
   AddressScanLimitError,
+  type AddressScanRange,
+  AddressScanWindow,
   gapLimit,
   highestIndex,
   isScannedIndex,
   lastIssuableIndex,
+  lastReachableUsedIndex,
   lastRecoverableIndex,
   lastScannedIndex,
   maximumAddressIndex,
+  nextAddressScanRange,
   protectedWindowFullMessage,
   receiveWindowFullMessage,
   scanAddressChain,
@@ -153,6 +157,7 @@ export {
 export {
   firstOrdinalsOnly,
   type LaneAddresses,
+  ownAddressEntries,
   ownAddressLookup,
   type UsedIndexes,
 } from './scan/own-addresses'

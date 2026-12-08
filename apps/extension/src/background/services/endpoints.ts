@@ -75,5 +75,5 @@ async function forgetChainData(network: WalletNetwork, walletIds: string[]): Pro
   for (const listener of changeListeners) listener()
 
   await forgetSnapshots(walletIds)
-  await removeStorage('session', sessionKeys.walletTotals(network))
+  await removeStorage('session', [sessionKeys.walletTotals(network), sessionKeys.addressScans])
 }

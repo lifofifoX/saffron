@@ -181,13 +181,15 @@ Without a rune index, balances can be unknown.
 Receive and change coins each carry their own compressed public key.
 Package signing checks independently again.
 
-`getMarketDestinations` previews consecutive Bitcoin receive indexes after every issued, paid, or reserved index, at most 20 at a time.
+`getMarketDestinations` previews a run of up to 20 consecutive unused Bitcoin receive indexes after the issued and reserved addresses and payments within the ordinary recovery window.
+An isolated paid index beyond that window moves the run only if it would fall among the requested destinations.
+A site can split a payout quote across listings by signing them in order, starting with the first address in the quote.
 An unused index zero can be a payment destination once; proving the stable identity does not use it for a payment.
 Repeated reads can return the same addresses.
 A preview answers from the account as the wallet's last sync saved it, so a site never waits on the chain for a quote.
 A `signMarketPackage` approval reviews the package against a chain read at most 15 seconds old.
 A purchase is reviewed against a sync, so when the wallet holds none under 15 seconds old, a preview of its change starts one without waiting for it, and the sync runs while the site builds its package.
-A listing is reviewed against a read of its roots and of which previewed addresses a payment reached, made as its window opens and again on approval.
+When a listing opens and again on approval, Saffron reads its roots and checks whether a payment has reached any of its submitted payout addresses.
 When that read shows a payment at a previewed address, Saffron refuses the package and the next preview skips the address.
 A payment at a purchase's change address newer than the sync goes unseen until the next one.
 A purchase can ask for exactly one change address; only a wallet past its last address index, 19,980, returns an empty array.
@@ -201,7 +203,7 @@ On a purchase, `signMarketPackage` names each local wallet paid at a receive add
 Direct listings through `signPsbt` and `signPsbts` use the current reservations to label wallet-owned payouts, including addresses quoted since the last sync.
 Known low: a direct listing may pay any address and gets no freshness check, so one that pays a previewed address reuses it if a payment reached it since the wallet's last sync.
 No Receive screen or signature has given out a previewed address, so such a payment needs a site that paid a quote it never had signed, or the same recovery phrase in another wallet.
-A restore that scans further is [planned](roadmap.md).
+After restoring a recovery phrase, the user can choose **Scan more addresses** to find payouts beyond the gap.
 The extension’s **Receive** page can show the next Bitcoin address after these reservations even when it is beyond that window (see [Addresses](architecture.md#6-addresses)).
 
 `signMarketPackage` checks version 1 listing or buy-now packages.
@@ -230,7 +232,8 @@ Marketplace anchors pay the listing transfer fees, so a listing approval omits t
 To return the inscriptions intact, the broadcaster keeps the protected inputs in order and appends fee inputs after them.
 A purchase shows the wallet spend and the network fee before the inscriptions and outputs. The first ten outputs are visible, with **Show all** for the rest. An output without an address shows its script and identifies on-chain data.
 A warning about an inscription bought from another local wallet appears before the lists.
-A purchase reserves the receive addresses it recognizes across local wallets, including the buyer’s change and royalties paid to the buyer, a Ledger wallet or a miniscript wallet.
+A purchase reserves unused receive addresses it recognizes across local wallets, including the buyer’s change and royalties paid to the buyer, a Ledger wallet or a miniscript wallet.
+Checkout still warns about a royalty to a previously paid address beyond the seed recovery window.
 Saffron warns when a transfer or purchase settlement has a high estimated fee rate, when a listing pays no more than the inscription postage, or when a purchase pays a seller zero.
 The approval identifies the transaction that uses a different version, omits the explicit fee replacement signal, or sets an absolute or relative lock.
 The marketplace can collect signatures while a confirmed coinbase input is still immature and broadcast once it matures.

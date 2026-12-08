@@ -9,7 +9,7 @@ import { outputTypesOf, walletAddresses, walletMatchesOutputTypes } from './wall
 
 export type WalletLookup = {
   walletName: string
-  ownAddress: ReturnType<typeof ownAddressesForAccount>
+  ownAddress: Awaited<ReturnType<typeof ownAddressesForAccount>>
   knownAddresses: () => string[]
 }
 
@@ -37,7 +37,11 @@ export async function walletLookupsFor(
       const account = accountStateFor(state, wallet.id, network)
       return {
         walletName: wallet.name,
-        ownAddress: ownAddressesForAccount(addresses, account),
+        ownAddress: await ownAddressesForAccount(
+          addresses,
+          account,
+          exactAddresses && { addresses: exactAddresses, network: bitcoinNetwork },
+        ),
         knownAddresses() {
           if (needsBackup(wallet)) return []
           const listedOrdinals = addresses.ordinalsChain ? ordinalsIndexes(account) : [0]

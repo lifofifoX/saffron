@@ -41,12 +41,21 @@ type MarketView = Extract<ApprovalView, { kind: 'market-package' }>
 export async function reviewForMarket(
   wallet: ConnectedWallet,
   origin: string,
-  { request, rootOutpoints, buyerFunding }: PreparedMarketPackage,
+  {
+    request,
+    rootOutpoints,
+    buyerFunding,
+    destinationCount,
+    firstPayoutScript,
+  }: PreparedMarketPackage,
   knownNamer?: InscriptionNamer,
 ) {
   const { record, network } = wallet
   requireMarketSeed(record)
   const quoted = await readSiteAccount(wallet, origin)
+  const firstPayout = firstPayoutScript
+    ? (addressOfScript(firstPayoutScript, networks[network]) ?? undefined)
+    : undefined
 
   // A listing spends only its roots, so once a sync has scanned the account its coins come from
   // reading those, and its payouts from asking which quoted addresses a payment reached. A
@@ -66,7 +75,11 @@ export async function reviewForMarket(
           : siteSync(record, network, maximumSyncAgeMilliseconds),
       ),
       roots,
-      listing ? trackRead(() => recordPaidQuotes(wallet, quoted, trackRead)) : null,
+      listing
+        ? trackRead(() =>
+            recordPaidQuotes(wallet, quoted, destinationCount, firstPayout, trackRead),
+          )
+        : null,
     ])
   })
   const [state, pending] = await Promise.all([
@@ -81,8 +94,13 @@ export async function reviewForMarket(
   const previousOutputs =
     listingPreviousOutputs ??
     (await readPreviousOutputs(rootOutpoints, network, { marketRoots: true }))
-  const fresh = marketReceiveWindow(state, account.addresses)
-  const ownAddress = ownAddressesForAccount(account.addresses, state)
+  const { addresses: fresh } = marketReceiveWindow(
+    state,
+    account.addresses,
+    destinationCount,
+    firstPayout,
+  )
+  const ownAddress = await ownAddressesForAccount(account.addresses, state)
   const review = reviewMarketPackage(request, {
     network: networks[network],
     coins: read.utxos.filter((coin) => !pending.has(outpointOf(coin))),
@@ -206,6 +224,7 @@ export async function signReviewedMarket(
     review.paymentDestinations,
     outpoints,
     addresses,
+    review.kind === 'listing' ? review.paymentDestinations[0] : undefined,
   )
   if (review.kind === 'purchase')
     await reserveLocalPayouts(network, review.outputs, lockedSince, 'market-payout')

@@ -14,7 +14,7 @@ type ScreenProps = {
   onBack?: () => void
   // Pins the active wallet's bar above the title on wallet-scoped screens.
   walletHeader?: WalletHeaderMode
-  showCopyAddress?: boolean // false on Receive and its address pages, which have their own copy buttons
+  showCopyAddress?: boolean
   scrollArea?: RefObject<HTMLElement | null> // for a screen that measures how far it has scrolled
   children: ComponentChildren
 }

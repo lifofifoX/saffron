@@ -9,6 +9,8 @@ export type UsedIndexes = {
   // The highest receive index the wallet issued or reserved for a payout, used or not. A payout
   // may be reserved past the gap, so the receive lane's window is a full gap past this one too.
   handedOutReceive?: number
+  // The contiguous receive prefix checked by this discovery, when it ran one.
+  scannedReceiveThrough?: number
 }
 
 export type LaneAddresses = {
@@ -29,18 +31,20 @@ export function firstOrdinalsOnly<Address>(address: Address): (index: number) =>
 // The addresses a wallet knows as its own: each lane up to a full gap past its last index used or
 // handed out, the same window a scan reads, and only the first ordinals address where the lane is
 // one address.
-export function ownAddressLookup(
+export function* ownAddressEntries(
   addresses: LaneAddresses,
   used: UsedIndexes,
-): (address: string) => OwnAddress | null {
-  const known = new Map<string, OwnAddress>()
-  const lastOrdinalsIndex = addresses.ordinalsChain ? lastScannedIndex(used.ordinals) : 0
-
-  for (let index = 0; index <= lastOrdinalsIndex; index += 1) {
-    known.set(addresses.ordinals(index), { role: 'ordinals', index, used: true })
+  includesLane: (role: OwnAddress['role']) => boolean = () => true,
+): Generator<[string, OwnAddress]> {
+  if (includesLane('ordinals')) {
+    const last = addresses.ordinalsChain ? lastScannedIndex(used.ordinals) : 0
+    for (let index = 0; index <= last; index += 1) {
+      yield [addresses.ordinals(index), { role: 'ordinals', index, used: true }]
+    }
   }
 
   for (const chain of ['receive', 'change'] as const) {
+    if (!includesLane(chain)) continue
     const usedOnChain = new Set(used[chain])
     const lastIndex = lastScannedIndex(
       used[chain],
@@ -49,13 +53,15 @@ export function ownAddressLookup(
     )
 
     for (let index = 0; index <= lastIndex; index += 1) {
-      known.set(addresses.payment(chain, index), {
-        role: chain,
-        index,
-        used: usedOnChain.has(index),
-      })
+      yield [addresses.payment(chain, index), { role: chain, index, used: usedOnChain.has(index) }]
     }
   }
+}
 
+export function ownAddressLookup(
+  addresses: LaneAddresses,
+  used: UsedIndexes,
+): (address: string) => OwnAddress | null {
+  const known = new Map(ownAddressEntries(addresses, used))
   return (address) => known.get(address) ?? null
 }

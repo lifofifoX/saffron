@@ -1,9 +1,14 @@
+import { gapLimit } from '@saffron/core'
 import { sealJson } from '@saffron/vault'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { removeContact, saveContact } from '../src/background/services/address-book'
+import {
+  activeAddressScanState,
+  scanMoreActiveAddresses,
+} from '../src/background/services/address-scan'
 import { setOutpointLabel } from '../src/background/services/coin-control'
-import { newReceiveAddress } from '../src/background/services/receive'
+import { currentReceiveAddresses, newReceiveAddress } from '../src/background/services/receive'
 import {
   createVault,
   LockedError,
@@ -95,6 +100,43 @@ describe('stored wallet state', () => {
     })
   })
 
+  it.each([-1, 4])(
+    'continues a legacy receive scan past its last confirmed index %i and its gap',
+    async (confirmedReceiveIndex) => {
+      const usedReceiveIndexes = [35]
+      if (confirmedReceiveIndex >= 0) {
+        usedReceiveIndexes.unshift(confirmedReceiveIndex)
+        chain.fund(await paymentAddress('receive', confirmedReceiveIndex), 1_000n)
+      }
+      chain.fund(await paymentAddress('receive', 35), 2_000n)
+      chain.fund(await paymentAddress('receive', 25), 10_000n)
+      // These addresses could have been issued, reserved or found paid after the last sync.
+      await storeSealed(localKeys.walletState, 'wallet-state', {
+        ...state,
+        accountStates: {
+          [`${state.activeWalletId}:regtest`]: {
+            scanned: true,
+            confirmedReceiveIndex,
+            issuedReceiveIndex: 30,
+            reservedReceiveIndexes: [29],
+            usedReceiveIndexes,
+          },
+        },
+      })
+
+      const scannedThrough = confirmedReceiveIndex + gapLimit
+      const next = { start: scannedThrough + 1, end: scannedThrough + gapLimit }
+      expect((await activeAddressScanState()).chains.receive).toMatchObject({
+        scannedThrough,
+        next,
+      })
+      const scan = await scanMoreActiveAddresses()
+      expect(scan.checked.receive).toEqual(next)
+      expect(scan.found.receive).toEqual([25])
+      expect(scan.foundSats).toBe('10000')
+    },
+  )
+
   it('refuses used ordinals indexes that are no list of counts', () => {
     const walletId = state.wallets[0]?.id ?? ''
     const withIndexes = (usedOrdinalsIndexes: unknown) => ({
@@ -171,6 +213,115 @@ describe('stored wallet state', () => {
     await unlock(vaultPassword)
     expect((await loadWalletState()).accountStates[key]).toEqual(account)
   })
+
+  it.each([
+    {
+      reservations: [...Array.from({ length: gapLimit }, (_, index) => index), 22],
+      used: [],
+      issued: 21,
+      retained: [20, 21, 23],
+    },
+    { reservations: [10], used: [29], issued: 30, retained: [30] },
+    { reservations: [25], used: [28], issued: 32, retained: [29, 30, 31, 32] },
+    { reservations: [29, 33], used: [28], issued: 31, retained: [30, 31, 34] },
+    { reservations: [10], used: [29, 32, 36], issued: 32, retained: [30, 31, 33] },
+  ])(
+    'preserves provable old issuances through index $issued past the recovery gap',
+    async ({ reservations, used, issued, retained }) => {
+      await storeSealed(localKeys.walletState, 'wallet-state', {
+        ...state,
+        accountStates: {
+          [`${state.activeWalletId}:regtest`]: {
+            scanned: true,
+            issuedReceiveIndex: issued,
+            reservedReceiveIndexes: reservations,
+            usedReceiveIndexes: used,
+          },
+        },
+      })
+      const answer = await currentReceiveAddresses()
+      expect(
+        answer?.paymentAddresses
+          .filter(({ index, unavailable }) => index >= gapLimit && !unavailable)
+          .map(({ index }) => index),
+      ).toEqual(retained)
+    },
+  )
+
+  it('keeps possibly issued receive addresses visible after upgrading and unlocking again', async () => {
+    await storeSealed(localKeys.walletState, 'wallet-state', {
+      ...state,
+      accountStates: {
+        [`${state.activeWalletId}:regtest`]: {
+          scanned: true,
+          issuedReceiveIndex: 29,
+          reservedReceiveIndexes: [
+            ...Array.from({ length: gapLimit }, (_, index) => index + 6),
+            30,
+          ],
+          usedReceiveIndexes: [28],
+        },
+      },
+    })
+
+    const rows = async () =>
+      (await currentReceiveAddresses())?.paymentAddresses
+        .filter(({ index }) => index >= 26)
+        .map(({ index, unavailable }) => [index, unavailable])
+    const expected = [
+      [26, true],
+      [27, true],
+      [28, true],
+      [29, undefined],
+      [30, 'payout'],
+      [31, undefined],
+    ]
+    expect(await rows()).toEqual(expected)
+    await lock()
+    await unlock(vaultPassword)
+    expect(await rows()).toEqual(expected)
+  })
+
+  it.each([-1, 39])(
+    'uses the live recovery window for uncertain legacy rows after upgrading at confirmed index %i',
+    async (confirmedReceiveIndex) => {
+      chain.fund(await paymentAddress('receive', 39), 1_000n)
+      await storeSealed(localKeys.walletState, 'wallet-state', {
+        ...state,
+        accountStates: {
+          [`${state.activeWalletId}:regtest`]: {
+            scanned: true,
+            issuedReceiveIndex: 40,
+            confirmedReceiveIndex,
+            usedReceiveIndexes: [19, 39],
+          },
+        },
+      })
+
+      const rows = async () =>
+        (await currentReceiveAddresses())?.paymentAddresses
+          .filter(({ index }) => [0, 30, 39, 40].includes(index))
+          .map(({ index, unavailable }) => [index, unavailable])
+      const onlyHistory = confirmedReceiveIndex === -1 ? true : undefined
+      expect(await rows()).toEqual([
+        [0, undefined],
+        [30, onlyHistory],
+        [39, onlyHistory],
+        [40, undefined],
+      ])
+
+      // Persist the migration, then sync after the payment at 19 has disappeared.
+      await newReceiveAddress()
+      await syncActiveWallet()
+      expect((await activeAccountState()).confirmedReceiveIndex).toBe(-1)
+      expect(await rows()).toEqual([
+        [0, undefined],
+        [30, true],
+        [39, true],
+        [40, undefined],
+      ])
+    },
+  )
 
   it('drops signing records and preserves receive indexes previously reserved through a listing', async () => {
     const [seed] = state.wallets

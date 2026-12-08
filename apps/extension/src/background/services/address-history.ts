@@ -19,6 +19,7 @@ import type { WalletAddress } from './wallet-addresses'
 // stays new, through every read that lists it, until a sync has checked a read with it and counted
 // it (`acceptCoins`).
 type CachedHistory = {
+  checkedGaps?: string
   stats: EsploraAddressStats
   utxos: EsploraUtxo[]
   transactions: EsploraTransaction[]
@@ -42,6 +43,7 @@ type SerializedTransaction = Omit<EsploraTransaction, 'inputs' | 'outputs'> & {
 }
 
 type SerializedHistory = {
+  checkedGaps?: string
   stats: EsploraAddressStats
   utxos: SerializedUtxo[]
   transactions: SerializedTransaction[]
@@ -166,8 +168,9 @@ export function loadHistories(
   })
 }
 
-// The coins the reads count that are spent, by outpoint. Each address is read at its own moment,
-// so a coin that moved between two of the wallet's addresses meanwhile can be in the read of the
+// The coins the reads count that are spent, by outpoint. A manual scan's bulk pages can show a
+// spend before any address history does. Each address is read at its own moment, so a coin
+// that moved between two of the wallet's addresses meanwhile can be in the read of the
 // address it left, made before, while what it paid is in the read of the address it reached, made
 // after, and both would count. The transaction that paid a coin says what it spent, and the reads
 // list it unless its address's history is full without it. Only then, when a new coin was paid by
@@ -177,6 +180,7 @@ export async function countedSpentCoins(
   coins: readonly EsploraUtxo[],
   esplora: EsploraClient,
   listed: ReadonlyMap<string, EsploraTransaction> = listedTransactionMap(histories),
+  observedSpentOutpoints?: ReadonlySet<string>,
 ): Promise<Set<string>> {
   const spentByListed = new Set<string>()
 
@@ -193,7 +197,7 @@ export async function countedSpentCoins(
     const outpoint = outpointOf(coin)
 
     counted.push(outpoint)
-    if (spentByListed.has(outpoint)) spent.add(outpoint)
+    if (spentByListed.has(outpoint) || observedSpentOutpoints?.has(outpoint)) spent.add(outpoint)
   }
 
   if (spent.size > 0) return spent
@@ -273,13 +277,22 @@ export function forgetReads(
 
 // A sync that checked the reads and counts their coins makes those coins new no longer. A read
 // another one has replaced in the cache meanwhile keeps its own.
-export function acceptCoins(cache: TakenCache, histories: readonly AddressHistory[]): void {
+export function acceptCoins(
+  cache: TakenCache,
+  histories: readonly AddressHistory[],
+  checkedGaps?: string,
+): void {
   for (const { walletAddress, utxos, newCoins } of histories) {
     const cached = cache.histories.get(walletAddress.address)
 
-    if (newCoins.length === 0 || cached?.utxos !== utxos) continue
+    if (cached?.utxos !== utxos) continue
+    if (newCoins.length === 0 && (!checkedGaps || cached.checkedGaps === checkedGaps)) continue
 
-    cache.histories.set(walletAddress.address, { ...cached, newCoins: [] })
+    cache.histories.set(walletAddress.address, {
+      ...cached,
+      newCoins: [],
+      ...(checkedGaps && { checkedGaps }),
+    })
     cache.live.unsaved = true
   }
 }
@@ -363,6 +376,7 @@ function deserializeUtxo(utxo: SerializedUtxo): EsploraUtxo {
 
 function serializeHistory(history: CachedHistory): SerializedHistory {
   return {
+    ...(history.checkedGaps && { checkedGaps: history.checkedGaps }),
     stats: history.stats,
     utxos: history.utxos.map(serializeUtxo),
     transactions: history.transactions.map((transaction) => ({
@@ -376,6 +390,7 @@ function serializeHistory(history: CachedHistory): SerializedHistory {
 
 function deserializeHistory(history: SerializedHistory): CachedHistory {
   return {
+    ...(history.checkedGaps && { checkedGaps: history.checkedGaps }),
     stats: history.stats,
     utxos: history.utxos.map(deserializeUtxo),
     transactions: history.transactions.map((transaction) => ({
@@ -426,38 +441,37 @@ async function loadHistory(
   return history
 }
 
-// A last read is reused while the address's stats are the ones it was read under, count no mempool
-// transaction, since an RBF replacement can leave them as they were, and agree with it: it holds
-// nothing unconfirmed, the coins they count, and as many transactions as they count, up to a
-// read's length. One that doesn't agree ended early, lists what arrived after its stats were
-// read, or holds an answer from a server that was behind.
-function isCurrent(cached: CachedHistory, stats: EsploraAddressStats): boolean {
+// The UTXO list includes mempool payments and excludes coins already spent in the mempool.
+export function historyMatchesStats({ stats, utxos, transactions }: CachedHistory): boolean {
   const { confirmed, mempool } = stats
+  const confirmedCount = confirmed.fundedOutputCount - confirmed.spentOutputCount
+  const mempoolCount = mempool.fundedOutputCount - mempool.spentOutputCount
+  if (utxos.length !== confirmedCount + mempoolCount) return false
+  if (transactions.length !== Math.min(historyLength, transactionCountOf(stats))) return false
 
-  if (
-    mempool.transactionCount !== 0 ||
-    !sameStats(cached.stats.confirmed, confirmed) ||
-    !sameStats(cached.stats.mempool, mempool) ||
-    cached.utxos.length !== confirmed.fundedOutputCount - confirmed.spentOutputCount ||
-    cached.transactions.length < Math.min(historyLength, confirmed.transactionCount)
-  ) {
-    return false
-  }
+  // Esplora lists mempool transactions first, then confirmed transactions up to the same bound.
+  const unconfirmed = transactions.filter(({ blockHash }) => blockHash === null).length
+  if (unconfirmed !== Math.min(historyLength, mempool.transactionCount)) return false
 
   let coinsValue = 0n
-
-  for (const { blockHash, value } of cached.utxos) {
-    if (blockHash === null) return false
+  for (const { blockHash, value } of utxos) {
+    if ((blockHash === null ? mempool : confirmed).transactionCount === 0) return false
     coinsValue += value
   }
+  const confirmedValue = BigInt(confirmed.fundedSum) - BigInt(confirmed.spentSum)
+  const mempoolValue = BigInt(mempool.fundedSum) - BigInt(mempool.spentSum)
+  return coinsValue === confirmedValue + mempoolValue
+}
 
-  if (coinsValue !== BigInt(confirmed.fundedSum - confirmed.spentSum)) return false
-
-  for (const { blockHash } of cached.transactions) {
-    if (blockHash === null) return false
-  }
-
-  return true
+// A last read can be reused only when confirmed throughout. A replacement in the mempool can
+// leave the address's stats unchanged.
+function isCurrent(cached: CachedHistory, stats: EsploraAddressStats): boolean {
+  return (
+    stats.mempool.transactionCount === 0 &&
+    sameStats(cached.stats.confirmed, stats.confirmed) &&
+    sameStats(cached.stats.mempool, stats.mempool) &&
+    historyMatchesStats(cached)
+  )
 }
 
 function sameStats(left: EsploraStats, right: EsploraStats): boolean {

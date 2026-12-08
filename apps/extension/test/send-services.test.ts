@@ -6,6 +6,7 @@ import {
 } from '@saffron/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
+import { scanMoreActiveAddresses } from '../src/background/services/address-scan'
 import { lockedMeanwhileProblem, setOutpointLocked } from '../src/background/services/coin-control'
 import { currentReceiveAddresses } from '../src/background/services/receive'
 import {
@@ -27,6 +28,7 @@ import {
 } from '../src/background/services/sync'
 import {
   addMnemonicWallet,
+  removeWallet,
   requireActiveWallet,
   selectWallet,
 } from '../src/background/services/wallets'
@@ -38,8 +40,10 @@ import {
   activeAccountState,
   changeAddressOf,
   mnemonic,
+  ordinalsAddress,
   paymentAddress,
   restartBrowser,
+  restartServiceWorker,
   send,
   startWallet,
   vaultPassword,
@@ -94,6 +98,29 @@ describe('change addresses', () => {
 
     expect(changeAddressOf(first)).toBe(await paymentAddress('change', 4))
     expect(changeAddressOf(await send('10000'))).toBe(await paymentAddress('change', 5))
+  })
+
+  it('keeps new change recoverable after finding spent history beyond the gap', async () => {
+    chain.fund(await paymentAddress('receive', 0), 100_000n)
+    const highIndex = gapLimit + 8
+    chain.spend(chain.fund(await paymentAddress('change', highIndex), 1_000n))
+    await syncActiveWallet()
+    expect((await scanMoreActiveAddresses()).found.change).toEqual([highIndex])
+
+    await restartBrowser()
+    await unlock(vaultPassword)
+    const preview = await send('10000')
+    const change = await paymentAddress('change', 0)
+    expect(changeAddressOf(preview)).toBe(change)
+    const { txid } = await confirmSend(preview.planId)
+    chain.applyBroadcast(txid)
+    chain.mine()
+
+    await removeWallet((await requireActiveWallet()).id)
+    await addMnemonicWallet({ name: '', mnemonic, passphrase: '' })
+    const restored = await syncActiveWallet()
+    expect(restored.used.change).toEqual([0])
+    expect(restored.utxos.map((coin) => coin.address)).toEqual([change])
   })
 
   it('refuses a review whose change address a sync found used since', async () => {
@@ -197,7 +224,7 @@ describe('confirming a review', () => {
     await unlock(vaultPassword)
     const receive = await currentReceiveAddresses()
     expect(receive?.payment).toBe(await paymentAddress('receive', gapLimit))
-    expect(receive?.paymentAddresses[gapLimit - 1]).toMatchObject({
+    expect(receive?.paymentAddresses.find(({ index }) => index === gapLimit - 1)).toMatchObject({
       address: recipient,
       used: false,
       unavailable: 'payout',
@@ -446,4 +473,43 @@ describe('a send that goes out while the popup is closed', () => {
 
     expect(await fakeBrowser.storage.session.get(sessionKeys.popupMemory)).toEqual({})
   })
+})
+
+it('checks a cold Send recipient against matching lanes after deep recovery', async () => {
+  const recovered = 240
+  const earlierProtected = await ordinalsAddress(180)
+  chain.fund(await ordinalsAddress(recovered), 5_000n)
+  chain.fund(await paymentAddress('receive', 0), 100_000n)
+  await updateAccountState((await requireActiveWallet()).id, 'regtest', (account) => ({
+    ...account,
+    scanned: true,
+    usedOrdinalsIndexes: [recovered],
+    usedReceiveIndexes: [0],
+  }))
+
+  const worker = await restartServiceWorker()
+  expect((await worker.syncActiveWallet()).snapshot.balances.total).toBe('105000')
+  const { prepareBitcoinSend } = await import('../src/background/services/send')
+  const review = (recipient: string) =>
+    prepareBitcoinSend({
+      recipient,
+      amount: '1000',
+      feeRate: 1,
+      pathIndex: null,
+      preimages: [],
+      coins: null,
+    })
+  const derive = vi.spyOn(await import('@saffron/core'), 'ordinalsAddress')
+  try {
+    expect((await review(externalAddress)).recipientCheck).toEqual({ kind: 'first-time' })
+    expect(derive.mock.calls.some(([, index]) => index >= gapLimit && index < recovered)).toBe(
+      false,
+    )
+    expect(await review(earlierProtected)).toMatchObject({
+      recipientCheck: { kind: 'own', lane: 'ordinals' },
+      needsRecipientCheck: true,
+    })
+  } finally {
+    derive.mockRestore()
+  }
 })

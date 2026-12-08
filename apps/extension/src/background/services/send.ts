@@ -34,6 +34,7 @@ import {
 import { decodeBigintJson, encodeBigintJson } from '../storage/bigint-json'
 import { readStorage, removeStorage, writeSession } from '../storage/extension-storage'
 import { requireExternalContacts } from './address-book'
+import { ownAddressesForAccount } from './address-discovery'
 import { chainClients } from './chain-clients'
 import { lockedMeanwhileProblem, spendsLockedCoin } from './coin-control'
 import { planCancel, planChild, planConsolidation, planSpeedUp } from './fee-bumps'
@@ -57,7 +58,7 @@ import {
   planInscriptionSend,
   planRefresh,
 } from './send-plans'
-import { toSendPreview } from './send-preview'
+import { reviewedRecipients, toSendPreview } from './send-preview'
 import { LockedError, requireSameSession, requireSession, watchForLock } from './session'
 import { coinKeys, wipeKeys } from './signing-keys'
 import { type ReviewPlace, StaleReviewError, staleError } from './stale-review'
@@ -505,6 +506,10 @@ export async function pendingPlanOf(
   const recipientSources: RecipientSources = {
     addresses: sync.addresses,
     account: accountState,
+    ownAddress: await ownAddressesForAccount(sync.addresses, accountState, {
+      addresses: new Set(reviewedRecipients(plan, bump).map((output) => output.address)),
+      network: networks[sync.network],
+    }),
     listedOrdinals: ordinalsIndexes(accountState),
     pastRecipients: sync.pastRecipients,
     matchContact: (recipient) => contactRecipient(recipient, contacts, exactRecipients),

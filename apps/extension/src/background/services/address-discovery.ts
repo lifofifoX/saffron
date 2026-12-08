@@ -1,156 +1,130 @@
 import { addressBatchSize, type EsploraClient } from '@saffron/chain'
 import {
+  AddressScanWindow,
   gapLimit,
-  isScannedIndex,
-  lastScannedIndex,
+  highestIndex,
+  lastReachableUsedIndex,
   maximumAddressIndex,
-  scanAddressChain,
   type UsedIndexes,
 } from '@saffron/core'
-import type { WalletNetwork } from '../../shared/wallet-types'
+import type { SeedScanChain, WalletNetwork } from '../../shared/wallet-types'
 import { storedUsedIndexes } from '../state/address-indexes'
 import type { AccountState } from '../state/wallet-state'
+import type { AddressScanObservations } from './address-scan-observations'
+import { derivationPause } from './derivation-slice'
 import { type ProtectedWindowProof, updateAddresses } from './shown-address'
-import { ownAddressesAtIndexes, type WalletAddress, type WalletAddresses } from './wallet-addresses'
+import {
+  type AddressTargets,
+  ownAddressesAtIndexes,
+  type WalletAddress,
+  type WalletAddresses,
+} from './wallet-addresses'
 
 type LaneScan = {
-  known: readonly number[]
-  handedOut?: number // the highest index handed out, even if a scan has yet to find it used
+  chain: SeedScanChain
+  window: AddressScanWindow
   addressAt: (index: number) => WalletAddress
 }
 
-// Each chain is scanned for addresses not yet known to be used, up to a full gap
-// of unused addresses past the last used one, and on the receive chain past the last one handed
-// out, where a payout may be reserved past the gap. Used indexes only ever grow. A lane of one
-// ordinals address has no chain to scan.
+// Routine sync checks a gap after each used address, including isolated recovered ones, and
+// continues to check the full prefix of receive addresses given out or reserved for payouts.
 export async function discoverUsedIndexes(
   addresses: WalletAddresses,
   accountState: AccountState,
   esplora: EsploraClient,
+  observed?: AddressScanObservations,
 ): Promise<UsedIndexes> {
   if (addresses.layout === 'single-address') return { receive: [], change: [], ordinals: [] }
 
   const stored = storedUsedIndexes(accountState)
   const { handedOutReceive } = stored
-  const lanes: { receive: LaneScan; change: LaneScan; ordinals: LaneScan | null } = {
-    receive: {
-      known: stored.receive,
-      handedOut: handedOutReceive,
-      addressAt: (index) => addresses.payment('receive', index),
-    },
-    change: {
-      known: stored.change,
-      addressAt: (index) => addresses.payment('change', index),
-    },
-    ordinals: addresses.ordinalsChain
-      ? { known: stored.ordinals, addressAt: addresses.ordinals }
-      : null,
+  const lane = (chain: SeedScanChain, addressAt: LaneScan['addressAt']): LaneScan => {
+    const handedOut = chain === 'receive' ? handedOutReceive : -1
+    const window = new AddressScanWindow({
+      gapLimit,
+      maximumAddressIndex,
+      usedIndexes: stored[chain],
+      // During explicit recovery the scan reconciles the entire prefix through its discoveries.
+      handedOutIndex: observed?.manual
+        ? Math.max(handedOut, highestIndex(stored[chain]))
+        : handedOut,
+    })
+    return { chain, window, addressAt }
   }
-  const scan = async ({ known, handedOut = -1, addressAt }: LaneScan, firstIndex = 0) =>
-    union(
-      known,
-      await scanAddressChain({
-        gapLimit,
-        maximumAddressIndex,
-        usedIndexes: known,
-        firstIndex,
-        handedOutIndex: handedOut,
-        addressesAt: (indexes) => indexes.map((index) => addressAt(index).address),
-        usedAmong: (list) => esplora.usedAddresses(list),
+  const receive = lane('receive', (index) => addresses.payment('receive', index))
+  const change = lane('change', (index) => addresses.payment('change', index))
+  const ordinals = addresses.ordinalsChain ? lane('ordinals', addresses.ordinals) : null
+  change.window.check(0, accountState.reservedChangeIndex)
+  for (const index of accountState.addedOrdinalsIndexes) ordinals?.window.check(index)
+
+  const lanes = ordinals ? [receive, change, ordinals] : [receive, change]
+  const nextBatches = () => lanes.map((lane) => ({ lane, indexes: lane.window.nextIndexes() }))
+  async function query(batches: ReturnType<typeof nextBatches>) {
+    const entries: { lane: LaneScan; index: number; address: string }[] = []
+    const pauseIfNeeded = derivationPause()
+    for (const { lane, indexes } of batches) {
+      for (const index of indexes) {
+        const address = lane.addressAt(index).address
+        observed?.recordChecked(lane.chain, index, address)
+        entries.push({ lane, index, address })
+        const pause = pauseIfNeeded()
+        if (pause) await pause
+      }
+    }
+    const used = await esplora.usedAddresses(
+      entries.map(({ address }) => address),
+      observed?.observe,
+    )
+    for (const { lane, index, address } of entries) {
+      if (used.has(address)) lane.window.addUsed(index)
+    }
+  }
+
+  // A first restore scans each lane independently. After that, combine the first windows when
+  // they fit in one request and let each lane go on as far as its payments open another gap.
+  let batches = nextBatches()
+  if (
+    accountState.scanned &&
+    batches.reduce((sum, { indexes }) => sum + indexes.length, 0) <= addressBatchSize
+  ) {
+    await query(batches)
+    batches = nextBatches()
+  }
+  for (;;) {
+    await Promise.all(
+      batches.map(async ({ lane, indexes }) => {
+        while (indexes.length > 0) {
+          await query([{ lane, indexes }])
+          indexes = lane.window.nextIndexes()
+        }
       }),
     )
-
-  // Once a sync has scanned the account, few of the lanes' unused addresses are used by the next
-  // one, so one request asks about all their windows. It checked each lane's whole window, so a lane
-  // goes on from the index past it, which asks nothing unless an address found used widened the
-  // window. A first scan may be of a restored wallet that used many, and a request answers a page
-  // of what it found, so each lane pages through its own, all of them at once.
-  const initialWindows = accountState.scanned ? initialLaneWindows(lanes) : null
-
-  if (initialWindows) {
-    const used = await esplora.usedAddresses(initialWindows.allAddresses)
-    const finish = (lane: LaneScan, entries: { index: number; address: string }[]) => {
-      const found = entries.filter(({ address }) => used.has(address)).map(({ index }) => index)
-
-      return scan(
-        { ...lane, known: union(lane.known, found) },
-        lastScannedIndex(lane.known, gapLimit, lane.handedOut) + 1,
-      )
+    // A later page can reveal a payment to an earlier batch or to an address in a skipped gap.
+    if (!observed) break
+    const found = await observed.usedIndexes()
+    for (const lane of lanes) {
+      for (const index of found[lane.chain]) lane.window.addUsed(index, observed.manual)
     }
-    const [receive, change, ordinals] = await Promise.all([
-      finish(lanes.receive, initialWindows.receive),
-      finish(lanes.change, initialWindows.change),
-      lanes.ordinals ? finish(lanes.ordinals, initialWindows.ordinals) : [],
-    ])
-
-    return { receive, change, ordinals, handedOutReceive }
+    batches = nextBatches()
+    if (batches.every(({ indexes }) => indexes.length === 0)) break
   }
 
-  const [receive, change, ordinals] = await Promise.all([
-    scan(lanes.receive),
-    scan(lanes.change),
-    lanes.ordinals ? scan(lanes.ordinals) : [],
-  ])
-
-  return { receive, change, ordinals, handedOutReceive }
-}
-
-// The lanes' windows are sized by their indexes before any address is resolved, so windows too
-// wide for one request resolve their addresses once, in each lane's own scan.
-function initialLaneWindows(lanes: {
-  receive: LaneScan
-  change: LaneScan
-  ordinals: LaneScan | null
-}) {
-  const receive = unusedIndexes(lanes.receive)
-  const change = unusedIndexes(lanes.change)
-  const ordinals = lanes.ordinals ? unusedIndexes(lanes.ordinals) : []
-
-  if (!receive || !change || !ordinals) return null
-
-  const count = receive.length + change.length + ordinals.length
-
-  if (count === 0 || count > addressBatchSize) return null
-
-  const windows = {
-    receive: windowOf(lanes.receive, receive),
-    change: windowOf(lanes.change, change),
-    ordinals: lanes.ordinals ? windowOf(lanes.ordinals, ordinals) : [],
+  return {
+    receive: receive.window.usedIndexes(),
+    change: change.window.usedIndexes(),
+    ordinals: ordinals?.window.usedIndexes() ?? [],
+    handedOutReceive,
+    scannedReceiveThrough: receive.window.checkedThrough(),
   }
-  const allAddresses = [...windows.receive, ...windows.change, ...windows.ordinals].map(
-    ({ address }) => address,
-  )
-
-  return { ...windows, allAddresses }
-}
-
-// The indexes of a lane's window not known to be used. Null of a window past the highest index
-// a scan reaches, which the lane's own scan refuses.
-function unusedIndexes({ known, handedOut }: LaneScan): number[] | null {
-  const endIndex = lastScannedIndex(known, gapLimit, handedOut)
-
-  if (endIndex > maximumAddressIndex) return null
-
-  const knownSet = new Set(known)
-  const indexes: number[] = []
-
-  for (let index = 0; index <= endIndex; index += 1) {
-    if (!knownSet.has(index)) indexes.push(index)
-  }
-
-  return indexes
-}
-
-function windowOf(
-  { addressAt }: LaneScan,
-  indexes: readonly number[],
-): { index: number; address: string }[] {
-  return indexes.map((index) => ({ index, address: addressAt(index).address }))
 }
 
 // Reviews include payouts reserved since the last sync.
-export function ownAddressesForAccount(addresses: WalletAddresses, account: AccountState) {
-  return ownAddressesAtIndexes(addresses, storedUsedIndexes(account))
+export function ownAddressesForAccount(
+  addresses: WalletAddresses,
+  account: AccountState,
+  targets?: AddressTargets,
+) {
+  return ownAddressesAtIndexes(addresses, storedUsedIndexes(account), targets)
 }
 
 // Whether a scan found an address used that isn't among those known used: the ones the account's
@@ -169,7 +143,7 @@ export function usedWalletAddresses(
   used: UsedIndexes,
 ): WalletAddress[] {
   return [
-    ...union([0], used.ordinals).map((index) => addresses.ordinals(index)),
+    ...unionIndexes([0], used.ordinals).map((index) => addresses.ordinals(index)),
     ...used.receive.map((index) => addresses.payment('receive', index)),
     ...used.change.map((index) => addresses.payment('change', index)),
   ]
@@ -181,12 +155,7 @@ export function lastConfirmedIndex(
   addressAt: (index: number) => WalletAddress,
   confirmed: ReadonlySet<string>,
 ): number {
-  let last = -1
-  for (const index of used) {
-    if (!isScannedIndex([last], index)) break
-    if (confirmed.has(addressAt(index).address)) last = index
-  }
-  return last
+  return lastReachableUsedIndex(used, (index) => confirmed.has(addressAt(index).address))
 }
 
 export async function recordUsedIndexes(
@@ -196,10 +165,15 @@ export async function recordUsedIndexes(
   confirmed?: { receive: number; ordinals: ProtectedWindowProof },
 ): Promise<void> {
   function record(current: AccountState): AccountState {
+    const scannedReceiveThrough = Math.max(
+      current.scannedReceiveThrough,
+      used.scannedReceiveThrough ?? -1,
+    )
     const confirmedReceiveIndex = confirmed?.receive ?? current.confirmedReceiveIndex
     const confirmedOrdinalsIndex = confirmed?.ordinals.index ?? current.confirmedOrdinalsIndex
     if (
       current.scanned &&
+      scannedReceiveThrough === current.scannedReceiveThrough &&
       confirmedReceiveIndex === current.confirmedReceiveIndex &&
       confirmedOrdinalsIndex === current.confirmedOrdinalsIndex &&
       !foundNewlyUsed(storedUsedIndexes(current), used)
@@ -210,11 +184,12 @@ export async function recordUsedIndexes(
     return {
       ...current,
       scanned: true,
+      scannedReceiveThrough,
       confirmedReceiveIndex,
       confirmedOrdinalsIndex,
-      usedReceiveIndexes: union(current.usedReceiveIndexes, used.receive),
-      usedChangeIndexes: union(current.usedChangeIndexes, used.change),
-      usedOrdinalsIndexes: union(current.usedOrdinalsIndexes, used.ordinals),
+      usedReceiveIndexes: unionIndexes(current.usedReceiveIndexes, used.receive),
+      usedChangeIndexes: unionIndexes(current.usedChangeIndexes, used.change),
+      usedOrdinalsIndexes: unionIndexes(current.usedOrdinalsIndexes, used.ordinals),
     }
   }
   await updateAddresses(walletId, network, record, confirmed?.ordinals)
@@ -230,10 +205,10 @@ export async function recordPaidReceiveIndexes(
 
   await updateAddresses(walletId, network, (current) => ({
     ...current,
-    usedReceiveIndexes: union(current.usedReceiveIndexes, indexes),
+    usedReceiveIndexes: unionIndexes(current.usedReceiveIndexes, indexes),
   }))
 }
 
-function union(first: readonly number[], second: readonly number[]): number[] {
+export function unionIndexes(first: readonly number[], second: readonly number[]): number[] {
   return [...new Set([...first, ...second])].sort((left, right) => left - right)
 }

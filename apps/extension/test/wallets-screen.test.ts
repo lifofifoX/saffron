@@ -6,7 +6,7 @@ import type { OperationRequest, OperationResponse } from '../src/messaging/opera
 import { shortenAddress } from '../src/ui/format/address'
 import { settleMilliseconds } from '../src/ui/hooks/settled-window'
 import { WalletsScreen } from '../src/ui/pages/popup/wallets/wallets-screen'
-import { appState } from '../src/ui/stores/app'
+import { applySnapshot, appState } from '../src/ui/stores/app'
 import { currentScreen, resetTo } from '../src/ui/stores/navigation'
 import {
   click,
@@ -16,6 +16,7 @@ import {
   settle,
   show,
   submitEvent,
+  walletSnapshot,
   walletState,
 } from './popup-render'
 
@@ -272,6 +273,8 @@ describe('Wallets screen', () => {
       'f5acc2fd',
     )
     expect(menuItem('Hot key', 'Show recovery phrase')).toBeUndefined()
+    expect(menuItem('Hot key', 'Scan more addresses')).toBeUndefined()
+    expect(menuItem('Nano', 'Scan more addresses')).toBeUndefined()
   })
 
   it("opens a seed's recovery phrase from its menu, and offers none for a miniscript wallet", async () => {
@@ -297,9 +300,19 @@ describe('Wallets screen', () => {
     await showWallets(() => ({ ok: true, result: walletState() }))
 
     expect(menuItem('vault', 'Show recovery phrase')).toBeUndefined()
+    expect(menuItem('vault', 'Scan more addresses')).toBeUndefined()
     expect(menuItem('first', 'Details')).toBeUndefined()
+    expect(menuItem('first', 'Scan more addresses')?.disabled).toBe(false)
+    expect(menuItem('second', 'Scan more addresses')?.disabled).toBe(true)
+    expect(menuItem('second', 'Scan more addresses')?.textContent).toContain(
+      'Switch to this wallet first',
+    )
     expect(screen().querySelector('[aria-label="Back up vault"]')).toBeNull()
 
+    await click(menuItem('first', 'Scan more addresses'))
+    expect(currentScreen.value).toEqual({ name: 'scan-addresses' })
+
+    resetTo({ name: 'wallets' })
     await click(menuItem('first', 'Show recovery phrase'))
 
     expect(currentScreen.value).toEqual({ name: 'recovery-phrase', walletId: 'first' })
@@ -311,6 +324,10 @@ describe('Wallets screen', () => {
   })
 
   it("shows each wallet's total from its last sync, and none for a wallet not synced yet", async () => {
+    const state = appState.value
+    if (!state) throw new Error('No app state')
+    appState.value = { ...state, snapshot: null }
+
     await showWallets(() => ({ ok: true, result: walletState() }), { second: '150000000' })
     await settle()
 
@@ -319,6 +336,26 @@ describe('Wallets screen', () => {
     )
 
     expect(totals).toEqual([null, '1.5'])
+  })
+
+  it('updates the active row when a scan finishes after returning to Wallets', async () => {
+    await showWallets(() => 'hold', { first: '0', second: '150000000' })
+    await settle()
+    const rowTotals = () =>
+      [...screen().querySelectorAll('[data-testid="wallet-total"]')].map(
+        (total) => total.textContent,
+      )
+    expect(rowTotals()).toEqual(['0', '1.5'])
+
+    await act(() => {
+      applySnapshot(
+        walletSnapshot({
+          syncedAt: 2,
+          balances: { total: '50000', available: '50000', pending: '0', protected: '0' },
+        }),
+      )
+    })
+    expect(rowTotals()).toEqual(['0.0005', '1.5'])
   })
 
   it('renames a wallet in its row, and keeps the name on Escape', async () => {

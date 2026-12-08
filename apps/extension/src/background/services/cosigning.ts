@@ -129,7 +129,7 @@ export async function checkCosign({
     if (problem) return { txid, problem }
 
     const missing = inputs.filter((outpoint) => !unspent.has(outpoint))
-    const ownAddress = ownAddressesAtIndexes(coins.addresses, coins.used)
+    const ownAddress = await ownAddressesAtIndexes(coins.addresses, coins.used)
     const replaced = await replacedTransactions(network, inputs, missing, ownAddress)
 
     if (typeof replaced === 'string') return { txid, problem: replaced }

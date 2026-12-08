@@ -5,6 +5,7 @@ import { connectedSites, disconnectActiveSite } from './provider/site-list'
 import type { OperationHandlers } from './router'
 import { listActivity } from './services/activity-list'
 import { checkAddressBookAddress, removeContact, saveContact } from './services/address-book'
+import { activeAddressScanState, scanMoreActiveAddresses } from './services/address-scan'
 import { appState } from './services/app-state'
 import { confirmBackup, exportBackup } from './services/backup'
 import { seedBackupsOnChain, walletBackupOnChain } from './services/backups-on-chain'
@@ -145,6 +146,8 @@ export const handlers: OperationHandlers = {
   'addressBook.save': saveContact,
   'addressBook.remove': withoutResult(({ id }) => removeContact(id)),
   'wallet.sync': async () => (await syncActiveWallet()).snapshot,
+  'wallet.addressScanState': activeAddressScanState,
+  'wallet.scanMoreAddresses': scanMoreActiveAddresses,
   'wallet.activity': ({ count }) => listActivity(count),
   'wallet.receiveAddresses': currentReceiveAddresses,
   'wallet.newReceiveAddress': newReceiveAddress,

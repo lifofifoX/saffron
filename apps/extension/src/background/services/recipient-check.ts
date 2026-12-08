@@ -1,5 +1,5 @@
 import type { EsploraTransaction } from '@saffron/chain'
-import { isLookalike } from '@saffron/core'
+import { isLookalike, type OwnAddress } from '@saffron/core'
 import { waitsAgain } from '@saffron/ui'
 import { ambiguousContactMessage, matchedContact } from '../../shared/address-book'
 import type {
@@ -10,12 +10,13 @@ import type {
 } from '../../shared/wallet-types'
 import { storedUsedIndexes } from '../state/address-indexes'
 import type { AccountState } from '../state/wallet-state'
-import { ownAddressesForAccount, usedWalletAddresses } from './address-discovery'
+import { usedWalletAddresses } from './address-discovery'
 import type { WalletAddresses } from './wallet-addresses'
 
 export type RecipientSources = {
   addresses: WalletAddresses
   account: AccountState
+  ownAddress: (address: string) => OwnAddress | null
   listedOrdinals: readonly number[] // the ordinals addresses the wallet lists, by index
   matchContact?: (recipient: string) => ReturnType<typeof contactRecipient>
   pastRecipients: readonly string[]
@@ -116,9 +117,9 @@ export function matchedOwnAddresses({
 
 function ownLane(
   recipient: string,
-  { addresses, account }: RecipientSources,
+  { addresses, ownAddress }: RecipientSources,
 ): Extract<RecipientCheck, { kind: 'own' }>['lane'] | null {
-  const own = ownAddressesForAccount(addresses, account)(recipient)
+  const own = ownAddress(recipient)
 
   if (!own) return null
   if (addresses.layout === 'single-address') return 'single'

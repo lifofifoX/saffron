@@ -11,6 +11,9 @@ import type {
   AddressBookCheck,
   AddressBookEntry,
   AddressBookSave,
+  AddressScanRequest,
+  AddressScanResult,
+  AddressScanState,
   BackupOnChain,
   BumpRequest,
   CoinPicks,
@@ -108,6 +111,8 @@ export type OperationMap = {
   'addressBook.save': Operation<AddressBookSave, AddressBookEntry>
   'addressBook.remove': Operation<{ id: string }, null>
   'wallet.sync': Operation<null, WalletSnapshot>
+  'wallet.addressScanState': Operation<null, AddressScanState>
+  'wallet.scanMoreAddresses': Operation<AddressScanRequest, AddressScanResult>
   // The wallet's newest `count` transactions, read as far back as that takes.
   'wallet.activity': Operation<{ count: number }, ActivityList>
   'wallet.receiveAddresses': Operation<
@@ -226,6 +231,7 @@ export const passiveOperations: ReadonlySet<OperationName> = new Set([
   'send.readAhead',
   'send.spendOptions',
   'sites.list',
+  'wallet.addressScanState',
   'wallet.cachedTotals',
   'wallet.details',
   'wallet.receiveAddresses',
@@ -254,6 +260,7 @@ export const activeWalletOperations: ReadonlySet<OperationName> = new Set([
   'utxo.setLabel',
   'utxo.setLocked',
   'wallet.activity',
+  'wallet.addressScanState',
   'wallet.chooseOrdinalsAddress',
   'wallet.issueReceiveAddress',
   'wallet.ledgerKeys',
@@ -261,6 +268,7 @@ export const activeWalletOperations: ReadonlySet<OperationName> = new Set([
   'wallet.newReceiveAddress',
   'wallet.receiveAddresses',
   'wallet.removeOrdinalsAddress',
+  'wallet.scanMoreAddresses',
   'wallet.sync',
 ])
 

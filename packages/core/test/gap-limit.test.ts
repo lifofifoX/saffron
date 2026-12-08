@@ -5,7 +5,9 @@ import {
   freeChangeIndex,
   gapLimit,
   isScannedIndex,
+  lastIssuableIndex,
   lastScannedIndex,
+  nextAddressScanRange,
   scanAddressChain,
 } from '../src'
 
@@ -135,10 +137,41 @@ describe('the next free change index', () => {
     ).toThrow(changeWindowFullMessage)
   })
 
+  it('ignores history across a gap until a reachable payment bridges it', () => {
+    const high = gapLimit + 8
+    expect(freeChangeIndex([high], -1, [])).toBe(0)
+    expect(freeChangeIndex([high], 1, [2])).toBe(3)
+    expect(() => freeChangeIndex([high], high + 1, [])).toThrow(changeWindowFullMessage)
+    expect(freeChangeIndex([high, gapLimit - 1], -1, [])).toBe(high + 1)
+  })
+
   it('refuses an index past the gap that reservations alone reach, where a restore would not look', () => {
     expect(freeChangeIndex([], gapLimit - 2, [])).toBe(gapLimit - 1)
     expect(() => freeChangeIndex([], gapLimit - 1, [])).toThrow(changeWindowFullMessage)
     expect(freeChangeIndex([4], 4 + gapLimit - 1, [])).toBe(4 + gapLimit)
     expect(() => freeChangeIndex([4], 4 + gapLimit, [])).toThrow(changeWindowFullMessage)
+  })
+})
+
+describe('nextAddressScanRange', () => {
+  it('steps in gap-sized inclusive batches after the scanned index', () => {
+    expect(nextAddressScanRange(gapLimit - 1)).toEqual({ start: gapLimit, end: gapLimit * 2 - 1 })
+    expect(nextAddressScanRange(gapLimit * 2 - 1)).toEqual({
+      start: gapLimit * 2,
+      end: gapLimit * 3 - 1,
+    })
+  })
+
+  it('clamps the final batch at the issuable ceiling and stops past it', () => {
+    expect(nextAddressScanRange(lastIssuableIndex - 5)).toEqual({
+      start: lastIssuableIndex - 4,
+      end: lastIssuableIndex,
+    })
+    expect(nextAddressScanRange(lastIssuableIndex - 1)).toEqual({
+      start: lastIssuableIndex,
+      end: lastIssuableIndex,
+    })
+    expect(nextAddressScanRange(lastIssuableIndex)).toBeNull()
+    expect(nextAddressScanRange(lastIssuableIndex + 10)).toBeNull()
   })
 })

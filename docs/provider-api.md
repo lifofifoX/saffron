@@ -329,6 +329,7 @@ Other wallet kinds cannot use them.
 Use the stable payment identity to verify the account.
 Use `getMarketFundingUtxos` for market purchases, keeping the address and key of each input.
 Use fresh destinations for each listing payout or purchase change.
+To sign separate listings from one payout quote, use its addresses in order, starting with the first.
 A quote holds no addresses in reserve.
 Once a signature commits to an address, Saffron reserves it before returning the signatures.
 A quote answers without waiting on the chain, so it can name an address paid since the wallet's last sync.
@@ -338,6 +339,7 @@ If another request took the same address, or that read shows a payment at it, Sa
 `signPsbt` and `signPsbts` make no such check, so use quoted destinations with `signMarketPackage`.
 A reserved address is never quoted again, so list the same inscription again with a new destination.
 A restore from the recovery phrase stops after 20 consecutive unused Bitcoin addresses. If 20 listings remain unpaid and only the next one sells, the original installation finds the payout using its saved reservations. A fresh installation can show a lower balance even after that payout confirms. The same limit applies to purchase change.
+The user can choose **Scan more addresses** from the wallet menu to find these payments.
 
 For packages Saffron verifies each root with Esplora and reads confirmed assets from ord.
 Its ord server must index inscriptions.

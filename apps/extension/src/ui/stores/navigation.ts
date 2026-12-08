@@ -25,6 +25,7 @@ export type Screen =
   | { name: 'inscription'; inscriptionId: string }
   | { name: 'collection'; slug: string }
   | { name: 'wallets' }
+  | { name: 'scan-addresses' }
   | { name: 'add-miniscript'; parentWalletId: string; allowSeedSwitch?: boolean }
   | { name: 'recovery-phrase'; walletId: string }
   | { name: 'wallet-details'; walletId: string }

@@ -98,3 +98,25 @@ body {
   box-shadow: 0 -20px 50px
     light-dark(color-mix(in srgb, var(--saffron-shade) 18%, transparent), rgb(24 12 22 / 0.56));
 }
+
+@keyframes address-scan-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+/* Flat accent bar gliding across a card edge while scanning additional derivation indexes. */
+@utility scan-sweep {
+  width: 30%;
+  background: var(--saffron-accent);
+  @media (prefers-reduced-motion: no-preference) {
+    animation: address-scan-sweep 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    width: 100%;
+    opacity: 0.45;
+  }
+}

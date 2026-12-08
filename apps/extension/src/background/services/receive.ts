@@ -1,15 +1,14 @@
 import {
-  gapLimit,
   lastIssuableIndex,
+  lastReachableUsedIndex,
   lastRecoverableIndex,
-  lastScannedIndex,
   networks,
   unusedAddressesMessage,
 } from '@saffron/core'
 import { buildNetwork } from '../../config/network'
 import { backupFirstMessage } from '../../shared/miniscript-backup'
 import type { ListedPaymentAddress, ReceiveAnswer, WalletNetwork } from '../../shared/wallet-types'
-import { lastReservedReceiveIndex } from '../state/address-indexes'
+import { firstUnpaidReceiveIndex, lastReservedReceiveIndex } from '../state/address-indexes'
 import {
   type AccountState,
   needsBackup,
@@ -44,7 +43,7 @@ export async function currentReceiveAddresses({
 } = {}): Promise<ReceiveAnswer> {
   return receiveAddressesAfter(
     await activeAddresses(),
-    issuePayment ? withShownAddress : (state) => state,
+    issuePayment ? withShownAddress : null,
     listsPayments,
   )
 }
@@ -134,15 +133,15 @@ function withShownAddress(accountState: AccountState, limit: number): AccountSta
 }
 
 function withNextAddress(accountState: AccountState): AccountState {
-  const index = shownPaymentIndex(accountState) + 1
+  const index = firstUnpaidReceiveIndex(accountState, shownPaymentIndex(accountState) + 1)
 
   if (index > lastIssuableIndex) throw new Error(addressLimitMessage)
-  const limit = lastScannedIndex(
+  const localAnchor = lastReachableUsedIndex(
     accountState.usedReceiveIndexes,
-    gapLimit,
+    undefined,
     lastReservedReceiveIndex(accountState),
   )
-  if (index > limit) throw new Error(unusedAddressesMessage)
+  if (index > lastRecoverableIndex(localAnchor)) throw new Error(unusedAddressesMessage)
 
   return { ...accountState, issuedReceiveIndex: index }
 }
@@ -152,7 +151,7 @@ function withNextAddress(accountState: AccountState): AccountState {
 // A sync can find the given one used later.
 async function receiveAddressesAfter(
   { record, network, addresses }: ActiveAddresses,
-  change: (accountState: AccountState, limit: number) => AccountState,
+  change: ((accountState: AccountState, limit: number) => AccountState) | null,
   listsPayments: boolean,
   authorizeSite?: (state: WalletState) => void,
 ): Promise<ReceiveAnswer> {
@@ -172,7 +171,9 @@ async function receiveAddressesAfter(
     authorizeSite ? lastRecoverableIndex(account.confirmedReceiveIndex) : lastIssuableIndex
   const accountState = await updateAddresses(record.id, network, (current, state) => {
     authorizeSite?.(state)
-    return current.scanned ? change(current, limitFor(current)) : current
+    if (!current.scanned || !change) return current
+    const next = change(current, limitFor(current))
+    return listsPayments ? withOfferedReceiveBridge(next) : next
   })
 
   if (!accountState.scanned) return null
@@ -188,6 +189,32 @@ async function receiveAddressesAfter(
   }
 }
 
+// If payouts left no unused row to extend the confirmed recovery window, offer its furthest
+// skipped address. Once the local Receive list has offered it, keep its row through later syncs.
+function withOfferedReceiveBridge(account: AccountState): AccountState {
+  const limit = lastRecoverableIndex(account.confirmedReceiveIndex)
+  if (!account.skippedReceiveIndexes.length || shownPaymentIndex(account) <= limit) return account
+
+  let bridge: number | undefined
+  const anchor = Math.max(account.confirmedReceiveIndex, account.reservedReceiveIndex)
+  for (let index = limit; index > anchor; index--) {
+    if (
+      account.usedReceiveIndexes.includes(index) ||
+      account.reservedReceiveIndexes.includes(index)
+    )
+      continue
+    if (
+      !account.skippedReceiveIndexes.includes(index) ||
+      account.shownReceiveBridgeIndexes.includes(index)
+    )
+      return account
+    bridge ??= index
+  }
+  return bridge === undefined
+    ? account
+    : { ...account, shownReceiveBridgeIndexes: [...account.shownReceiveBridgeIndexes, bridge] }
+}
+
 // Keep older addresses visible in history even beyond the wallet's issuance limit.
 export function listedPaymentAddresses(
   addresses: WalletAddresses,
@@ -195,18 +222,27 @@ export function listedPaymentAddresses(
 ): ListedPaymentAddress[] {
   const used = new Set(accountState.usedReceiveIndexes)
   const reserved = new Set(accountState.reservedReceiveIndexes)
-  const last = Math.max(
-    accountState.issuedReceiveIndex,
-    Math.min(shownPaymentIndex(accountState), lastIssuableIndex),
+  const skipped = new Set(accountState.skippedReceiveIndexes)
+  const shown = shownPaymentIndex(accountState)
+  const last = Math.max(accountState.issuedReceiveIndex, Math.min(shown, lastIssuableIndex))
+  const limit = lastRecoverableIndex(accountState.confirmedReceiveIndex)
+  const bridges = new Set(withOfferedReceiveBridge(accountState).shownReceiveBridgeIndexes)
+  const indexes = Array.from({ length: last + 1 }, (_, index) => index).filter(
+    (index) =>
+      !skipped.has(index) ||
+      bridges.has(index) ||
+      index <= accountState.legacyIssuedReceiveIndex ||
+      used.has(index) ||
+      reserved.has(index),
   )
-  const indexes = Array.from({ length: last + 1 }, (_, index) => index)
   return [...indexes, ...[...used].filter((index) => index > last).sort((a, b) => a - b)].map(
     (index) => {
       const address = addresses.payment('receive', index).address
       const entry: ListedPaymentAddress = { index, address, used: used.has(index) }
       if (reserved.has(index)) entry.unavailable = 'payout'
       else if (index <= accountState.reservedReceiveIndex) entry.unavailable = 'legacy-reservation'
-      else if (index > lastIssuableIndex) entry.unavailable = true
+      else if (index > lastIssuableIndex || (index > limit && (entry.used || skipped.has(index))))
+        entry.unavailable = true
       return entry
     },
   )

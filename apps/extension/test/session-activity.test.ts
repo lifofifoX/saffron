@@ -79,6 +79,7 @@ describe('auto-lock activity', () => {
   it.each<OperationName>([
     'app.state',
     'wallet.sync',
+    'wallet.addressScanState',
     'wallet.receiveAddresses',
     'wallet.details',
     'chain.health',
@@ -104,6 +105,7 @@ describe('auto-lock activity', () => {
     'wallet.newOrdinalsAddress',
     'wallet.chooseOrdinalsAddress',
     'wallet.removeOrdinalsAddress',
+    'wallet.scanMoreAddresses',
   ])('keeps the wallet unlocked after %s', async (operation) => {
     vi.setSystemTime(autoLockDeadline - 60_000)
     await recordOperationActivity(operation)

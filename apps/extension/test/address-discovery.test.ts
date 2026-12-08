@@ -207,7 +207,7 @@ describe('address discovery', () => {
     const server = usedAt('receive-30', 'receive-180', 'receive-265')
     const used = await discoverUsedIndexes(
       addresses,
-      stateWith({ usedReceiveIndexes: [0, 250] }),
+      stateWith({ usedReceiveIndexes: [0, 250], issuedReceiveIndex: 250 }),
       server.esplora,
     )
 
@@ -259,6 +259,49 @@ describe('address discovery', () => {
     expect(server.requests.map((asked) => asked.length)).toEqual([40])
   })
 
+  it('checks the normal gap and the gap after a recovered protected address in one request', async () => {
+    const state = stateWith({ scanned: true, usedOrdinalsIndexes: [500] })
+    const server = usedAt()
+    const used = await discoverUsedIndexes(chainAddresses, state, server.esplora)
+    expect(used.ordinals).toEqual([500])
+    expect(server.requests.map((batch) => batch.length)).toEqual([4 * gapLimit])
+    expect(server.queried).toContain('ordinals-19')
+    expect(server.queried).not.toContain('ordinals-20')
+    expect(server.queried).not.toContain('ordinals-499')
+    expect(server.queried).toContain('ordinals-520')
+  })
+
+  it('extends both gaps when new payments land near the seed and recovered indexes', async () => {
+    const server = usedAt('ordinals-19', 'ordinals-39', 'ordinals-520', 'ordinals-540')
+    const used = await discoverUsedIndexes(
+      chainAddresses,
+      stateWith({ scanned: true, usedOrdinalsIndexes: [500] }),
+      server.esplora,
+    )
+    expect(used.ordinals).toEqual([19, 39, 500, 520, 540])
+    expect(server.queried).not.toContain('ordinals-499')
+    expect(server.queried).toContain('ordinals-59')
+    expect(server.queried).toContain('ordinals-560')
+  })
+
+  it('still finds payments to reserved change and explicitly added protected addresses', async () => {
+    const server = usedAt('change-25', 'ordinals-24')
+    const used = await discoverUsedIndexes(
+      chainAddresses,
+      stateWith({
+        scanned: true,
+        usedChangeIndexes: [30],
+        reservedChangeIndex: 32,
+        addedOrdinalsIndexes: [24],
+        usedReceiveIndexes: [500],
+      }),
+      server.esplora,
+    )
+    expect(used.change).toEqual([25, 30])
+    expect(used.ordinals).toEqual([24])
+    expect(used.scannedReceiveThrough).toBe(gapLimit - 1)
+  })
+
   it('resolves each address once where the windows are too wide for one request', async () => {
     const server = usedAt()
     const resolved: string[] = []
@@ -271,16 +314,17 @@ describe('address discovery', () => {
       },
     }
 
+    const anchors = [19, 39, 59, 60]
     await discoverUsedIndexes(
       counted,
-      stateWith({ scanned: true, usedReceiveIndexes: [60], usedChangeIndexes: [60] }),
+      stateWith({ scanned: true, usedReceiveIndexes: anchors, usedChangeIndexes: anchors }),
       server.esplora,
     )
 
-    // Each chain's window of eighty-one without its one known index, each in a request of its own.
-    expect(server.requests.map((asked) => asked.length)).toEqual([80, 80])
-    expect(resolved).toHaveLength(160)
-    expect(new Set(resolved).size).toBe(160)
+    // Each chain's window of eighty-one misses its four known addresses.
+    expect(server.requests.map((asked) => asked.length)).toEqual([77, 77])
+    expect(resolved).toHaveLength(154)
+    expect(new Set(resolved).size).toBe(154)
   })
 
   it('fails when Esplora answers a malformed transaction list', async () => {

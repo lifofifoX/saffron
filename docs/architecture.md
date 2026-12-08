@@ -437,6 +437,7 @@ Each recovery phrase lists its miniscript wallets and its own **Add miniscript w
 A private-key wallet shows its address shortened (`shortenAddress` in `ui/format/address.ts`), with the full address on hover.
 
 Each wallet's row shows the total from its last sync, which for a wallet not yet read in this browser session is the kept snapshot's, from an earlier one (section 13).
+The active row updates whenever a new wallet snapshot arrives, including when a manual address scan finishes while **Wallets** is open.
 Sync writes it to a small record in session storage, since the snapshots are kept only while they fit together (section 13); removing a wallet drops its total, and a lock keeps them, as it keeps the snapshots.
 After a browser restart, unlocking fills them from the sealed snapshots.
 A wallet with neither shows none.
@@ -489,14 +490,19 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
   **All addresses** lists every ordinals address's coins there too, and a wallet with one ordinals address lists all of its coins either way.
   Both lists are only views: Home still offers the Inscriptions tab while the wallet holds an inscription anywhere, every ordinals address stays protected, the **Protected** balance and Send's coin list count every coin, and a site's `getInscriptions` covers the whole wallet (section 11).
 - **Payment lane, receive side.**
-  - Receive shows the issued address or the one after the highest used or reserved index, whichever is later.
-    Before broadcasting a transaction or returning signatures, Saffron reserves any local Bitcoin receive addresses the transaction or signatures pay. A marketplace listing reserves its payout even if the buyer broadcasts later. An unanswered broadcast leaves its reservations in place.
+  - Receive keeps the current issued address while it is fresh and past all payout reservations.
+    New addresses follow the used receive addresses a regular seed restore can reach and respect addresses the wallet has already issued or reserved.
+    Finding isolated history in a manual scan keeps that history visible and leaves fresh receive addresses within the recovery window.
+    Before broadcasting a transaction or returning signatures, Saffron reserves the unused local Bitcoin receive addresses the transaction or signatures pay.
+    A marketplace listing reserves its payout even if the buyer broadcasts later.
+    An unanswered broadcast leaves its reservations in place.
     Send, Broadcast and site signing reviews recognize wallet addresses from the current account reservations, including addresses added since the last chain sync.
     A marketplace package's payouts and change may be reserved past the window a seed restore scans (`marketReceiveWindow` in `background/provider/market-account.ts`), so a wallet lists more than 20 inscriptions at once.
+    An isolated payment found in recovery leaves lower unused addresses available for a marketplace quote.
     If payouts reserve addresses through **Address 35**, Receive opens on **Address 36** with its QR code and **Copy address**.
     The installed wallet tracks payments at those addresses.
-    A seed restore can miss them until confirmed payments extend its scan to them.
-    A restore that scans further is planned.
+    A seed restore can miss them until confirmed payments extend its scan to them, or the user scans further manually with **Scan more addresses** (**Scanning** below).
+    An automatic deeper restore is planned.
     It reads the used indexes earlier syncs found, kept in the encrypted wallet state, and asks the chain nothing, so the address shows at once.
     Only a wallet that has never finished a sync shows that it is syncing instead, since its first addresses may already be used.
     A payment since the last sync can leave the shown address used; the sync Receive starts when it opens finds that, and Receive moves on to the next address.
@@ -505,16 +511,26 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
   - Receive and the header menu read the current addresses each time they open.
     A new payout reservation or a change in the payment index or the protected address window tells open pages to refresh through `sessionKeys.shownPaymentAddress`.
   - **New address**, beside **Copy address** in Receive's footer on the **Bitcoin** tab, issues the next one, so different payers can get different addresses.
-    The wallet can issue up to 20 unused addresses after the last used or reserved address.
+    The first 20 receive indexes are available for issuance, and a payout reservation opens the next 20 after its own index.
+    Each payment within that window extends it to 20 indexes past the payment.
     A pending payment keeps its address used even if it drops.
     At the issuance ceiling (`lastIssuableIndex`), the last address can still receive until it is used or reserved.
     When there is no next issuable address, the **Bitcoin** tab shows the address list directly.
   - Its place among them, under the address on the **Bitcoin** tab, says which one shows (**Address 5 of 5**), with the mark **Used** on one a sync has found paid, and opens **Bitcoin addresses** (`PaymentAddressesScreen` in `ui/pages/popup/payment-addresses-screen.tsx`).
     Like **Protected addresses** it is Receive's own page, so its Back returns to Receive, and a failed sync closes it.
     It lists issued, reserved and paid addresses in index order.
+    Receive normally omits unused addresses skipped by a payout reservation and shows them if they later receive a payment or are reserved themselves.
+    If a prior reservation puts ordinary site payments beyond the confirmed recovery window and no unused address in the list can extend it, the list offers a skipped address within that window.
+    A confirmed payment there extends the window for site requests.
+    Receive keeps that address in the list once it offers it, so a payment to another address leaves the selected QR code available.
+    If the confirmed recovery window shrinks past it, the row shows **History only** until the window reaches it again.
+    Older wallets saved the last issued receive index but could not tell whether an earlier address was issued before a payment or skipped after it.
+    On upgrade, Receive keeps those uncertain addresses visible so users can inspect an address they may already have shared.
+    Copy and QR follow the current confirmed recovery window for these rows, which show **History only** outside it.
+    Addresses the saved state shows were issued remain available even if a later payout was reserved at a higher index.
     A row marked **Reserved for payout** can be inspected and has no copy button or QR code.
     Older accounts recorded only the highest reserved index, so Receive marks the other rows through that index **Previously reserved range** and also withholds copy and QR.
-    Paid addresses beyond the issuance ceiling stay visible for their history with QR and copy disabled.
+    Paid addresses beyond the issuance ceiling or across a gap that a regular restore cannot bridge stay visible for their history with QR and copy disabled.
     Receive labels them **History only** and directs payers to addresses with a copy button in **Bitcoin addresses**.
     If every address is unavailable, the list says **No Bitcoin address is available.**
     Only the address available for the next payment can be **Fresh**.
@@ -542,7 +558,8 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     A refusal leaves the menu open while its rows reload.
     The rows are one wallet's on one network, so the menu starts over, closed, once its page shows another: a switch made in another window leaves no row of the wallet before it to copy while the new wallet's are read.
     Home offers the menu where Receive would show an address: after a first sync, while the last sync didn't fail, and for a miniscript wallet once its backup is saved.
-- **Payment lane, change side.** Change goes to the first index after the highest one used or reserved on the internal chain (`/1/*`), within the gap of 20 past the last index a sync found used.
+- **Payment lane, change side.** Change goes to the first free index on the internal chain (`/1/*`) past the wallet's reservations and the last used index a regular seed restore can reach.
+  A manual scan can find older change beyond a gap and track its coins without moving new change past that gap.
   If reservations fill that window, the send is refused (`changeWindowFullMessage`, `freeChangeIndex` in core) until a sync finds one of them used.
   Known low: a send that would pay no change, such as **Max**, is refused then too, since a plan takes its change address before it knows whether it pays change (`changeTarget`).
   A speed up of a send that pays change takes no index: its change goes where that send paid its own (section 8, **Speed up and Cancel**), so bumping one send again and again leaves the window where it was.
@@ -551,7 +568,12 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
   If a sync or another send takes the change index shown in the review, the user must review the send again.
   A child of a coin on a receive address takes two, the coin's then the next free one for its change, confirming checks both, and the last it pays is reserved (CPFP, section 8).
 - **Scanning.**
-  - Each sync checks every address of each chain not yet known to be used, from the first one until 20 addresses in a row past the last used one have no transactions, mempool included.
+  - Each sync checks the first 20 addresses on each chain and the next 20 after each used address for transactions, mempool included.
+    A deeply recovered address stays in the wallet's coin and history reads, and its next 20 addresses are checked without probing the entire unused gap that precedes it.
+    If a transaction read during sync also pays or spends an address in that gap, the wallet recognizes it locally and includes its history and coins.
+    Routine sync derives addresses in a skipped range only when a transaction contains an unfamiliar address of the kind used on that path.
+    Both routine sync and manual scans yield between groups of derivations during a long search so the service worker can answer other requests.
+    When Chrome restarts the worker, it reuses completed checks from the cached transaction histories for the same address ranges.
     The chains are the payment lane's receive and change chains and, for a seed or a Ledger, the ordinals lane's (`discoverUsedIndexes`).
     The receive chain is also checked 20 addresses past the last one the wallet issued or reserved (`handedOutReceive`, kept in its state), where a marketplace payout may wait past the gap, and the wallet knows those addresses as its own (`ownAddressLookup`).
     The first ordinals address is read whether or not it is used.
@@ -559,6 +581,24 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     Used indexes only ever grow.
   - Each chain is scanned up to index 20,000, which bounds a server that claims every address is used.
     A sync that would check an address past it fails and says the server reports more used addresses than Saffron can scan.
+  - **Scanning additional addresses.** For the active recovery-phrase (`mnemonic`) wallet, **Scan more addresses** in the header's ⋯ menu (hidden while already on that screen) and in **Wallets**' row ⋯ menu (unavailable on inactive rows with **Switch to this wallet first**) opens **Scan addresses** (`ScanAddressesScreen` in `ui/pages/popup/wallets/scan-addresses-screen.tsx`).
+    The scan screen hides the header's address copy button because an empty manual scan does not refresh the wallet's receive address.
+    Pressing **Scan next 20 addresses** (`wallet.scanMoreAddresses`, with `wallet.addressScanState` reading current ranges without contacting a server, both in `background/services/address-scan.ts`) asks Esplora about the next 20 indexes (`nextAddressScanRange` in `packages/core/src/scan/gap-limit.ts`) on payment receive, payment change and protected chains in one bulk request alongside `tip(network)` so a stale mainnet server never advances past recent transactions.
+    **Recheck earlier addresses** lets the user enter a starting index to look for a payout that arrived after an earlier scan.
+    Each chain is checked only through its own scan position, and the recheck preserves progress on the forward scan.
+    Manual scanning stops at `lastIssuableIndex` (19,980) so any newly discovered address still leaves a full 20-address gap within `maximumAddressIndex`.
+    Issuing or reserving a Bitcoin receive address between syncs leaves the next manual batch at the first index that a completed scan has yet to check.
+    For an older wallet without a saved receive scan position, manual scanning starts after the gap that its last confirmed receive index proves was checked, or at index 20 if none was confirmed.
+    Each session remembers how far manual scans reached per wallet, network and Esplora URL in `sessionKeys.addressScans` (cleared on lock, wallet removal and endpoint change), and concurrent calls share the in-flight scan.
+    When the batch contains used addresses, `syncActiveWalletWithUsed` runs a fresh sync seeded with those indexes and persists them into `AccountState` once the full read succeeds.
+    The scan matches transactions from bulk pages and individual address histories against earlier manual batches for the same wallet, network and Esplora URL.
+    A failed chain read leaves both the recorded indexes and the scan position untouched.
+    The result shows the BTC held on the newly found addresses and counts every inscription on their indexed coins, including those beyond the first 20 IDs kept per coin.
+    If any coins are still awaiting indexing, the result labels the inscription count as provisional and shows how many coins remain to be indexed.
+    When the batch finds activity only on addresses the wallet already tracks, the screen says so and shows the refreshed balance in the wallet.
+    An empty result names each path checked and the index range it covered.
+    Reopening the screen during a scan shows the next ranges once the running batch finishes.
+    Returning to the scan screen after removing the active recovery-phrase wallet opens Home if the remaining active wallet cannot scan.
 - **Wrong-lane detection.**
   - An inscription arriving at a payment address is shown in the gallery, marked as on a payment address, and in the UTXO list.
     Where the gallery shows its collection as a row, the row carries the mark (section 7, **Collections and floor values**).
@@ -582,7 +622,7 @@ interface EsploraClient {  // mempool's electrs (Esplora's API plus its bulk rou
   addressTransactions(address: string, lastRead?: readonly EsploraTransaction[]): Promise<EsploraTransaction[]>  // 50 of them, the mempool's and then the newest confirmed, read 5 at a time, taking from the last read what a block's hash fixes
   addressChainPage(address: string, after: string | null): Promise<EsploraTransaction[]>  // GET address/:address/txs/chain[/:txid]?max_txs=5: one page of 5 of its transactions in blocks, after the one named or from the newest
   addressesTransactions(addresses: readonly string[]): Promise<EsploraTransaction[]>  // POST addresses/txs?max_txs=5: one page of 5 of their merged history
-  usedAddresses(addresses: readonly string[]): Promise<Set<string>>   // from those pages, up to 100 addresses per request
+  usedAddresses(addresses: readonly string[], observe?: (transaction: EsploraTransaction) => void): Promise<Set<string>>  // from those pages, up to 100 addresses per request
   transactionHex(txid: string): Promise<string>
   decodedTransaction(txid: string): Promise<ReturnType<typeof readRawTransaction>>  // same verified raw transaction, decoded once
   transactionStatus(txid: string): Promise<EsploraTransactionStatus>   // GET tx/:txid/status; answers {"confirmed":false} even for unknown txids
@@ -784,10 +824,18 @@ interface OrdClient {      // ord server, Accept: application/json
     Once a sync has scanned the account, the chains' unused gap windows go out in one request whenever they fit within `addressBatchSize`, after which a chain asks only about the indexes past its window, and only once an address found used has widened it.
     Whether they fit is counted from their indexes, before any address is derived, so chains too wide for one request derive each address once.
     A sync shows the read made beside the scan unless the scan makes it wrong or old.
-    That read takes the addresses the account's syncs found used and, with them, the change addresses a broadcast of the wallet's own took that no sync has found used yet: the indexes past the last one found used, up to the last one reserved (`awaitedChangeIndexes` in `background/state/address-indexes.ts`).
+    That read takes the addresses the account's syncs found used and, with them, the change addresses a broadcast of the wallet's own took that no sync has found used yet: the indexes through the last reservation, starting after the highest used index in that range (`awaitedChangeIndexes` in `background/state/address-indexes.ts`).
     So the sync after a send finds its change in the read it already made, and reads once.
     A scan that found an address used that the read didn't show used saw the chain after that read did, and a coin the read lists may since be spent into the new address, so every address is then read again after the scan and neither the coin nor its change counts twice (`foundNewlyUsed` in `address-discovery.ts`).
-    A change address the read showed without a transaction is such an address, as when one of several servers behind Esplora's name answered the read before it heard of the send.
+    This includes an expected change address or a newly used address found by a manual scan when the first stats come from an Esplora server that has yet to see the payment.
+    Before saving the balance, a manual scan checks each address Esplora just reported as used, including those found during the follow-up scan.
+    Its address stats must show a payment, account for the number and value of the unspent coins, and agree with the transaction history up to the 50 transactions Saffron reads.
+    A transaction seen by the bulk scan must appear in the history of each wallet address it touched when it falls within that address's 50 transactions.
+    A payment seen on any bulk page counts even if an earlier or later query for its address missed it, and the scan checks any additional indexes that payment brings within the gap.
+    If the bulk scan saw a transaction in a block, neither its history entry nor its unspent coins may still be listed as pending.
+    A coin listed as unspent must also agree with the bulk scan, which may already have seen a transaction spend it.
+    Each recovered coin must agree with its funding transaction about confirmation, and that transaction must appear whenever the address history covers it.
+    If the final read still disagrees, the scan reports an error and keeps its previous position.
     Known low: where the read showed the change paid, an address the account already knew used may still have answered before its server heard of the send, so a coin the send paid to one of the wallet's own used addresses, such as an inscription moved to the ordinals address, is missing until the next sync, which **Done** starts.
     Known low: that read starts once the one made beside the scan has ended, so an address whose unconfirmed transactions fill several pages is paged twice by such a sync.
     A scan that ended more than a second after that read began (`scanLagMilliseconds` in `shared/sync-age.ts`) leaves it older than the sync's end says, so every address is read again then too, and what a sync shows is never a read begun more than a second before its scan ended.
@@ -2500,7 +2548,9 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
     `unspentWalletCoins` (`packages/chain/src/spent-coins.ts`) starts `ord` asset reads as soon as funding transactions resolve without waiting for the tip height read first, and `readListingCoins` reads the session snapshot alongside the chain calls.
     The view and the approval each run that read, `marketAccount` and `readPreviousOutputs` at once.
     Approval reuses verified inscription names from the shown view, and `signReviewedMarket` passes the reviewed `addresses` into `commitDestinations` so a protected primary address at index 20 or above isn't rechecked twice.
-    When `localPayouts` scans wallets for matching receive addresses, standard wallets check the paid address set directly without parsing outputs, and output types are parsed lazily (stopping at the first `p2wsh` or `p2tr` output) only when a miniscript wallet has indexes to scan, so standard `p2wpkh` payouts never load the miniscript WASM engine.
+    For a payout search within one recovery gap, `localPayouts` compares standard receive addresses directly and checks output types only when a miniscript wallet has indexes to scan.
+    For a longer search it checks only outputs the wallet’s receive script can match and yields while deriving addresses.
+    Standard `p2wpkh` payouts skip the miniscript WASM engine.
     It gets those coins’ inscriptions from ord. For an unpublished parent supplied as `nonWitnessUtxo`, signing checks the complete parent against its txid and warns that its inscriptions are unknown.
     The review shows the fee and its rate, every output and its owner, where each inscription lands (section 8), and what leaves the wallet.
     Outputs worth more than the verified inputs are refused. A fee rate above `maximumFeeRate` gets a warning for signing alone.
@@ -2567,6 +2617,8 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
 - **Checking the recipient.** Review leads with one finding about the recipient, from the wallet's own addresses and history, with no server asked (`checkRecipient` in `background/services/recipient-check.ts`).
   In this order:
   - **The wallet's own address,** by lane.
+    When Send checks a recipient after a deep recovery, it derives addresses only on paths with a matching script type.
+    A long search for a matching address yields between groups of derivations so the worker can answer other requests.
     Bitcoin to the ordinals address warns that Send never spends it there; an inscription to a payment address warns that it can go out with a payment.
     The other way round, it is a plain note.
     If a saved contact's Bitcoin address belongs to the active wallet after import, choosing that contact in Send shows the wallet's own address in Review.
@@ -2702,7 +2754,7 @@ How the snapshot works:
 - Five end-to-end checks hold part of the budget (`e2e/performance.spec.ts`): the popup's first paint and balance with the service worker running, its first paint with the service worker stopped, its first paint of a Send draft it opens again on, which must show Send by then, the size of the scripts the sandbox page and a wallet page start with, plus the sandbox page's stylesheet (`startingScriptBytes` and `startingStyleBytes` in `e2e/built-scripts.ts`, each of which fails for a page that names none), and that each wallet page names its app's scripts (`appScriptsLeftToFetch`, which fails for a page that imports none).
   On CI's shared runners, which draw about twice as slowly, the time budgets are three times as long (`runnerSlowdown`), so there they catch only a paint that got much slower.
   A test in core fails if loading it builds a taproot output (`packages/core/test/load-cost.test.ts`): that multiplies a curve point, which takes milliseconds in every page and keeps core's code in the sandbox page's script.
-- At rest, besides the sealed snapshots, only address indexes (used, issued, reserved, and the ordinals ones added and chosen), whether a sync has scanned the account yet, locks, coin labels, the connected sites, the sends Saffron built and the marks of SVGs that drew too long persist, in the encrypted wallet state.
+- At rest, besides the sealed snapshots, only address indexes (used, issued, reserved, the last receive index scanned, and the ordinals ones added and chosen), whether a sync has scanned the account yet, locks, coin labels, the connected sites, the sends Saffron built and the marks of SVGs that drew too long persist, in the encrypted wallet state.
 
 ## 14. Networks
 

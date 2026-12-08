@@ -10,8 +10,13 @@ import type { BumpPreview, RecipientCheck, SendPreview } from '../../shared/wall
 import type { InscriptionNamer } from './inscription-names'
 import { type PathChoice, summarizePath } from './spend-paths'
 
+// A cancel may pay only its change. Review then checks and displays its first output.
+export function reviewedRecipients(plan: TransactionPlan, bump: BumpPreview | null) {
+  const paid = plan.outputs.filter((output) => output.kind !== 'change')
+  return paid.length === 0 && bump ? plan.outputs.slice(0, 1) : paid
+}
+
 // The send as the plan has it. Its recipient check comes from the wallet's addresses and history.
-// A fee bump that pays only the wallet's change, as a cancel can, shows the change as recipient.
 export function toSendPreview(
   planId: string,
   plan: TransactionPlan,
@@ -23,9 +28,7 @@ export function toSendPreview(
   recipientCheck: (recipient: string) => RecipientCheck,
   named: InscriptionNamer,
 ): Omit<SendPreview, 'needsRecipientCheck'> {
-  const paid = plan.outputs.findIndex((output) => output.kind !== 'change')
-  const recipientPosition = paid < 0 && bump ? 0 : paid
-  const recipientOutput = plan.outputs[recipientPosition]
+  const recipientOutput = reviewedRecipients(plan, bump)[0]
 
   if (!recipientOutput) throw new Error('This transaction has no recipient')
 
@@ -34,7 +37,7 @@ export function toSendPreview(
     plan.outputs.flatMap((output, position) => {
       if (output.kind === 'change') return []
 
-      const own = position === recipientPosition ? check : recipientCheck(output.address)
+      const own = output === recipientOutput ? check : recipientCheck(output.address)
 
       return own.kind === 'own' ? [position] : []
     }),

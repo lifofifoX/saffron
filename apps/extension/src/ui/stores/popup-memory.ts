@@ -37,6 +37,7 @@ const keptScreens = new Set<Screen['name']>([
   'inscription',
   'collection',
   'wallets',
+  'scan-addresses',
   'address-book',
   'add-miniscript',
   'settings',

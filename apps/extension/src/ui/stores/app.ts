@@ -494,7 +494,7 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function applySnapshot(next: WalletSnapshot): void {
+export function applySnapshot(next: WalletSnapshot): void {
   const state = appState.value
 
   if (!state?.vault.unlocked || state.activeWalletId !== next.walletId) return

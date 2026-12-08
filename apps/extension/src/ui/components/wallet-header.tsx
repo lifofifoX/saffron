@@ -5,6 +5,7 @@ import {
   Notice,
   openerClass,
   SaffronMark,
+  SearchIcon,
   SettingsIcon,
   SidePanelIcon,
 } from '@saffron/ui'
@@ -12,7 +13,7 @@ import { useState } from 'preact/hooks'
 import { AddressCopyMenu } from '../pages/popup/home/address-copy-menu'
 import { lockNow } from '../session/lock'
 import { activeWallet, errorMessage, snapshot, syncError } from '../stores/app'
-import { navigate } from '../stores/navigation'
+import { currentScreen, navigate } from '../stores/navigation'
 import { openSidePanel, surface } from '../stores/surface'
 import { IconButton } from './icon-button'
 import { Menu, type MenuItem } from './menu'
@@ -72,6 +73,15 @@ export function WalletHeader({
   const moreItems: MenuItem[] = [
     ...(surface.value === 'popup'
       ? [{ label: 'Open in side panel', icon: <SidePanelIcon />, onSelect: openInSidePanel }]
+      : []),
+    ...(wallet?.kind === 'mnemonic' && currentScreen.value.name !== 'scan-addresses'
+      ? [
+          {
+            label: 'Scan more addresses',
+            icon: <SearchIcon />,
+            onSelect: () => navigate({ name: 'scan-addresses' }),
+          },
+        ]
       : []),
     { label: 'Settings', icon: <SettingsIcon />, onSelect: () => navigate({ name: 'settings' }) },
   ]

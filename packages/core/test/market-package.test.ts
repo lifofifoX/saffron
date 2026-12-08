@@ -242,7 +242,9 @@ describe('market packages', () => {
     ({ sizes }) => {
       const { request, context, transfers, sale, recovery } = listing(sizes)
       const review = reviewMarketPackage(request, context)
-      expect(prepareMarketPackage(request).rootOutpoints).toHaveLength(context.coins.length * 2)
+      const prepared = prepareMarketPackage(request)
+      expect(prepared.rootOutpoints).toHaveLength(context.coins.length * 2)
+      expect(prepared.destinationCount).toBe(transfers.length)
       expect(review.assets.map((asset) => asset.value)).toEqual(
         context.coins.map((coin) => coin.value),
       )
@@ -299,6 +301,7 @@ describe('market packages', () => {
     'traces purchase roots into each whole receipt, signs only payment inputs ($name)',
     ({ sizes }) => {
       const { request, context, transaction } = purchase(sizes)
+      expect(prepareMarketPackage(request).destinationCount).toBe(1)
       const review = reviewMarketPackage(request, context)
       expect(review.assets.map((asset) => asset.value)).toEqual(
         Array.from(
