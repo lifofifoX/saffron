@@ -19,6 +19,7 @@ import type { WalletAddress } from './wallet-addresses'
 // stays new, through every read that lists it, until a sync has checked a read with it and counted
 // it (`acceptCoins`).
 type CachedHistory = {
+  checkedGaps?: string
   stats: EsploraAddressStats
   utxos: EsploraUtxo[]
   transactions: EsploraTransaction[]
@@ -42,6 +43,7 @@ type SerializedTransaction = Omit<EsploraTransaction, 'inputs' | 'outputs'> & {
 }
 
 type SerializedHistory = {
+  checkedGaps?: string
   stats: EsploraAddressStats
   utxos: SerializedUtxo[]
   transactions: SerializedTransaction[]
@@ -275,13 +277,22 @@ export function forgetReads(
 
 // A sync that checked the reads and counts their coins makes those coins new no longer. A read
 // another one has replaced in the cache meanwhile keeps its own.
-export function acceptCoins(cache: TakenCache, histories: readonly AddressHistory[]): void {
+export function acceptCoins(
+  cache: TakenCache,
+  histories: readonly AddressHistory[],
+  checkedGaps?: string,
+): void {
   for (const { walletAddress, utxos, newCoins } of histories) {
     const cached = cache.histories.get(walletAddress.address)
 
-    if (newCoins.length === 0 || cached?.utxos !== utxos) continue
+    if (cached?.utxos !== utxos) continue
+    if (newCoins.length === 0 && (!checkedGaps || cached.checkedGaps === checkedGaps)) continue
 
-    cache.histories.set(walletAddress.address, { ...cached, newCoins: [] })
+    cache.histories.set(walletAddress.address, {
+      ...cached,
+      newCoins: [],
+      ...(checkedGaps && { checkedGaps }),
+    })
     cache.live.unsaved = true
   }
 }
@@ -365,6 +376,7 @@ function deserializeUtxo(utxo: SerializedUtxo): EsploraUtxo {
 
 function serializeHistory(history: CachedHistory): SerializedHistory {
   return {
+    ...(history.checkedGaps && { checkedGaps: history.checkedGaps }),
     stats: history.stats,
     utxos: history.utxos.map(serializeUtxo),
     transactions: history.transactions.map((transaction) => ({
@@ -378,6 +390,7 @@ function serializeHistory(history: CachedHistory): SerializedHistory {
 
 function deserializeHistory(history: SerializedHistory): CachedHistory {
   return {
+    ...(history.checkedGaps && { checkedGaps: history.checkedGaps }),
     stats: history.stats,
     utxos: history.utxos.map(deserializeUtxo),
     transactions: history.transactions.map((transaction) => ({

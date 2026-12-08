@@ -172,6 +172,101 @@ describe('additional address scanning for seed wallets', () => {
     expect(queriedDuringSync.has(await ordinalsAddress(20))).toBe(false)
   })
 
+  it('syncs known protected funding after a restart without deriving the skipped gap', async () => {
+    const chain = await startWallet()
+    chain.fund(await ordinalsAddress(lastIssuableIndex), 5_000n)
+    await updateAccountState((await requireActiveWallet()).id, 'regtest', (account) => ({
+      ...account,
+      scanned: true,
+      usedOrdinalsIndexes: [lastIssuableIndex],
+    }))
+    const worker = await restartServiceWorker()
+    const core = await import('@saffron/core')
+    const derive = core.ordinalsAddress
+    const guarded = vi.spyOn(core, 'ordinalsAddress').mockImplementation((account, index) => {
+      if (index !== undefined && index >= gapLimit && index < lastIssuableIndex)
+        throw new Error(`Unexpected derivation inside the unused protected gap at ${index}`)
+      return derive(account, index)
+    })
+    try {
+      expect((await worker.syncActiveWallet()).snapshot.balances.total).toBe('5000')
+    } finally {
+      guarded.mockRestore()
+    }
+  })
+
+  it('yields while checking an unfamiliar protected output and reuses the check on the next wake', async () => {
+    const chain = await startWallet()
+    const recovered = 500
+    chain.payIn(
+      [
+        { address: await ordinalsAddress(recovered), value: 5_000n },
+        { address: await ordinalsAddress(800), value: 10_000n },
+      ],
+      true,
+    )
+    await updateAccountState((await requireActiveWallet()).id, 'regtest', (account) => ({
+      ...account,
+      scanned: true,
+      usedOrdinalsIndexes: [recovered],
+    }))
+
+    const worker = await restartServiceWorker()
+    const core = await import('@saffron/core')
+    const derive = core.ordinalsAddress
+    let yielded = false
+    let yieldedBeforeEnd = false
+    const firstPass = vi.spyOn(core, 'ordinalsAddress').mockImplementation((account, index) => {
+      if (index === gapLimit)
+        setTimeout(() => {
+          yielded = true
+        }, 0)
+      if (index === recovered - 1) yieldedBeforeEnd = yielded
+      return derive(account, index)
+    })
+    try {
+      expect((await worker.syncActiveWallet()).snapshot.balances.total).toBe('5000')
+      expect(yieldedBeforeEnd).toBe(true)
+    } finally {
+      firstPass.mockRestore()
+    }
+
+    const nextWorker = await restartServiceWorker()
+    const freshCore = await import('@saffron/core')
+    const freshDerive = freshCore.ordinalsAddress
+    const nextPass = vi.spyOn(freshCore, 'ordinalsAddress').mockImplementation((account, index) => {
+      if (index !== undefined && index > 25 + gapLimit && index < recovered)
+        throw new Error(`Repeated derivation inside the checked gap at ${index}`)
+      return freshDerive(account, index)
+    })
+    try {
+      expect((await nextWorker.syncActiveWallet()).snapshot.balances.total).toBe('5000')
+      chain.payIn(
+        [
+          { address: await ordinalsAddress(0), value: 1_000n },
+          { address: await ordinalsAddress(25), value: 2_000n },
+        ],
+        true,
+      )
+      expect((await nextWorker.syncActiveWallet()).snapshot.balances.total).toBe('8000')
+    } finally {
+      nextPass.mockRestore()
+    }
+    // A later recovery can bring the other output at 800 inside a new gap.
+    chain.fund(await ordinalsAddress(900), 4_000n)
+    const latestState = await import('../src/background/state/state-store')
+    await latestState.updateAccountState(
+      (await requireActiveWallet()).id,
+      'regtest',
+      (account) => ({
+        ...account,
+        usedOrdinalsIndexes: [...account.usedOrdinalsIndexes, 900],
+      }),
+    )
+    const expanded = await restartServiceWorker()
+    expect((await expanded.syncActiveWallet()).snapshot.balances.total).toBe('22000')
+  })
+
   it.each([0, 2])(
     'counts both outputs of a routine payment to protected indexes %i and 25',
     async (near) => {

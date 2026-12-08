@@ -723,8 +723,9 @@ async function readCoins(
   const { network, endpoints, esplora, ord } = clients
   const storedAccount = accountStateFor(state, record.id, networkName)
   const accountState = discovered ? withDiscoveredUsed(storedAccount, discovered) : storedAccount
+  const accountKey = accountStateKey(record.id, networkName)
   const [cache, addresses] = await Promise.all([
-    historyCache(`${accountStateKey(record.id, networkName)} ${endpoints.esploraUrl}`),
+    historyCache(`${accountKey} ${endpoints.esploraUrl}`),
     walletAddresses(record, network),
   ])
   const storedUsed = storedUsedIndexes(accountState)
@@ -744,10 +745,12 @@ async function readCoins(
   const observed = discovered
     ? new AddressScanObservations(discovered.observed)
     : routineObservations(
-        accountStateKey(record.id, networkName),
+        accountKey,
+        network,
         addresses,
         storedUsed,
         accountState.reservedChangeIndex,
+        cache.histories.values(),
       )
   const readStartedAt = performance.now()
   const [scan, earlyRead] = await Promise.all([
@@ -853,10 +856,10 @@ async function readCoins(
   if (observed) {
     // An address's own history can reveal a payment to another checked address after its bulk page.
     counted.listed.forEach(observed.observe)
+    const found = await observed.usedIndexes()
     if (counted.histories.some((history) => !observed.agreesWith(history))) {
       throw new Error(movedCoinsMessage)
     }
-    const found = observed.usedIndexes()
     if (foundNewlyUsed(used, found)) {
       return readCoins(record, networkName, state, clients, { ...found, observed })
     }
@@ -909,7 +912,13 @@ async function readCoins(
     // Counting the coins changes their reads, which are kept again, so a service worker Chrome
     // starts anew checks no coin a sync counted.
     accept: async () => {
-      acceptCoins(cache, histories)
+      const checkedGaps = observed?.checkedGaps(
+        accountKey,
+        addresses,
+        used,
+        accountState.reservedChangeIndex,
+      )
+      acceptCoins(cache, histories, checkedGaps)
       await saveReads(cache)
     },
   }

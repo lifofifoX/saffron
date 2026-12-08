@@ -91,7 +91,7 @@ export async function discoverUsedIndexes(
     )
     // A later page can reveal a payment to an earlier batch or to an address in a skipped gap.
     if (!observed) break
-    const found = observed.usedIndexes()
+    const found = await observed.usedIndexes()
     for (const lane of lanes) {
       for (const index of found[lane.chain]) lane.window.addUsed(index, observed.manual)
     }
