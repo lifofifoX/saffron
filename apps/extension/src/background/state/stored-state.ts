@@ -260,6 +260,7 @@ function isAccountState(value: unknown): value is Partial<AccountState> {
     scanned: (field) => typeof field === 'boolean',
     scannedReceiveThrough: isIndexOrNone,
     issuedReceiveIndex: isIndexOrNone,
+    skippedReceiveIndexes: (field) => Array.isArray(field) && field.every(isCount),
     reservedReceiveIndex: isIndexOrNone,
     reservedReceiveIndexes: (field) => Array.isArray(field) && field.every(isCount),
     confirmedReceiveIndex: isIndexOrNone,

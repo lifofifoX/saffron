@@ -1,8 +1,31 @@
-import { highestIndex, lastReachableUsedIndex } from '@saffron/core'
+import {
+  highestIndex,
+  lastIssuableIndex,
+  lastReachableUsedIndex,
+  lastRecoverableIndex,
+} from '@saffron/core'
 import type { AccountState } from './wallet-state'
 
 export function lastReservedReceiveIndex(account: AccountState): number {
   return Math.max(account.reservedReceiveIndex, account.reservedReceiveIndexes.at(-1) ?? -1)
+}
+
+// Older wallets tracked only the last issued index. They could jump after a reservation or a
+// distant payment. Keep the known issuance and the ordinary sequence past both possible jumps.
+export function previouslySkippedReceiveIndexes(account: AccountState): number[] {
+  const reserved = lastReservedReceiveIndex(account)
+  const issuedThroughUsed = Math.min(
+    account.issuedReceiveIndex,
+    highestIndex(account.usedReceiveIndexes),
+  )
+  const last = Math.min(Math.max(reserved, issuedThroughUsed), lastIssuableIndex)
+  const recoverable = lastRecoverableIndex(lastReachableUsedIndex(account.usedReceiveIndexes))
+  const first = Math.max(recoverable, account.reservedReceiveIndex) + 1
+  const skipped: number[] = []
+  for (let index = first; index <= last; index++) {
+    if (index !== account.issuedReceiveIndex) skipped.push(index)
+  }
+  return skipped
 }
 
 // A distant payment can be remembered without moving fresh addresses outside seed discovery.
@@ -28,7 +51,14 @@ export function withReservedReceiveIndexes(
   const reserved = new Set(account.reservedReceiveIndexes)
   for (const index of indexes) reserved.add(index)
   if (reserved.size === account.reservedReceiveIndexes.length) return account
-  return { ...account, reservedReceiveIndexes: [...reserved].sort((a, b) => a - b) }
+  const reservedReceiveIndexes = [...reserved].sort((a, b) => a - b)
+  const previous = Math.max(account.issuedReceiveIndex, lastReservedReceiveIndex(account))
+  const last = reservedReceiveIndexes.at(-1) ?? -1
+  const skippedReceiveIndexes = [...account.skippedReceiveIndexes]
+  for (let index = previous + 1; index < last; index++) {
+    if (!reserved.has(index)) skippedReceiveIndexes.push(index)
+  }
+  return { ...account, reservedReceiveIndexes, skippedReceiveIndexes }
 }
 
 // What the account's syncs found used so far and the last receive address it handed out, with no

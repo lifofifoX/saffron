@@ -13,6 +13,7 @@ import type {
   WalletSummary,
 } from '../../shared/wallet-types'
 import { singleAddress, walletLayout } from '../services/wallet-addresses'
+import { previouslySkippedReceiveIndexes } from './address-indexes'
 
 export type AccountKeys = Omit<StandardAccount, 'network'>
 
@@ -82,6 +83,7 @@ export type AccountState = {
   scanned: boolean
   scannedReceiveThrough: number // The last receive index a completed discovery checked.
   issuedReceiveIndex: number
+  skippedReceiveIndexes: number[] // Unissued addresses a payout reservation jumped over.
   reservedReceiveIndex: number // Older wallets recorded only the highest payout index.
   reservedReceiveIndexes: number[] // Exact receive indexes committed to payouts, in order.
   confirmedReceiveIndex: number // Last confirmed receive address a seed restore can reach.
@@ -127,6 +129,7 @@ export function emptyAccountState(): AccountState {
     scanned: false,
     scannedReceiveThrough: -1,
     issuedReceiveIndex: -1,
+    skippedReceiveIndexes: [],
     reservedReceiveIndex: -1,
     reservedReceiveIndexes: [],
     confirmedReceiveIndex: -1,
@@ -163,8 +166,12 @@ export function accountStateFor(
   walletId: string,
   network: WalletNetwork,
 ): AccountState {
-  // States stored before a field existed take its empty value.
-  return { ...emptyAccountState(), ...state.accountStates[accountStateKey(walletId, network)] }
+  const stored = state.accountStates[accountStateKey(walletId, network)]
+  const account = { ...emptyAccountState(), ...stored }
+  if (stored && stored.skippedReceiveIndexes === undefined) {
+    account.skippedReceiveIndexes = previouslySkippedReceiveIndexes(account)
+  }
+  return account
 }
 
 export function hasWallet(state: WalletState, walletId: string): boolean {

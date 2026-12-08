@@ -144,6 +144,42 @@ describe('receive addresses', () => {
     expect((await activeAccountState()).issuedReceiveIndex).toBe(2)
   })
 
+  it('keeps skipped addresses across the seed gap out of the copyable payout history', async () => {
+    chain.fund(await paymentAddress('receive', 28), 5_000n)
+    await syncActiveWallet()
+    await scanMoreActiveAddresses()
+    await currentReceiveAddresses()
+    const payout = async (indexes: number[]) =>
+      reserveLocalPayouts(
+        'regtest',
+        await Promise.all(
+          indexes.map(async (index) => ({ address: await paymentAddress('receive', index) })),
+        ),
+        () => false,
+        'market-payout',
+      )
+    await payout([29, 30])
+    const afterPayout = await syncedAddresses(currentReceiveAddresses())
+    expect(afterPayout.paymentIndex).toBe(31)
+    const copyable = (addresses: typeof afterPayout) =>
+      addresses.paymentAddresses.filter((row) => !row.unavailable).map((row) => row.index)
+    expect(copyable(afterPayout)).not.toContain(24)
+    expect(copyable(afterPayout)).toEqual([0, 31])
+    expect(afterPayout.paymentAddresses.find(({ index }) => index === 28)?.unavailable).toBe(true)
+    await newReceiveAddress()
+    await payout([36])
+    const next = await syncedAddresses(currentReceiveAddresses())
+    expect(copyable(next)).toEqual(expect.arrayContaining([31, 32, 37]))
+    expect(copyable(next)).not.toContain(34)
+    chain.fund(await paymentAddress('receive', 24), 1_000n)
+    await syncActiveWallet()
+    const paid = await syncedAddresses(currentReceiveAddresses())
+    expect(paid.paymentAddresses.find(({ index }) => index === 24)).toMatchObject({
+      used: true,
+      unavailable: true,
+    })
+  })
+
   it('lists every payment address up to the shown one, and which of them a sync found used', async () => {
     await syncActiveWallet()
 
@@ -238,8 +274,8 @@ describe('receive addresses', () => {
     expect(current.paymentIndex).toBe(29)
     const next = await syncedAddresses(newReceiveAddress())
     expect(next.paymentIndex).toBe(31)
-    expect(next.paymentAddresses[28]?.unavailable).toBe(true)
-    expect(next.paymentAddresses[30]?.unavailable).toBe(true)
+    expect(next.paymentAddresses.find(({ index }) => index === 28)?.unavailable).toBe(true)
+    expect(next.paymentAddresses.find(({ index }) => index === 30)?.unavailable).toBe(true)
   })
 
   it('stops at the last issuable index even when a payout reserves it', async () => {

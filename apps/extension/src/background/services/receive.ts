@@ -195,11 +195,14 @@ export function listedPaymentAddresses(
   const used = new Set(accountState.usedReceiveIndexes)
   const reserved = new Set(accountState.reservedReceiveIndexes)
   const reachable = lastReachableUsedIndex(accountState.usedReceiveIndexes)
+  const skipped = new Set(accountState.skippedReceiveIndexes)
   const last = Math.max(
     accountState.issuedReceiveIndex,
     Math.min(shownPaymentIndex(accountState), lastIssuableIndex),
   )
-  const indexes = Array.from({ length: last + 1 }, (_, index) => index)
+  const indexes = Array.from({ length: last + 1 }, (_, index) => index).filter(
+    (index) => !skipped.has(index) || used.has(index) || reserved.has(index),
+  )
   return [...indexes, ...[...used].filter((index) => index > last).sort((a, b) => a - b)].map(
     (index) => {
       const address = addresses.payment('receive', index).address

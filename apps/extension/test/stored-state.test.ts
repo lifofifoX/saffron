@@ -8,7 +8,7 @@ import {
   scanMoreActiveAddresses,
 } from '../src/background/services/address-scan'
 import { setOutpointLabel } from '../src/background/services/coin-control'
-import { newReceiveAddress } from '../src/background/services/receive'
+import { currentReceiveAddresses, newReceiveAddress } from '../src/background/services/receive'
 import {
   createVault,
   LockedError,
@@ -213,6 +213,33 @@ describe('stored wallet state', () => {
     await unlock(vaultPassword)
     expect((await loadWalletState()).accountStates[key]).toEqual(account)
   })
+
+  it.each([
+    { reservations: [10], used: [29], issued: 30, retained: [30] },
+    { reservations: [25], used: [28], issued: 32, retained: [29, 30, 31, 32] },
+    { reservations: [29, 33], used: [28], issued: 31, retained: [31, 34] },
+  ])(
+    'preserves provable old issuances through index $issued past the recovery gap',
+    async ({ reservations, used, issued, retained }) => {
+      await storeSealed(localKeys.walletState, 'wallet-state', {
+        ...state,
+        accountStates: {
+          [`${state.activeWalletId}:regtest`]: {
+            scanned: true,
+            issuedReceiveIndex: issued,
+            reservedReceiveIndexes: reservations,
+            usedReceiveIndexes: used,
+          },
+        },
+      })
+      const answer = await currentReceiveAddresses()
+      expect(
+        answer?.paymentAddresses
+          .filter(({ index, unavailable }) => index >= gapLimit && !unavailable)
+          .map(({ index }) => index),
+      ).toEqual(retained)
+    },
+  )
 
   it('drops signing records and preserves receive indexes previously reserved through a listing', async () => {
     const [seed] = state.wallets

@@ -516,6 +516,8 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
   - Its place among them, under the address on the **Bitcoin** tab, says which one shows (**Address 5 of 5**), with the mark **Used** on one a sync has found paid, and opens **Bitcoin addresses** (`PaymentAddressesScreen` in `ui/pages/popup/payment-addresses-screen.tsx`).
     Like **Protected addresses** it is Receive's own page, so its Back returns to Receive, and a failed sync closes it.
     It lists issued, reserved and paid addresses in index order.
+    Receive omits the unused addresses a payout reservation skipped unless a payment or reservation later uses them.
+    For older wallets, Receive omits unused addresses beyond the seed recovery window when the saved indexes cannot establish that the wallet issued them.
     A row marked **Reserved for payout** can be inspected and has no copy button or QR code.
     Older accounts recorded only the highest reserved index, so Receive marks the other rows through that index **Previously reserved range** and also withholds copy and QR.
     Paid addresses beyond the issuance ceiling or across a gap that a regular restore cannot bridge stay visible for their history with QR and copy disabled.
