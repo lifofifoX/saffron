@@ -531,6 +531,39 @@ describe('sync', () => {
     },
   )
 
+  it.each([0, 65])(
+    'recovers earlier change from the per-address history at receive index %i',
+    async (index) => {
+      const source = await paymentAddress('receive', index)
+      const change = await paymentAddress('change', 25)
+      const opening = chain.fund(source, 90_000n)
+      chain.fund(await paymentAddress('receive', 45), 10_000n)
+      await syncActiveWallet()
+      const empty = await scanMoreActiveAddresses()
+      expect(empty.checked.change).toEqual({ start: 20, end: 39 })
+      expect(empty.snapshot).toBeNull()
+
+      const transfer = () => {
+        const txid = chain.payInMempool(opening, change)
+        chain.mine()
+        return txid
+      }
+      // Index 65 is discovered during the follow-up. Its transfer arrives after the bulk query.
+      let txid = index === 0 ? transfer() : undefined
+      vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+        if (txid === undefined && url === `${esploraUrl}address/${source}`) txid = transfer()
+        return chain.fetch(url, init)
+      })
+      const result = await scanMoreActiveAddresses()
+
+      expect(result.snapshot?.balances.total).toBe('99000')
+      expect(result.snapshot?.activity.find((entry) => entry.txid === txid)?.netValue).toBe('-1000')
+      expect(result.found.change).toEqual([25])
+      expect(result.found.receive).toEqual(index === 0 ? [45] : [45, 65])
+      expect((await activeAccountState()).usedChangeIndexes).toEqual([25])
+    },
+  )
+
   it('includes both outputs when a later bulk query misses one of the wallet addresses', async () => {
     await syncActiveWallet()
     const earlier = await paymentAddress('receive', 3)

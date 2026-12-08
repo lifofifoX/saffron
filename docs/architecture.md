@@ -575,7 +575,7 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     For an older wallet without a saved receive scan position, manual scanning starts after the gap that its last confirmed receive index proves was checked, or at index 20 if none was confirmed.
     Each session remembers how far manual scans reached per wallet, network and Esplora URL in `sessionKeys.addressScans` (cleared on lock, wallet removal and endpoint change), and concurrent calls share the in-flight scan.
     When the batch contains used addresses, `syncActiveWalletWithUsed` runs a fresh sync seeded with those indexes and persists them into `AccountState` once the full read succeeds.
-    Transactions seen during that scan are also checked against addresses in earlier manual batches for the same wallet, network and Esplora URL.
+    The scan matches transactions from bulk pages and individual address histories against earlier manual batches for the same wallet, network and Esplora URL.
     A failed chain read leaves both the recorded indexes and the scan position untouched.
     The result shows the BTC held on the newly found addresses and counts every inscription on their indexed coins, including those beyond the first 20 IDs kept per coin.
     If any coins are still awaiting indexing, the result labels the inscription count as provisional and shows how many coins remain to be indexed.

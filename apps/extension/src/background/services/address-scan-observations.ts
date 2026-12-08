@@ -4,7 +4,7 @@ import type { SeedScanChain } from '../../shared/wallet-types'
 import { type AddressHistory, historyMatchesStats } from './address-history'
 import { completeFrom, listsWhole } from './snapshot'
 
-// What a manual scan's bulk pages saw, kept only until its per-address reads agree.
+// Transactions seen during a manual scan, kept until its discovery and per-address reads agree.
 export class AddressScanObservations {
   readonly spentOutpoints: Set<string>
   private readonly byAddress = new Map<string, Map<string, number | null>>()

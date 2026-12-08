@@ -717,9 +717,10 @@ async function readCoins(
   record: WalletRecord,
   networkName: WalletNetwork,
   state: WalletState,
-  { network, endpoints, esplora, ord }: ChainClients,
+  clients: ChainClients,
   discovered?: DiscoveredUsedIndexes,
 ): Promise<CoinRead> {
+  const { network, endpoints, esplora, ord } = clients
   const storedAccount = accountStateFor(state, record.id, networkName)
   const accountState = discovered ? withDiscoveredUsed(storedAccount, discovered) : storedAccount
   const [cache, addresses] = await Promise.all([
@@ -842,8 +843,18 @@ async function readCoins(
   const settled =
     counted.spent.size === 0 && [...counted.rivals].every((txid) => besideScan.rivals.has(txid))
 
-  if (!settled || (observed && counted.histories.some((history) => !observed.agreesWith(history))))
-    throw new Error(movedCoinsMessage)
+  if (!settled) throw new Error(movedCoinsMessage)
+  if (observed) {
+    // An address's own history can reveal a payment to another checked address after its bulk page.
+    counted.listed.forEach(observed.observe)
+    if (counted.histories.some((history) => !observed.agreesWith(history))) {
+      throw new Error(movedCoinsMessage)
+    }
+    const found = observed.usedIndexes()
+    if (foundNewlyUsed(used, found)) {
+      return readCoins(record, networkName, state, clients, { ...found, observed })
+    }
+  }
 
   const { histories, listed, unspent } = counted
 
