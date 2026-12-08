@@ -522,6 +522,8 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     Receive normally omits unused addresses skipped by a payout reservation and shows them if they later receive a payment or are reserved themselves.
     If a prior reservation puts ordinary site payments beyond the confirmed recovery window and no unused address in the list can extend it, the list offers a skipped address within that window.
     A confirmed payment there extends the window for site requests.
+    Receive keeps that address in the list once it offers it, so a payment to another address leaves the selected QR code available.
+    If the confirmed recovery window shrinks past it, the row shows **History only** until the window reaches it again.
     Older wallets saved the last issued receive index but could not tell whether an earlier address was issued before a payment or skipped after it.
     On upgrade, Receive keeps those uncertain addresses visible so users can inspect an address they may already have shared.
     Copy and QR follow the current confirmed recovery window for these rows, which show **History only** outside it.

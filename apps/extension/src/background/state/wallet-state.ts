@@ -85,6 +85,7 @@ export type AccountState = {
   issuedReceiveIndex: number
   legacyIssuedReceiveIndex: number // Last issued index saved before the wallet tracked skips.
   skippedReceiveIndexes: number[] // Skipped indexes, including uncertain issuances in older wallets.
+  shownReceiveBridgeIndexes: number[] // Skipped addresses offered by the local Receive list.
   reservedReceiveIndex: number // Older wallets recorded only the highest payout index.
   reservedReceiveIndexes: number[] // Exact receive indexes committed to payouts, in order.
   confirmedReceiveIndex: number // Last confirmed receive address a seed restore can reach.
@@ -132,6 +133,7 @@ export function emptyAccountState(): AccountState {
     issuedReceiveIndex: -1,
     legacyIssuedReceiveIndex: -1,
     skippedReceiveIndexes: [],
+    shownReceiveBridgeIndexes: [],
     reservedReceiveIndex: -1,
     reservedReceiveIndexes: [],
     confirmedReceiveIndex: -1,

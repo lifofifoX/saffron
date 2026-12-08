@@ -43,7 +43,7 @@ export async function currentReceiveAddresses({
 } = {}): Promise<ReceiveAnswer> {
   return receiveAddressesAfter(
     await activeAddresses(),
-    issuePayment ? withShownAddress : (state) => state,
+    issuePayment ? withShownAddress : null,
     listsPayments,
   )
 }
@@ -151,7 +151,7 @@ function withNextAddress(accountState: AccountState): AccountState {
 // A sync can find the given one used later.
 async function receiveAddressesAfter(
   { record, network, addresses }: ActiveAddresses,
-  change: (accountState: AccountState, limit: number) => AccountState,
+  change: ((accountState: AccountState, limit: number) => AccountState) | null,
   listsPayments: boolean,
   authorizeSite?: (state: WalletState) => void,
 ): Promise<ReceiveAnswer> {
@@ -171,7 +171,9 @@ async function receiveAddressesAfter(
     authorizeSite ? lastRecoverableIndex(account.confirmedReceiveIndex) : lastIssuableIndex
   const accountState = await updateAddresses(record.id, network, (current, state) => {
     authorizeSite?.(state)
-    return current.scanned ? change(current, limitFor(current)) : current
+    if (!current.scanned || !change) return current
+    const next = change(current, limitFor(current))
+    return listsPayments ? withOfferedReceiveBridge(next) : next
   })
 
   if (!accountState.scanned) return null
@@ -187,6 +189,32 @@ async function receiveAddressesAfter(
   }
 }
 
+// If payouts left no unused row to extend the confirmed recovery window, offer its furthest
+// skipped address. Once the local Receive list has offered it, keep its row through later syncs.
+function withOfferedReceiveBridge(account: AccountState): AccountState {
+  const limit = lastRecoverableIndex(account.confirmedReceiveIndex)
+  if (!account.skippedReceiveIndexes.length || shownPaymentIndex(account) <= limit) return account
+
+  let bridge: number | undefined
+  const anchor = Math.max(account.confirmedReceiveIndex, account.reservedReceiveIndex)
+  for (let index = limit; index > anchor; index--) {
+    if (
+      account.usedReceiveIndexes.includes(index) ||
+      account.reservedReceiveIndexes.includes(index)
+    )
+      continue
+    if (
+      !account.skippedReceiveIndexes.includes(index) ||
+      account.shownReceiveBridgeIndexes.includes(index)
+    )
+      return account
+    bridge ??= index
+  }
+  return bridge === undefined
+    ? account
+    : { ...account, shownReceiveBridgeIndexes: [...account.shownReceiveBridgeIndexes, bridge] }
+}
+
 // Keep older addresses visible in history even beyond the wallet's issuance limit.
 export function listedPaymentAddresses(
   addresses: WalletAddresses,
@@ -198,24 +226,11 @@ export function listedPaymentAddresses(
   const shown = shownPaymentIndex(accountState)
   const last = Math.max(accountState.issuedReceiveIndex, Math.min(shown, lastIssuableIndex))
   const limit = lastRecoverableIndex(accountState.confirmedReceiveIndex)
-  if (shown > limit && skipped.size > 0) {
-    // If payouts left no fresh row that could extend the confirmed recovery window, offer the
-    // furthest skipped address the seed can still recover. A payment there opens the next window.
-    let bridge: number | undefined
-    const anchor = Math.max(accountState.confirmedReceiveIndex, accountState.reservedReceiveIndex)
-    for (let index = limit; index > anchor; index--) {
-      if (used.has(index) || reserved.has(index)) continue
-      if (!skipped.has(index)) {
-        bridge = undefined
-        break
-      }
-      bridge ??= index
-    }
-    if (bridge !== undefined) skipped.delete(bridge)
-  }
+  const bridges = new Set(withOfferedReceiveBridge(accountState).shownReceiveBridgeIndexes)
   const indexes = Array.from({ length: last + 1 }, (_, index) => index).filter(
     (index) =>
       !skipped.has(index) ||
+      bridges.has(index) ||
       index <= accountState.legacyIssuedReceiveIndex ||
       used.has(index) ||
       reserved.has(index),

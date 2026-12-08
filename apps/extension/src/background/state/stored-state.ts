@@ -262,6 +262,7 @@ function isAccountState(value: unknown): value is Partial<AccountState> {
     issuedReceiveIndex: isIndexOrNone,
     legacyIssuedReceiveIndex: isIndexOrNone,
     skippedReceiveIndexes: (field) => Array.isArray(field) && field.every(isCount),
+    shownReceiveBridgeIndexes: (field) => Array.isArray(field) && field.every(isCount),
     reservedReceiveIndex: isIndexOrNone,
     reservedReceiveIndexes: (field) => Array.isArray(field) && field.every(isCount),
     confirmedReceiveIndex: isIndexOrNone,

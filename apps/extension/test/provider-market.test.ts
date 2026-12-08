@@ -21,6 +21,7 @@ import {
   verifiedOutputsGeneration,
 } from '../src/background/services/previous-transactions'
 import { currentReceiveAddresses, newReceiveAddress } from '../src/background/services/receive'
+import { walletLookupsFor } from '../src/background/services/recipient-wallets'
 import { invalidateSync, syncActiveWallet } from '../src/background/services/sync'
 import {
   addLedgerWallet,
@@ -30,7 +31,7 @@ import {
   requireActiveWallet,
   selectWallet,
 } from '../src/background/services/wallets'
-import { updateAccountState } from '../src/background/state/state-store'
+import { loadWalletState, updateAccountState } from '../src/background/state/state-store'
 import { esploraUrl, externalAddress, type FakeChain, fakeInscriptionId } from './fake-chain'
 import {
   call,
@@ -47,6 +48,7 @@ import {
   mnemonic,
   ordinalsAddress,
   paymentAddress,
+  restartServiceWorker,
   startWallet,
   syncedAddresses,
 } from './service-setup'
@@ -275,6 +277,28 @@ describe('market account', () => {
     expect((await activeAccountState()).reservedReceiveIndexes.slice(-2)).toEqual([21, 22])
   })
 
+  it.each([true, false])(
+    'keeps an unused bridge after a payout confirms only if Receive offered it (opened: %s)',
+    async (opened) => {
+      const { quoted, listing } = await quoteAcrossPaidAddress()
+      for (const payout of quoted) await signPackage(listing(payout))
+      const bridge = { index: 19, address: await paymentAddress('receive', 19), used: false }
+
+      await expect(call('getAddresses', {})).rejects.toThrow(receiveWindowFullMessage)
+      await currentReceiveAddresses({ listsPayments: false, issuePayment: false })
+      for (const wallet of await walletLookupsFor(await loadWalletState(), 'regtest')) {
+        wallet.knownAddresses()
+      }
+      if (opened) expect((await currentReceiveAddresses())?.paymentAddresses).toContainEqual(bridge)
+
+      chain.fund(await paymentAddress('receive', 0), 5_000n)
+      await (await restartServiceWorker()).syncActiveWallet()
+      const receive = await import('../src/background/services/receive')
+      const rows = (await receive.currentReceiveAddresses())?.paymentAddresses ?? []
+      expect(rows.filter(({ index }) => index === bridge.index)).toEqual(opened ? [bridge] : [])
+    },
+  )
+
   it('refuses a batch payout paid while its individual listing is open', async () => {
     const { quoted, listing } = await quoteAcrossPaidAddress()
     const [payout] = quoted
@@ -337,7 +361,7 @@ describe('market account', () => {
     const payout = await paymentAddress('receive', 29)
     await call('getAddresses', {})
     await reserveLocalPayouts('regtest', [{ address: payout }], () => false, 'market-payout')
-    chain.fund(first, 5_000n)
+    const firstPayment = chain.fund(first, 5_000n)
     chain.fund(payout, 3_000n)
     await syncActiveWallet()
     await expect(call('getAddresses', {})).rejects.toThrow(receiveWindowFullMessage)
@@ -352,6 +376,16 @@ describe('market account', () => {
     expect(receive?.paymentAddresses.some(({ index }) => index === 24)).toBe(false)
     expect(receive?.paymentAddresses.find(({ index }) => index === 29)?.unavailable).toBe('payout')
     expect(receive?.paymentAddresses.find(({ index }) => index === 28)?.unavailable).toBe(true)
+    chain.drop(firstPayment.split(':')[0] ?? '')
+    await syncActiveWallet()
+    const afterReorg = await currentReceiveAddresses()
+    expect(afterReorg?.paymentAddresses.find(({ index }) => index === gapLimit)).toEqual({
+      ...bridge,
+      unavailable: true,
+    })
+    chain.fund(first, 5_000n)
+    await syncActiveWallet()
+    expect((await currentReceiveAddresses())?.paymentAddresses).toContainEqual(bridge)
     chain.fund(bridge?.address ?? '', 1_000n)
     await syncActiveWallet()
     expect(await call('getAddresses', {})).toContainEqual(
