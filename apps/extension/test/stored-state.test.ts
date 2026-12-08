@@ -282,6 +282,47 @@ describe('stored wallet state', () => {
     expect(await rows()).toEqual(expected)
   })
 
+  it.each([-1, 39])(
+    'uses the live recovery window for uncertain legacy rows after upgrading at confirmed index %i',
+    async (confirmedReceiveIndex) => {
+      chain.fund(await paymentAddress('receive', 39), 1_000n)
+      await storeSealed(localKeys.walletState, 'wallet-state', {
+        ...state,
+        accountStates: {
+          [`${state.activeWalletId}:regtest`]: {
+            scanned: true,
+            issuedReceiveIndex: 40,
+            confirmedReceiveIndex,
+            usedReceiveIndexes: [19, 39],
+          },
+        },
+      })
+
+      const rows = async () =>
+        (await currentReceiveAddresses())?.paymentAddresses
+          .filter(({ index }) => [0, 30, 39, 40].includes(index))
+          .map(({ index, unavailable }) => [index, unavailable])
+      const onlyHistory = confirmedReceiveIndex === -1 ? true : undefined
+      expect(await rows()).toEqual([
+        [0, undefined],
+        [30, onlyHistory],
+        [39, onlyHistory],
+        [40, undefined],
+      ])
+
+      // Persist the migration, then sync after the payment at 19 has disappeared.
+      await newReceiveAddress()
+      await syncActiveWallet()
+      expect((await activeAccountState()).confirmedReceiveIndex).toBe(-1)
+      expect(await rows()).toEqual([
+        [0, undefined],
+        [30, true],
+        [39, true],
+        [40, undefined],
+      ])
+    },
+  )
+
   it('drops signing records and preserves receive indexes previously reserved through a listing', async () => {
     const [seed] = state.wallets
     if (seed?.kind !== 'mnemonic') throw new Error('No seed wallet')

@@ -523,7 +523,8 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
     If a prior reservation puts ordinary site payments beyond the confirmed recovery window and no unused address in the list can extend it, the list offers a skipped address within that window.
     A confirmed payment there extends the window for site requests.
     Older wallets saved the last issued receive index but could not tell whether an earlier address was issued before a payment or skipped after it.
-    On upgrade, Receive keeps those uncertain addresses visible as **History only** beyond the seed recovery window, so users can inspect an address they may already have shared.
+    On upgrade, Receive keeps those uncertain addresses visible so users can inspect an address they may already have shared.
+    Copy and QR follow the current confirmed recovery window for these rows, which show **History only** outside it.
     Addresses the saved state shows were issued remain available even if a later payout was reserved at a higher index.
     A row marked **Reserved for payout** can be inspected and has no copy button or QR code.
     Older accounts recorded only the highest reserved index, so Receive marks the other rows through that index **Previously reserved range** and also withholds copy and QR.

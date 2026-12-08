@@ -1,9 +1,4 @@
-import {
-  highestIndex,
-  lastIssuableIndex,
-  lastReachableUsedIndex,
-  lastRecoverableIndex,
-} from '@saffron/core'
+import { gapLimit, highestIndex, lastIssuableIndex, lastReachableUsedIndex } from '@saffron/core'
 import type { AccountState } from './wallet-state'
 
 export function lastReservedReceiveIndex(account: AccountState): number {
@@ -23,8 +18,7 @@ export function previouslySkippedReceiveIndexes(account: AccountState): number[]
     Math.max(lastReservedReceiveIndex(account), beforeIssuance),
     lastIssuableIndex,
   )
-  const recoverable = lastRecoverableIndex(lastReachableUsedIndex(account.usedReceiveIndexes))
-  const first = Math.max(recoverable, account.reservedReceiveIndex) + 1
+  const first = Math.max(gapLimit, account.reservedReceiveIndex + 1)
   const skipped: number[] = []
   for (let index = first; index <= last; index++) {
     if (index <= beforeIssuance || index > issued) skipped.push(index)
