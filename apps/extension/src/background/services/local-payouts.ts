@@ -67,9 +67,7 @@ export async function localPayouts(
     if (wallet.kind === 'miniscript' && !hasMiniscriptOutput()) continue
     const addresses = await walletAddresses(wallet, bitcoinNetwork)
     const indexes: number[] = []
-    const previouslyPaid = purpose === 'reserve' ? new Set(used.receive) : null
     for (let index = last; index >= first; index -= 1) {
-      if (previouslyPaid?.has(index)) continue
       if (!paid.has(addresses.payment('receive', index).address)) continue
       indexes.push(index)
       if (!reserving) break
@@ -91,7 +89,10 @@ export async function reserveLocalPayouts(
   for (const { id, indexes } of payouts) {
     await updateAddresses(id, network, (account) => {
       requireSameSession(lockedSince)
-      return withReservedReceiveIndexes(account, indexes)
+      // A sync can find a payment while the outputs are being matched across wallets.
+      const used = new Set(account.usedReceiveIndexes)
+      const unpaid = indexes.filter((index) => !used.has(index))
+      return withReservedReceiveIndexes(account, unpaid)
     })
   }
   await stateUpdatesSettled()

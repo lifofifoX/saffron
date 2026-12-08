@@ -232,7 +232,8 @@ Marketplace anchors pay the listing transfer fees, so a listing approval omits t
 To return the inscriptions intact, the broadcaster keeps the protected inputs in order and appends fee inputs after them.
 A purchase shows the wallet spend and the network fee before the inscriptions and outputs. The first ten outputs are visible, with **Show all** for the rest. An output without an address shows its script and identifies on-chain data.
 A warning about an inscription bought from another local wallet appears before the lists.
-A purchase reserves the receive addresses it recognizes across local wallets, including the buyer’s change and royalties paid to the buyer, a Ledger wallet or a miniscript wallet.
+A purchase reserves unused receive addresses it recognizes across local wallets, including the buyer’s change and royalties paid to the buyer, a Ledger wallet or a miniscript wallet.
+Checkout still warns about a royalty to a previously paid address beyond the seed recovery window.
 Saffron warns when a transfer or purchase settlement has a high estimated fee rate, when a listing pays no more than the inscription postage, or when a purchase pays a seller zero.
 The approval identifies the transaction that uses a different version, omits the explicit fee replacement signal, or sets an absolute or relative lock.
 The marketplace can collect signatures while a confirmed coinbase input is still immature and broadcast once it matures.

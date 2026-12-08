@@ -26,6 +26,7 @@ import {
   addLedgerWallet,
   addMnemonicWallet,
   addPrivateKeyWallet,
+  removeWallet,
   requireActiveWallet,
   selectWallet,
 } from '../src/background/services/wallets'
@@ -47,6 +48,7 @@ import {
   ordinalsAddress,
   paymentAddress,
   startWallet,
+  syncedAddresses,
 } from './service-setup'
 import { ledgerOf } from './software-ledger'
 
@@ -566,6 +568,13 @@ it('signs a reviewed listing and its purchase with a different recovery phrase, 
   }))
   const ledgerRoyalty = await paymentAddress('receive', gapLimit)
 
+  const restoredSeed = { name: 'Royalty recipient', mnemonic, passphrase: 'test royalty' }
+  const recipient = await addMnemonicWallet(restoredSeed)
+  const recoveredRoyalty = await paymentAddress('receive', 28)
+  chain.spend(chain.fund(recoveredRoyalty, 1_000n))
+  await syncActiveWallet()
+  expect((await scanMoreActiveAddresses()).found.receive).toEqual([28])
+
   await addMnemonicWallet({ name: 'Buyer', mnemonic, passphrase: 'test buyer' })
   await connect()
   const buyer = await read()
@@ -595,6 +604,7 @@ it('signs a reviewed listing and its purchase with a different recovery phrase, 
   settle.addOutput(sale.getOutput(0))
   settle.addOutput({ script: scriptOf(royaltyAddress ?? ''), amount: 100n })
   settle.addOutput({ script: scriptOf(ledgerRoyalty), amount: 100n })
+  settle.addOutput({ script: scriptOf(recoveredRoyalty), amount: 100n })
   settle.addOutput({ script: scriptOf(await paymentAddress('change', 0)), amount: 100n })
   settle.addOutput({ script: scriptOf(change ?? ''), amount: 100n })
   const changeValue = settle.fee - 1_000n
@@ -617,11 +627,15 @@ it('signs a reviewed listing and its purchase with a different recovery phrase, 
       expect.stringContaining('rune balances are unknown'),
       expect.stringContaining(fundingInscription),
     ]),
-    walletsPastRestoreWindow: [sellerWallet, { id: ledger.id, name: ledger.name }],
+    walletsPastRestoreWindow: [
+      sellerWallet,
+      { id: ledger.id, name: ledger.name },
+      { id: recipient.id, name: recipient.name },
+    ],
   })
   expect(
     purchased.view.kind === 'market-package' && purchased.view.outputs.map(({ own }) => own),
-  ).toEqual([null, 'ordinals', null, null, null, 'receive', 'receive', 'change'])
+  ).toEqual([null, 'ordinals', null, null, null, null, 'receive', 'receive', 'change'])
   expect(purchased.signed[0]?.getInput(3).partialSig).toHaveLength(1)
   expect(purchased.signed[0]?.getInput(3).finalScriptWitness).toBeUndefined()
   expect(purchased.signed[0]?.getInput(4).tapKeySig).toBeDefined()
@@ -629,6 +643,18 @@ it('signs a reviewed listing and its purchase with a different recovery phrase, 
   expect(await call('getMarketDestinations', { purpose: 'change', count: 1 })).not.toContain(change)
   await selectWallet(ledger.id)
   expect((await activeAccountState()).reservedReceiveIndexes).toEqual([gapLimit])
+
+  // Paying a recovered address must leave the next deposit within reach of the recovery phrase.
+  await selectWallet(recipient.id)
+  expect((await activeAccountState()).reservedReceiveIndexes).toEqual([])
+  const receive = await syncedAddresses(currentReceiveAddresses())
+  const firstAddress = await paymentAddress('receive', 0)
+  expect(receive.payment).toBe(firstAddress)
+  chain.fund(firstAddress, 50_000n)
+  expect((await syncActiveWallet()).snapshot.balances.total).toBe('50000')
+  await removeWallet(recipient.id)
+  await addMnemonicWallet(restoredSeed)
+  expect((await syncActiveWallet()).snapshot.balances.total).toBe('50000')
   await selectWallet(sellerId)
   expect(await payouts(1)).toEqual([await paymentAddress('receive', gapLimit + 2)])
 

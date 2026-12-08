@@ -493,7 +493,9 @@ A miniscript wallet whose backup isn't saved yet shows **Back up** in its row, w
   - Receive keeps the current issued address while it is fresh and past all payout reservations.
     New addresses follow the used receive addresses a regular seed restore can reach and respect addresses the wallet has already issued or reserved.
     Finding isolated history in a manual scan keeps that history visible and leaves fresh receive addresses within the recovery window.
-    Before broadcasting a transaction or returning signatures, Saffron reserves any local Bitcoin receive addresses the transaction or signatures pay. A marketplace listing reserves its payout even if the buyer broadcasts later. An unanswered broadcast leaves its reservations in place.
+    Before broadcasting a transaction or returning signatures, Saffron reserves the unused local Bitcoin receive addresses the transaction or signatures pay.
+    A marketplace listing reserves its payout even if the buyer broadcasts later.
+    An unanswered broadcast leaves its reservations in place.
     Send, Broadcast and site signing reviews recognize wallet addresses from the current account reservations, including addresses added since the last chain sync.
     A marketplace package's payouts and change may be reserved past the window a seed restore scans (`marketReceiveWindow` in `background/provider/market-account.ts`), so a wallet lists more than 20 inscriptions at once.
     An isolated payment found in recovery leaves lower unused addresses available for a marketplace quote.
