@@ -1,3 +1,4 @@
+import type { FeeOptions } from '@saffron/chain'
 import { Button, Notice } from '@saffron/ui'
 import { useRef, useState } from 'preact/hooks'
 import type { SendPreview } from '../../../../shared/wallet-types'
@@ -9,18 +10,21 @@ import { scrollToEndMessage, useReviewEnd } from '../../../hooks/review-end'
 import { useSettledWindow } from '../../../hooks/settled-window'
 import { signOnLedger } from '../../../ledger/ledger-device'
 import { activeWallet, errorMessage, perform } from '../../../stores/app'
-import { recentFeeOptions } from '../../../stores/fee-estimates'
 import { replaceScreen } from '../../../stores/navigation'
 import { cancelSend } from '../../../stores/send-cancel'
 import { clearSendDrafts } from '../../../stores/send-draft'
 
-export function ReviewScreen({ preview }: { preview: SendPreview }) {
+export function ReviewScreen({
+  preview,
+  feeOptions = null,
+}: {
+  preview: SendPreview
+  feeOptions?: FeeOptions | null
+}) {
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const [recipientChecked, setRecipientChecked] = useState(false)
   const [ledgerStep, setLedgerStep] = useState<string | null>(null)
-  // The rates Send read as it synced, kept as Review opens: Review reads none, so they only age.
-  const [feeOptions] = useState(recentFeeOptions)
   const cancelling = useRef(false)
   // Review takes the place of the step before it, its Confirm where that step's button stood, so
   // the second click of a double-click there would confirm a review nobody read.

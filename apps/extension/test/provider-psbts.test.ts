@@ -283,6 +283,37 @@ it('signs the payout child when a mixed parent includes a whole-transaction sign
   expect(Transaction.fromPSBT(hex.decode(signedChild)).isFinal).toBe(true)
 })
 
+it('signs a batch whose lock time a block reaches while its window is open', async () => {
+  const address = await paymentAddress('receive', 0)
+  const parent = new Transaction()
+  parent.addInput(inputOf(await coin(chain.fund(address, 5_000n))))
+  pay(parent, address, 4_500n)
+  const lockTime = chain.tipHeight() + 1
+  const child = new Transaction({ lockTime })
+  child.addInput({ txid: parent.id, index: 0, sequence: 0xfffffffd })
+  pay(child, externalAddress, 4_000n)
+  const answer = call('signPsbts', { psbts: [parent, child].map((tx) => hex.encode(tx.toPSBT())) })
+  const requestId = await waitingRequest(page.requests.length + 1)
+
+  expect(await approvalView(requestId)).toMatchObject({
+    psbts: [
+      {},
+      {
+        batchInputSources: [{ psbt: 1, outputs: 1 }],
+        ownNotices: expect.arrayContaining([
+          `This transaction can confirm only after block ${lockTime}.`,
+        ]),
+      },
+    ],
+  })
+
+  chain.mine()
+  await approve(requestId, { walletId: (await requireActiveWallet()).id })
+
+  const [, signedChild] = (await answer) as [string, string]
+  expect(Transaction.fromPSBT(hex.decode(signedChild)).isFinal).toBe(true)
+})
+
 it('traces a carrier through a co-signer output and a later wallet spend', async () => {
   const address = await paymentAddress('receive', 0)
   const carrier = chain.fund(address, 10_000n)
