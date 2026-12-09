@@ -272,7 +272,7 @@ Home's Inscriptions tab groups a wallet's inscriptions by collection, values eac
 - Built too: Home's Inscriptions tab shows a row for each collection with its value, the total as **Estimated floor value**, an order by value, name or count, and the inscriptions in no collection under them; a row opens the collection's screen; a read that failed shows a card over the plain grid; and Settings has the switch.
 - Built too: `e2e/collections.spec.ts` passes on regtest against the local API and its fakes (a child comes from `infra/regtest/scripts/inscribe-child.sh`): the children of a listed parent show under their collection with their value, with the switch off Saffron asks no collections API, and with the API down a send goes out, the tab says why collections are missing, and **Try again** reads them.
 - Planned: the hosted API that mainnet builds will ask.
-  It waits for a partner key from ord.net, and for ord.net's word that its floors may be kept for 10 minutes and served on to wallets, since the partner API marks its answers as not to be cached.
+  It waits for the Worker's first deploy, with its partner key as `MARKET_API_KEY`.
   Until a build names one, mainnet asks none and shows no switch.
 
 ## Before public launch
