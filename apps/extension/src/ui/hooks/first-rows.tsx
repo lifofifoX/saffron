@@ -14,8 +14,8 @@ export const rowBatchSize = 100
 export const outputBatchSize = 50
 
 // The rows to draw, and the button that reveals the next batch (or the rest when one batch fits),
-// so a cut list never looks complete. A list shown in place of another, under a new key, starts
-// cut again.
+// so a cut list never looks complete. A list shown whole stays whole as rows join it, and a list
+// shown in place of another, under a new key, starts cut again.
 export function useFirstRows<Row>(
   rows: readonly Row[],
   listKey = '',
@@ -33,11 +33,11 @@ export function useFirstRows<Row>(
 
   if (!cut) return { shown, showAll: null }
 
-  const nextCount = Math.min(visible + batchSize, rows.length)
-  const label =
-    remaining <= batchSize
-      ? `Show all ${rows.length.toLocaleString('en-US')}`
-      : `Show ${batchSize.toLocaleString('en-US')} more (${remaining.toLocaleString('en-US')} left)`
+  const showsRest = remaining <= batchSize
+  const nextCount = showsRest ? Number.POSITIVE_INFINITY : visible + batchSize
+  const label = showsRest
+    ? `Show all ${rows.length.toLocaleString('en-US')}`
+    : `Show ${batchSize.toLocaleString('en-US')} more (${remaining.toLocaleString('en-US')} left)`
 
   return {
     shown,

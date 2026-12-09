@@ -9,6 +9,7 @@ import { scrollToEndMessage } from '../src/ui/hooks/review-end'
 import { settleMilliseconds } from '../src/ui/hooks/settled-window'
 import { ReviewScreen } from '../src/ui/pages/popup/send/review-screen'
 import { appState } from '../src/ui/stores/app'
+import { estimateFees, forgetFeeEstimates } from '../src/ui/stores/fee-estimates'
 import { navigate, resetTo } from '../src/ui/stores/navigation'
 import {
   buttonNamed,
@@ -114,6 +115,7 @@ describe('Review screen', () => {
   afterEach(async () => {
     vi.useRealTimers()
     await show(null)
+    forgetFeeEstimates()
     appState.value = null
     resetTo({ name: 'home' })
   })
@@ -559,5 +561,37 @@ describe('Review screen', () => {
 
     await renderReview({ feeRate: 120 }, { ...live, estimated: false })
     expect(screen().querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('keeps the fee warning it opened with once the rates it compared grow old', async () => {
+    appState.value = walletState()
+    serve((request) =>
+      request.operation === 'fees.estimate'
+        ? { ok: true, result: { slow: 4, normal: 8, fast: 10, estimated: true } }
+        : 'hold',
+    )
+    await estimateFees()
+    vi.useFakeTimers({ toFake: ['Date'] })
+
+    await show(
+      h(ReviewScreen, { preview: { ...preview, feeRate: 120, needsRecipientCheck: true } }),
+    )
+
+    const alert = () => screen().querySelector('[role="alert"]')?.textContent
+
+    expect(alert()).toContain('10× the fast estimate')
+
+    vi.setSystemTime(Date.now() + 61_000)
+
+    const checkbox = screen().querySelector('input[type="checkbox"]') as HTMLInputElement | null
+
+    if (!checkbox) throw new Error('No checkbox')
+
+    await act(() => {
+      checkbox.checked = true
+      checkbox.dispatchEvent(new window.Event('change'))
+    })
+
+    expect(alert()).toContain('10× the fast estimate')
   })
 })

@@ -19,6 +19,8 @@ export function ReviewScreen({ preview }: { preview: SendPreview }) {
   const [sending, setSending] = useState(false)
   const [recipientChecked, setRecipientChecked] = useState(false)
   const [ledgerStep, setLedgerStep] = useState<string | null>(null)
+  // The rates Send read as it synced, kept as Review opens: Review reads none, so they only age.
+  const [feeOptions] = useState(recentFeeOptions)
   const cancelling = useRef(false)
   // Review takes the place of the step before it, its Confirm where that step's button stood, so
   // the second click of a double-click there would confirm a review nobody read.
@@ -118,7 +120,7 @@ export function ReviewScreen({ preview }: { preview: SendPreview }) {
         <SendReview
           popup
           preview={preview}
-          feeOptions={recentFeeOptions()}
+          feeOptions={feeOptions}
           recipientChecked={recipientChecked}
           onRecipientChecked={setRecipientChecked}
         />
