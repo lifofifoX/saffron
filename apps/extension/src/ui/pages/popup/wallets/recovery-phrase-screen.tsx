@@ -34,7 +34,6 @@ export function RecoveryPhraseScreen({ walletId }: { walletId: string }) {
 
     try {
       setPhrase(await perform('wallet.recoveryPhrase', { walletId, proof: await proof() }))
-      setPassword('')
     } catch (caught) {
       if (showsError) setError(errorMessage(caught))
     } finally {
@@ -53,22 +52,15 @@ export function RecoveryPhraseScreen({ walletId }: { walletId: string }) {
 
   if (!vault || !wallet) return null
 
-  function leave() {
-    setPassword('')
-    setPhrase(null)
-    goBack()
-  }
-
   if (phrase) {
     const words = phrase.mnemonic.split(' ')
 
     return (
       <Screen
         title="Recovery phrase"
-        onBack={leave}
         error={error}
         footer={
-          <Button fullWidth onClick={leave}>
+          <Button fullWidth onClick={goBack}>
             Done
           </Button>
         }

@@ -439,7 +439,12 @@ export function reviewSitePsbt(site: SitePsbt, check: SitePsbtCheck): SitePsbtRe
     ? undefined
     : site.signing.map(({ index }) => index)
   policyNotices.push(
-    ...transactionTimelockWarnings(transaction, 'This transaction', committedIndexes),
+    ...transactionTimelockWarnings(
+      transaction,
+      'This transaction',
+      committedIndexes,
+      check.context,
+    ),
   )
   const inputTotal = sum(inputs.map(({ value }) => value ?? 0n))
   const proposedFee = inputs.some(({ value }) => value === null) ? null : inputTotal - outputTotal

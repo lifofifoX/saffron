@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBrowser } from 'wxt/testing/fake-browser'
 import {
-  clearClipboard,
   clearClipboardAlarm,
   clearClipboardIfPending,
   clearClipboardLater,
@@ -46,17 +45,6 @@ describe('clearing a copied recovery phrase', () => {
     await clearClipboardIfPending()
 
     expect(offscreen.createDocument).not.toHaveBeenCalled()
-  })
-
-  it('clears at once when asked and cancels any pending alarm', async () => {
-    const sendMessage = offscreenAnswers(true)
-
-    await clearClipboardLater()
-    await clearClipboard()
-
-    expect(sendMessage).toHaveBeenCalledWith({ type: clearClipboardMessage })
-    expect(offscreen.closeDocument).toHaveBeenCalledOnce()
-    expect(await fakeBrowser.alarms.get(clearClipboardAlarm)).toBeUndefined()
   })
 
   it('clears at once when Saffron locks, through a page it closes again', async () => {

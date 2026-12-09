@@ -71,17 +71,13 @@ async function ordinalsKey(): Promise<Uint8Array> {
 }
 
 // Asks, shows the window, and approves it, or rejects a refusal, as the user would.
-async function approved(
-  method: Parameters<typeof callWbip>[0],
-  params: unknown,
-  options: { risksAccepted?: boolean } = {},
-) {
+async function approved(method: Parameters<typeof callWbip>[0], params: unknown) {
   const answer = callWbip(method, params).catch((error: unknown) => error)
   const requestId = await waitingRequest(page.requests.length + 1)
   const view = await approvalView(requestId)
 
   if (view.kind === 'refused') await rejectApproval(requestId)
-  else await approve(requestId, { walletId: (await requireActiveWallet()).id, ...options })
+  else await approve(requestId, { walletId: (await requireActiveWallet()).id })
 
   return { view, answer: await answer }
 }
@@ -509,15 +505,10 @@ describe('signing PSBTs', () => {
     })
     const psbt = base64.encode(transaction.toPSBT())
 
-    const signed = await approved('signPsbt', { psbt }, { risksAccepted: true })
+    const signed = await approved('signPsbt', { psbt })
     expect(signed.view).toMatchObject({
       kind: 'sign-psbt',
-      psbts: [
-        {
-          ownNotices: expect.arrayContaining([expect.stringContaining('lost to the fee')]),
-          dangerNotices: expect.arrayContaining([expect.stringContaining('lost to the fee')]),
-        },
-      ],
+      psbts: [{ ownNotices: expect.arrayContaining([expect.stringContaining('lost to the fee')]) }],
     })
     const broadcast = await approved('signPsbt', { psbt, broadcast: true })
     expect(broadcast.view).toMatchObject({

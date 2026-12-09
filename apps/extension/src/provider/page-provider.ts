@@ -45,10 +45,6 @@ const optionMethods = [
 export function installProvider(): void {
   if (document.contentType !== 'text/html') return
 
-  const existing = Object.getOwnPropertyDescriptor(window, saffronProviderId)
-
-  if (existing && !existing.configurable) return
-
   const waiting = new Map<string, Waiting>()
   const listeners = new Map<ProviderEventName, Set<Listener>>()
   let listening = false
@@ -137,12 +133,7 @@ export function installProvider(): void {
     },
   })
 
-  Object.defineProperty(window, saffronProviderId, {
-    value: provider,
-    enumerable: true,
-    writable: false,
-    configurable: false,
-  })
+  Object.defineProperty(window, saffronProviderId, { value: provider, enumerable: true })
   registerWbip()
 }
 

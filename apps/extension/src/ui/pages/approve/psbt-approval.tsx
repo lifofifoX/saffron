@@ -1,7 +1,6 @@
 import { maximumInscriptionsPerCoin, type WalletLayout } from '@saffron/core'
 import {
   Badge,
-  Checkbox,
   formatBitcoin,
   formatFeeRate,
   formatSats,
@@ -10,7 +9,6 @@ import {
   inscriptionNoun,
   Notice,
 } from '@saffron/ui'
-import { useState } from 'preact/hooks'
 import type {
   ApprovalPsbt,
   ApprovalView,
@@ -30,10 +28,8 @@ type PsbtView = Extract<ApprovalView, { kind: 'sign-psbt' }>
 
 export function PsbtApproval({ view, actions }: { view: PsbtView; actions: ApprovalActions }) {
   const ledgerStep = useLedgerStep()
-  const [risksAccepted, setRisksAccepted] = useState(false)
   const several = view.psbts.length > 1
   const { ledger } = view
-  const needsRiskCheck = view.psbts.some((psbt) => psbt.dangerNotices.length > 0)
   const specialSighashOnLedger =
     ledger !== null && view.psbts.some((psbt) => psbt.commitment !== 'whole')
 
@@ -46,10 +42,7 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
         )
       : null
 
-    await actions.approve(walletId, {
-      ledger: signatures,
-      ...(needsRiskCheck ? { risksAccepted } : {}),
-    })
+    await actions.approve(walletId, { ledger: signatures })
   }
 
   const allListings =
@@ -63,7 +56,6 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
       approveLabel={approveLabelOf(view)}
       walletId={view.walletId}
       walletName={view.walletName}
-      ready={!needsRiskCheck || risksAccepted}
       status={ledgerStep.step}
       actions={{ ...actions, approve }}
       {...(allListings ? { headerBadge: 'Listing' } : {})}
@@ -127,12 +119,6 @@ export function PsbtApproval({ view, actions }: { view: PsbtView; actions: Appro
           </div>
         )
       })}
-      {needsRiskCheck && (
-        <label class="flex items-center gap-2 text-sm">
-          <Checkbox checked={risksAccepted} onCheckedChange={setRisksAccepted} />I understand these
-          risks
-        </label>
-      )}
     </ApprovalLayout>
   )
 }

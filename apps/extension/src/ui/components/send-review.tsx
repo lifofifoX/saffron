@@ -47,7 +47,11 @@ export function SendReview({
   const cancels = preview.bump?.kind === 'cancel'
   const sendsInscription = preview.kind === 'inscription' && !cancels
   const note = recipientNote(preview.recipientCheck, preview.kind, preview.spendPath)
-  const feeWarning = feeOptions ? relativeFeeWarning(preview.feeRate, feeOptions) : null
+  const comparedRate =
+    preview.bump && 'packageFeeRate' in preview.bump
+      ? (preview.bump.packageFeeRate ?? preview.feeRate)
+      : preview.feeRate
+  const feeWarning = feeOptions ? relativeFeeWarning(comparedRate, feeOptions) : null
   const change = preview.outputs.find((output) => output.kind === 'change')
   const postage = BigInt(preview.amount)
   const [sentCoin] = preview.inputs

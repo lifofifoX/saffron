@@ -99,7 +99,6 @@ export type OperationMap = {
   'wallet.backupOnChain': Operation<{ walletId: string }, { inscriptionId: string | null }>
   'wallet.recoveryPhrase': Operation<{ walletId: string; proof: IdentityProof }, RecoveryPhrase>
   'clipboard.clearLater': Operation<null, null>
-  'clipboard.clearNow': Operation<null, null>
   'wallet.select': Operation<{ walletId: string }, RemoteAppState>
   'wallet.rename': Operation<{ walletId: string; name: string }, null>
   'wallet.renameKey': Operation<{ walletId: string; position: number; name: string }, null>
@@ -207,7 +206,6 @@ export const lockedOperations: ReadonlySet<OperationName> = new Set([
   'app.state',
   'approval.reject',
   'clipboard.clearLater',
-  'clipboard.clearNow',
   'session.touch',
   'vault.create',
   'vault.createWithPasskey',

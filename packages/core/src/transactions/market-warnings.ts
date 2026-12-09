@@ -1,5 +1,6 @@
 import type { Transaction } from '@scure/btc-signer'
 import { DEFAULT_SEQUENCE } from '@scure/btc-signer/transaction.js'
+import { absoluteLockReached, type ChainTip } from '../utxos/protection'
 import { absoluteLockOf, relativeLockOf } from '../utxos/timelocks'
 import type { MarketTransfer } from './market-check'
 import { replaceableSequence, transactionVersion } from './psbt'
@@ -15,6 +16,7 @@ export function transactionTimelockWarnings(
   transaction: Transaction,
   label: string,
   inputIndexes?: readonly number[],
+  tip?: ChainTip,
 ): string[] {
   const warnings: string[] = []
   const version = transaction.version >>> 0
@@ -40,7 +42,11 @@ export function transactionTimelockWarnings(
   if (seconds) {
     warnings.push(`${label} requires an input to age ${seconds} seconds before confirmation.`)
   }
-  if (transaction.lockTime && lowestSequence < DEFAULT_SEQUENCE) {
+  if (
+    transaction.lockTime &&
+    lowestSequence < DEFAULT_SEQUENCE &&
+    (!tip || !absoluteLockReached(transaction.lockTime, tip))
+  ) {
     const lock = absoluteLockOf(transaction.lockTime)
     const after =
       lock.kind === 'height'

@@ -2487,7 +2487,7 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
   - The extension pages' CSP allows scripts only from the extension itself (plus WASM), frames only the extension's own pages, and blocks objects, base tags and native form submissions (`extensionPagesPolicy`).
     None of these requests sends a referrer.
 - **Page boundary.**
-  - The MAIN-world script exposes only the frozen `window.saffron` object, checking `Object.getOwnPropertyDescriptor` before calling `Object.defineProperty` so a pre-locked non-configurable `window.saffron` fails silently without registering `id: 'saffron'` in WBIP discovery lists.
+  - The MAIN-world script exposes only the frozen `window.saffron` object.
   - Any script in the page can post to the bridge, so the bridge trusts nothing a message says about who sent it.
     The service worker reads the origin from Chrome's sender data for the bridge's port.
     `getMiniscriptKey`, `addMiniscriptWallet`, `signMiniscriptTransaction`, `proveMiniscriptKey` and `openMiniscriptDraft` name the network they expect (`requestedNetwork`); every other method acts on the one network Saffron runs, which no window names.
@@ -2555,10 +2555,10 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
     The review shows the fee and its rate, every output and its owner, where each inscription lands (section 8), and what leaves the wallet.
     Outputs worth more than the verified inputs are refused.
     A fee rate above `maximumFeeRate` gets a danger warning for signing alone, and finalized `Broadcast` transactions above `maximumFeeRate` show `highFeeWarning` with exact-rate wording too.
-    Transaction-level BIP68 relative age locks and active `nLockTime` delays get warnings via `transactionTimelockWarnings` (`market-warnings.ts`).
+    Transaction-level BIP68 relative age locks and future `nLockTime` delays (not already reached at the current tip, so routine anti-fee-sniping stays quiet) get warnings via `transactionTimelockWarnings` (`market-warnings.ts`).
     When a wallet output receives inscriptions from two or more separate inputs, `reviewSitePsbt` warns that it combines them into one coin.
-    High-severity `dangerNotices` (`SIGHASH_NONE` / `SIGHASH_NONE|ANYONECANPAY`, wallet inscription carriers at risk, listings paying someone else, paying less than the coin holds or paying an addressless script, and fee rates above `maximumFeeRate`) render in danger tone (`role="alert"`) and require ticking **I understand these risks**, enforced in both `PsbtApproval` and `psbt-handlers.ts` (`unacceptedRisksMessage`).
-    In the popup's `ReviewScreen`, `SendReview` also runs `relativeFeeWarning` against already-prefetched live Esplora estimates (`estimated: true`), flagging rates above 10× `fast` (and at least 50 sat/vB, up to `maximumFeeRate`) as danger and rates below half of `slow` as warning.
+    High-severity `dangerNotices` (`SIGHASH_NONE` / `SIGHASH_NONE|ANYONECANPAY`, wallet inscription carriers at risk, listings paying someone else, paying less than the coin holds or paying an addressless script, and fee rates above `maximumFeeRate`) render in danger tone (`role="alert"`) rather than amber caution tone.
+    In the popup's `ReviewScreen`, `SendReview` also runs `relativeFeeWarning` against already-prefetched live Esplora estimates (`estimated: true`, using `packageFeeRate` on bumps), flagging rates above 10× `fast` (and at least 50 sat/vB, up to `maximumFeeRate`) as danger and rates below half of `slow` as warning.
     For the rate, `leastVirtualSize` uses the output scripts and the smallest possible size for unknown inputs, including P2SH, so the estimate errs high.
     An input at a wallet address (`ownAddressesForAccount`) counts toward wallet spend even if the site leaves it unsigned, and the user sees a warning about an earlier signature the site might use.
     A previous listing can pay the wallet its own sale price while the coin goes elsewhere, including when a pending spend has taken the original coin out of the wallet’s current read.
@@ -2613,7 +2613,7 @@ The checks are `reviewMarketPackage` in `packages/core/src/transactions/market-p
     The window of `addMiniscriptWallet` and the popup's review of pasted text or a backup found on chain say which keys Saffron doesn't hold can each spend alone, and what this Saffron completes alone, before the keys and the paths, up to 20 and 32, whose number whoever wrote the wallet picks (`WalletReviewSections`).
   - **Coins spent meanwhile.** Approving either kind refuses coins another of Saffron's broadcasts spent while the window was open (`spentElsewhere`), as a site's Send does.
   - **Finalizing.** btc-signer won't finalize a listing (more outputs than inputs), so Saffron puts its key-path signatures in each input's final witness or script itself.
-- **A copied recovery phrase.** The phrase screen keeps its Copy button, clears the entered password from UI state as soon as the words are revealed (and clears the words on leaving), and a copy also asks the service worker to clear the clipboard: 60 seconds later through a `chrome.alarms` alarm, since the popup closes as soon as the user switches apps to paste, immediately when the user clicks **Clear clipboard** (`clipboard.clearNow`), or at once if Saffron locks first.
+- **A copied recovery phrase.** The phrase screen keeps its Copy button, and a copy also asks the service worker to clear the clipboard: 60 seconds later through a `chrome.alarms` alarm, since the popup closes as soon as the user switches apps to paste, or at once if Saffron locks first.
   The service worker has no clipboard, so it opens an offscreen page (the `offscreen` permission, reason `CLIPBOARD`) that blanks it, which needs `clipboardWrite`.
   Neither permission shows an install warning.
   Saffron blanks whatever the clipboard holds by then, because checking it first would need `clipboardRead`, which does warn.

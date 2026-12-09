@@ -327,8 +327,8 @@ Risks appear before signing. An invalid transaction, a request outside the walle
 - **Inscriptions.** The approval warns if an inscription carrier would split, go to fees, or pay a script without an address.
   For a wallet-owned carrier, the warning lists the first 20 affected inscriptions by number and full ID and reports how many more the input holds.
   When a wallet output receives inscriptions from two or more separate inputs, the approval warns that it combines them into one coin.
-  BIP68 relative age locks and active `nLockTime` delays on committed inputs also produce warnings.
-  High-severity risks (`SIGHASH_NONE` / `SIGHASH_NONE|ANYONECANPAY`, wallet inscription carriers at risk, listings paying someone else, paying less than the coin holds or paying an addressless script, and fee rates above 5,000 sat/vB) appear in danger tone and require confirming **I understand these risks** before signing.
+  BIP68 relative age locks and unreached `nLockTime` delays on committed inputs also produce warnings.
+  High-severity risks (`SIGHASH_NONE` / `SIGHASH_NONE|ANYONECANPAY`, wallet inscription carriers at risk, listings paying someone else, paying less than the coin holds or paying an addressless script, and fee rates above 5,000 sat/vB) appear in danger tone.
   One gets a warning, with its inscriptions named by number and whole ID, when it lands outside the wallet, when it lands at one of the wallet's own payment addresses (a later payment can spend it there), and when it stays in the wallet beside an input Saffron doesn't sign (an inscription made in that input could name the wallet's as its parent).
   Carriers outside the active wallet that face those risks get one notice per outcome, and the coins ord hasn't indexed yet get one.
 

@@ -139,7 +139,7 @@ export type ApprovalPsbt = {
   // the wallet's own that go to one of its payment addresses, where a payment can spend them
   unprotectedInscriptions: SpentInscriptionNames[]
   ownNotices: string[] // about the user's coins, here or in other wallets
-  dangerNotices: string[] // high-severity subset of ownNotices that requires confirmation
+  dangerNotices: string[] // high-severity subset of ownNotices rendered in danger tone
   otherNotices: string[] // about the coins of the other inputs
 }
 
@@ -310,7 +310,6 @@ export type LedgerMessageApproval = LedgerWalletKeys & { path: string; vaultSess
 // the user downloaded and confirmed the wallet's backup inside the add-wallet approval window.
 export type ApprovalOptions = {
   recipientChecked: boolean
-  risksAccepted?: boolean
   ledger: LedgerSignatures | null
   pathIndex: number | null
   preimages: string[]

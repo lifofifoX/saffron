@@ -18,7 +18,6 @@ import { fakeBrowser } from 'wxt/testing/fake-browser'
 import { approvalView, approve, rejectApproval } from '../src/background/provider/approvals'
 import { lockedMessage } from '../src/background/provider/connections'
 import { providerHandlers } from '../src/background/provider/provider-handlers'
-import { unacceptedRisksMessage } from '../src/background/provider/psbt-handlers'
 import {
   maximumPsbtInputs,
   maximumSighashTypes,
@@ -111,17 +110,13 @@ function psbtHex(build: (transaction: Transaction) => void): string {
 }
 
 // Asks, shows the window and approves it, as the user would.
-async function approved(
-  method: 'signPsbt' | 'signPsbts' | 'pushTx' | 'pushPsbt',
-  params: unknown,
-  options: { risksAccepted?: boolean } = {},
-) {
+async function approved(method: 'signPsbt' | 'signPsbts' | 'pushTx' | 'pushPsbt', params: unknown) {
   const answer = call(method, params)
   const requestId = await waitingRequest(page.requests.length + 1)
   const view = await approvalView(requestId)
 
   if (view.kind !== 'refused')
-    await approve(requestId, { walletId: (await requireActiveWallet()).id, ...options })
+    await approve(requestId, { walletId: (await requireActiveWallet()).id })
   else await rejectApproval(requestId)
 
   return { view, answer: await answer.catch((error: unknown) => error) }
@@ -368,7 +363,7 @@ it('withholds signatures if ord identifies an inscription after the window opens
   )
   await rejectApproval(id)
   expect(await answer).toMatchObject({ code: providerErrorCodes.userRejected })
-  expect((await approved('signPsbt', { psbt }, { risksAccepted: true })).view).toMatchObject({
+  expect((await approved('signPsbt', { psbt })).view).toMatchObject({
     psbts: [
       { ownNotices: expect.arrayContaining([expect.stringMatching(/output with no address/)]) },
     ],
@@ -698,20 +693,16 @@ describe('signing a listing', () => {
         transaction.addInput(inputOf(funding))
         pay(transaction, externalAddress, amount)
       })
-    const { view, answer } = await approved(
-      'signPsbts',
-      {
-        psbts: [
-          listingFor(50_000n),
-          listingFor(600n),
-          spendFunding(49_000n),
-          spendFunding(48_000n),
-          payment,
-        ],
-        options: [{}, {}, {}, {}, { toSignInputs: [{ index: 1 }] }],
-      },
-      { risksAccepted: true },
-    )
+    const { view, answer } = await approved('signPsbts', {
+      psbts: [
+        listingFor(50_000n),
+        listingFor(600n),
+        spendFunding(49_000n),
+        spendFunding(48_000n),
+        payment,
+      ],
+      options: [{}, {}, {}, {}, { toSignInputs: [{ index: 1 }] }],
+    })
 
     expect(view).toMatchObject({
       kind: 'sign-psbt',
@@ -943,7 +934,7 @@ describe('signing a whole transaction', () => {
       transaction.addInput(inputOf(funding))
       pay(transaction, owner, 1_000n)
     })
-    const signed = await approved('signPsbt', { psbt }, { risksAccepted: true })
+    const signed = await approved('signPsbt', { psbt })
     expect(signed.view).toMatchObject({
       psbts: [{ ownNotices: expect.arrayContaining([expect.stringContaining('fee rate')]) }],
     })
@@ -1666,7 +1657,7 @@ it('names a whole carrier in a partially traced payout and refuses a child that 
     feeCoin,
     await coin(split),
   )
-  const { view: optionalView } = await approved('signPsbts', params, { risksAccepted: true })
+  const { view: optionalView } = await approved('signPsbts', params)
   expect(optionalView).toMatchObject({
     psbts: [
       {},
@@ -1776,11 +1767,7 @@ describe('refusing', () => {
     transaction.addInput(inputOf(await coin(first)))
     transaction.addInput(inputOf(await coin(carrier)))
     pay(transaction, protectedAddress, 20_000n)
-    const signed = await approved(
-      'signPsbt',
-      { psbt: hex.encode(transaction.toPSBT()) },
-      { risksAccepted: true },
-    )
+    const signed = await approved('signPsbt', { psbt: hex.encode(transaction.toPSBT()) })
 
     // This claimed amount puts the carrier in the protected output. Its actual destination is the fee.
     chain.misstateValue(first, 10_000n)
@@ -2038,8 +2025,9 @@ describe('refusing', () => {
       code: providerErrorCodes.invalidParams,
       message: `toSignInputs 0 lists more than ${maximumSighashTypes} sighashTypes`,
     })
-    const halfPlusOne = Math.floor(maximumToSignInputs / 2) + 1
-    const halfList = Array.from({ length: halfPlusOne }, () => ({ index: 0 }))
+    const halfList = Array.from({ length: Math.floor(maximumToSignInputs / 2) + 1 }, () => ({
+      index: 0,
+    }))
     expect(
       await refusedBeforeWindow(
         call('signPsbts', {
@@ -2048,22 +2036,20 @@ describe('refusing', () => {
         }),
       ),
     ).toEqual({ code: providerErrorCodes.invalidParams, message: tooManyMessage })
-
-    const manyInputsPsbt = (count: number) => {
+    const psbtWithInputs = (count: number) => {
       const transaction = new Transaction()
       for (let index = 0; index < count; index += 1) {
         transaction.addInput({ txid: '11'.repeat(32), index })
       }
       return base64.encode(transaction.toPSBT())
     }
-    const tooManyPsbtInputs = `This request spends at most ${maximumPsbtInputs} inputs`
-    expect(
-      await refusedBeforeWindow(call('signPsbt', { psbt: manyInputsPsbt(maximumPsbtInputs + 1) })),
-    ).toEqual({ code: providerErrorCodes.invalidParams, message: tooManyPsbtInputs })
-    const halfInputs = manyInputsPsbt(Math.floor(maximumPsbtInputs / 2) + 1)
+    const halfInputs = psbtWithInputs(Math.floor(maximumPsbtInputs / 2) + 1)
     expect(
       await refusedBeforeWindow(call('signPsbts', { psbts: [halfInputs, halfInputs] })),
-    ).toEqual({ code: providerErrorCodes.invalidParams, message: tooManyPsbtInputs })
+    ).toEqual({
+      code: providerErrorCodes.invalidParams,
+      message: `This request spends at most ${maximumPsbtInputs} inputs`,
+    })
     expect(page.requests).toHaveLength(windows)
 
     const { view } = await approved('signPsbt', {
@@ -2074,27 +2060,6 @@ describe('refusing', () => {
     })
 
     expect(view.kind).toBe('sign-psbt')
-  })
-
-  it('requires explicit risk acknowledgement when any PSBT carries dangerNotices', async () => {
-    const owner = await paymentAddress('receive', 0)
-    const funding = await coin(chain.fund(owner, 1_000_000n))
-    const highFee = psbtHex((transaction) => {
-      transaction.addInput(inputOf(funding))
-      pay(transaction, owner, 1_000n)
-    })
-    const answer = call('signPsbt', { psbt: highFee })
-    const requestId = await waitingRequest(page.requests.length + 1)
-    const view = await approvalView(requestId)
-    const walletId = (await requireActiveWallet()).id
-
-    expect(view).toMatchObject({
-      kind: 'sign-psbt',
-      psbts: [{ dangerNotices: [expect.stringMatching(/above Saffron’s limit/)] }],
-    })
-    await expect(approve(requestId, { walletId })).rejects.toThrow(unacceptedRisksMessage)
-    await approve(requestId, { walletId, risksAccepted: true })
-    expect(typeof (await answer)).toBe('string')
   })
 
   // The window's refusal of an input names the address or key toSignInputs gave for it, where a
@@ -2151,7 +2116,7 @@ describe('refusing', () => {
       transaction.addInput(inputOf(inscribed as WalletUtxo))
       pay(transaction, externalAddress, 50_000n)
     })
-    const burned = await approved('signPsbt', { psbt: burning }, { risksAccepted: true })
+    const burned = await approved('signPsbt', { psbt: burning })
     expect(burned.view).toMatchObject({
       kind: 'sign-psbt',
       psbts: [
@@ -2170,9 +2135,7 @@ describe('refusing', () => {
       pay(transaction, payment, 49_000n)
     })
 
-    expect(
-      (await approved('signPsbt', { psbt: unaddressed }, { risksAccepted: true })).view,
-    ).toMatchObject({
+    expect((await approved('signPsbt', { psbt: unaddressed })).view).toMatchObject({
       kind: 'sign-psbt',
       psbts: [
         {
@@ -3195,14 +3158,10 @@ describe('a listing reviewed against its own coins', () => {
     }))
     invalidateSync()
 
-    const { view } = await approved(
-      'signPsbt',
-      {
-        psbt: listingOf(listed, externalAddress),
-        options: { toSignInputs: [{ index: 0 }] },
-      },
-      { risksAccepted: true },
-    )
+    const { view } = await approved('signPsbt', {
+      psbt: listingOf(listed, externalAddress),
+      options: { toSignInputs: [{ index: 0 }] },
+    })
 
     expect(view).toMatchObject({ kind: 'sign-psbt', psbts: [{ listings: [{ outpoint }] }] })
   })
@@ -3228,14 +3187,10 @@ describe('a listing reviewed against its own coins', () => {
 
     invalidateSync()
 
-    const { view } = await approved(
-      'signPsbt',
-      {
-        psbt: listing,
-        options: { toSignInputs: [{ index: 0 }] },
-      },
-      { risksAccepted: true },
-    )
+    const { view } = await approved('signPsbt', {
+      psbt: listing,
+      options: { toSignInputs: [{ index: 0 }] },
+    })
 
     expect(view).toMatchObject({
       kind: 'sign-psbt',

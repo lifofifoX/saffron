@@ -78,8 +78,6 @@ export const psbtHandlers: Record<PsbtMethod, ProviderHandler> = {
 
 export type SignedForSite = { psbt: string; txid: string | null } // txid: once broadcast
 
-export const unacceptedRisksMessage = 'Review the risks, then confirm that you understand them.'
-
 const notCompletedMessage =
   'Saffron broadcasts only a transaction it completes, and this PSBT has inputs that others still sign. Ask the site to sign it without broadcasting.'
 const listingBroadcastMessage =
@@ -150,11 +148,8 @@ export async function signPsbtsForSite(
         shown = { view, reviewed }
         return view
       },
-      perform: async ({ ledger, risksAccepted = false }) => {
+      perform: async ({ ledger }) => {
         if (!shown) throw switchedError()
-        if (shown.view.psbts.some((psbt) => psbt.dangerNotices.length > 0) && !risksAccepted) {
-          throw new Error(unacceptedRisksMessage)
-        }
 
         const lockedSince = watchForLock()
         const { network, walletId } = shown.view
